@@ -155,7 +155,7 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
       }
       catch(error) {
         if(!sameSession()||!p.ackOnly||p.operation||!/未确认本次保存/.test(error.message))throw error;
-        const saved=await call('project-get',{projectId:p.projectId,episodeId:p.episodeId,shotId:p.shotId,shotReceipt:true}).catch(()=>null);
+        const saved=await call('project-get',{projectId:p.projectId,episodeId:p.episodeId,shotId:p.shotId,workspaceVersionId:p.workspaceVersionId,shotReceipt:true}).catch(()=>null);
         if(!sameSession())throw Error('账号已变化，保存回执已保留，请回到原账号继续');
         const shot=saved?.storyboardReceipt?.shot;
         if(shot&&(shot.storyboardPublicationId||'')===(p.storyboardPublicationId||'')&&Object.entries(p.updates||{}).every(([key,value])=>require('node:util').isDeepStrictEqual(shot[key],value)))return saved;

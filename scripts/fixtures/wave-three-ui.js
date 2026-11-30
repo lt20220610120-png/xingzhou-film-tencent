@@ -96,6 +96,65 @@ if(versionFixture){
   projectVideoExport:request=>{record('download',request);return {completed:request.ids.length,errors:[]};},
   projectJianyingDraft:request=>{record('draft',request);return null;},
  });
+
+ if(fixture.has('video-results')){
+  const originalJobs=answers.generationList();
+  let resultJobs=[...originalJobs,
+   {id:'visual-manual',kind:'video',status:'success',resultDomain:'generation',prompt:'单条隔离结果'},
+   {id:'visual-book',kind:'video',status:'success',promptBookId:'book',bindingProjectId:project.id,prompt:'整本隔离结果'},
+   {id:'visual-failed',kind:'video',status:'failed',resultDomain:'generation',prompt:'失败隔离结果'},
+   {id:'visual-image',kind:'image',status:'success',resultDomain:'generation',prompt:'图片隔离结果'},
+  ],cloud=[],next=0;
+  if(fixture.has('locked'))project.locked=true;
+  Object.assign(answers,{
+   generationList:()=>resultJobs,
+   generationClear:({ids})=>{
+    record('visual-delete',{ids});
+    if(ids.some(id=>!id.startsWith('visual-')))throw Error('测试保护：不可清理协作结果');
+    resultJobs=resultJobs.filter(row=>!ids.includes(row.id));
+    return {removed:ids.length,bytesFreed:0};
+   },
+   collabListMedia:()=>cloud,
+   projectVideoImport:request=>{
+    record('import',request);
+    if(project.locked)throw Error('项目已锁定');
+    const shots=request.storyboardVersionId==='legacy'?originalShots:alternateShots;
+    const shot=shots.find(row=>row.id===request.shotId);
+    if(!shot)throw Error('分镜不存在');
+    const imported=Array.from({length:qa.importCount||2},()=>({
+     ...video('imported-'+(++next),shot,request.storyboardVersionId),source:'imported',resultDomain:'storyboard',
+     importedFilename:'样本视频.mp4',filePath:qa.realClip,duration:3,createdAt:new Date().toISOString(),
+    }));
+    resultJobs=[...imported,...resultJobs];
+    return {imported,errors:[]};
+   },
+   projectVideoShare:request=>{
+    record('share',request);
+    const shared=request.jobIds.map(id=>{
+     const row=resultJobs.find(row=>row.id===id&&row.storyboardVersionId===request.storyboardVersionId);
+     if(!row)throw Error('视频不属于当前版');
+     const mediaId='cloud-'+id;
+     row.mediaId=mediaId;
+     cloud.push({...row,id:mediaId,note:`[shot:${row.shotId}] [prompt-version:${row.storyboardVersionId}]`});
+     return {jobId:id,mediaId};
+    });
+    return {shared,errors:[]};
+   },
+   projectVideoDelete:request=>{
+    record('project-delete',request);
+    const removedKeys=[];
+    for(const key of request.ids){
+     const row=resultJobs.find(r=>key.jobId?r.id===key.jobId:r.mediaId===key.mediaId);
+     if(!row||row.projectId!==project.id||row.storyboardVersionId!==request.storyboardVersionId)throw Error('测试保护：视频不属于当前版');
+     resultJobs=resultJobs.filter(r=>r.id!==row.id);
+     cloud=cloud.filter(r=>r.id!==row.mediaId);
+     removedKeys.push('job:'+row.id,...(row.mediaId?['media:'+row.mediaId]:[]));
+    }
+    return {removed:request.ids.length,removedKeys,errors:[]};
+   },
+   mediaExportFile:request=>{record('single-download',request);return '测试导出.mp4';},
+  });
+ }
  localStorage.setItem('xz-admin-tab:'+account.id,'workflow');
 }
 if(fixture.has('runtime-incidents'))Object.assign(answers,{

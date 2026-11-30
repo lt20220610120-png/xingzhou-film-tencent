@@ -163,6 +163,12 @@ module.exports = function configurePackagedSmoke(app) {
         const startupText=fs.existsSync(startupLog)?fs.readFileSync(startupLog,'utf8'):'';
         report.startupHealth={clean:!/(?:^|\n).*?(?:ready Error|Cannot find module|fallback-window)/.test(startupText)};
         report.projectService=await win.webContents.executeJavaScript(`(async()=>{try{const rows=await window.xingzhou.collabListProjects();if(rows?.__xingzhouIpcFailure===true)throw Error(rows.message);return{initialized:Array.isArray(rows)};}catch(error){const message=String(error?.message||error);return{initialized:/请先登录|登录账号|授权/.test(message)&&!/undefined|Cannot find module|尚未初始化/.test(message),message};}})()`);
+        report.storyboardVideoImport={
+          module:typeof require('./storyboard-video-import.cjs').importStoryboardVideos==='function',
+          bridge:await win.webContents.executeJavaScript("typeof window.xingzhou?.projectVideoImport==='function'"),
+          anonymousDenied:await win.webContents.executeJavaScript("(async()=>{try{await window.xingzhou.projectVideoImport({projectId:'fixture',shotId:'fixture'});return false;}catch{return true;}})()"),
+        };
+        if(!Object.values(report.storyboardVideoImport).every(Boolean))throw Error('Storyboard video import authorization or bridge failed');
         report.jianyingDraft={module:typeof require('./jianying-draft.cjs').exportJianyingDraft==='function',bridge:await win.webContents.executeJavaScript("typeof window.xingzhou.projectJianyingDraft==='function'")};
         if(!report.jianyingDraft.module||!report.jianyingDraft.bridge)throw Error('Jianying draft export is missing');
         report.workBuddy.statusCall=await win.webContents.executeJavaScript(`(async()=>{try{const status=await window.xingzhou.workBuddyStatus();return{initialized:!!status&&typeof status==='object'};}catch(error){const message=String(error?.message||error);return{initialized:/管理员账号登录|授权|登录已失效/.test(message)&&!/尚未初始化|undefined|Cannot find module/.test(message),message};}})()`);

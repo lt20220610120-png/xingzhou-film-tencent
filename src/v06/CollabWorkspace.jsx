@@ -2006,7 +2006,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
   const myRole = project.myRole;
   const visibleSections = COLLAB_SECTIONS.filter(([key]) => sectionsForRole(myRole).includes(key));
   const canEditArt = myRole === 'producer' || myRole === 'artist' || myRole === 'artist_collaborator';
-  const canEditBoard = myRole === 'producer' || myRole === 'collaborator' || myRole === 'artist_collaborator';
+  const canEditBoard = !project.locked&&!project.is_locked&&['producer','collaborator','artist_collaborator'].includes(myRole);
   const openStoryboard = ({episode,scene,shotId}) => {
     setStoryboardTarget({accountId:account?.id,projectId:project.id,episodeNumber:episode,sceneId:scene,shotId});
     setSection('storyboard');

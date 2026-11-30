@@ -54,3 +54,16 @@ test('latest-only and all-result selections export the exact requested files onc
   jobs.push({...jobs[0],id:'legacy',shotId:undefined,shotLabel:'1-7-2'});result=await exportProjectVideos({...options,ids:[{jobId:'legacy'}]});assert.equal(result.completed,1);assert(fs.existsSync(path.join(target,'1-7-2-legacy.mp4')));
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('flat download leaves all episodes in one project folder and rejects unknown layouts',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-flat-export-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const mediaRoot=path.join(root,'media'),folder=path.join(root,'out');fs.mkdirSync(mediaRoot);fs.mkdirSync(folder);
+ const jobs=['ai','import'].map((id,index)=>{
+  const filePath=path.join(mediaRoot,id+(index?'.mov':'.mp4'));fs.writeFileSync(filePath,id);
+  return {id,projectId:'p',kind:'video',status:'success',episode:index+1,shotLabel:(index+1)+'-1-1',filePath};
+ });
+ const options={project:{id:'p',name:'剧'},jobs,ids:jobs.map(job=>({jobId:job.id})),media:[],mediaRoot,folder};
+ assert.equal((await exportProjectVideos({...options,layout:'flat'})).completed,2);
+ assert.deepEqual(fs.readdirSync(path.join(folder,'剧')).sort(),['1-1-1-ai.mp4','2-1-1-import.mov']);
+ await assert.rejects(exportProjectVideos({...options,layout:'unknown'}),/下载方式/);
+});

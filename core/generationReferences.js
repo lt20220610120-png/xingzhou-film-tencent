@@ -1,3 +1,4 @@
+import {isStoryboardVideoMedia} from './storyboardWorkspaces.js';
 import {adoptedAssetImage} from './adoptedAssetImage.js';
 export const referenceName = name => String(name || '').replace(/\.(?:png|jpe?g|webp|mp4|mov|webm|mp3|wav|m4a|aac|ogg|flac)$/i,'').replace(/^[【\[]|[】\]]$/g, '');
 const referenceNames = item => [...new Set([item.name,item.displayName,...(item.nameAliases||[])].map(referenceName).filter(Boolean))];
@@ -17,7 +18,7 @@ export const isProjectGenerationReference=(ref,projectId)=>
 const referenceStorageKeys=ref=>[ref.objectKey,ref.object_path,ref.url,ref.filePath].filter(Boolean).map(value=>{
  try{return decodeURIComponent(/^https?:/.test(value)?new URL(value).pathname:String(value).split('?')[0]).replace(/^\//,'');}catch{return String(value).split('?')[0];}
 });
-export const canDeleteUploadedReference=(ref,{projectId,accountId,canEdit,protectedReferences=[]})=>Boolean(
+export const canDeleteUploadedReference=(ref,{projectId,accountId,canEdit,protectedReferences=[]})=>Boolean(!isStoryboardVideoMedia(ref)&&
  canEdit&&accountId&&ref.id&&(ref.projectId||ref.project_id)===projectId&&
  (ref.userId||ref.user_id)===accountId&&['image','audio','video'].includes(ref.kind)&&
  /^参考素材\s/.test(ref.note||'')&&!ref.assetId&&!ref.asset_id&&!ref.adoptedVoice&&!ref.published&&!String(ref.id).startsWith('voice:')&&

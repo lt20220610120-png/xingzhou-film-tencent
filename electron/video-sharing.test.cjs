@@ -45,3 +45,16 @@ test('another account cannot see a generated link until explicit cloud sharing',
  const share=require('./video-sharing.cjs').createVideoSharing({getJob:()=>job,getProject:async()=>({myRole:'collaborator'}),guard:async()=>{},listMedia:async()=>cloud,download:async()=>path.join(root,'result.mp4'),saveLocal:async()=>{},markRecorded:async()=>{},upload:async p=>{const media={id:'shared',projectId:p.projectId,url:'https://cloud.test/shared.mp4'};cloud.push(media);return media}});
  await share({jobId:job.id,projectId:'p'});assert.equal(cloud.length,1);assert.equal(cloud[0].url,'https://cloud.test/shared.mp4');assert.equal(guest.list().length,0);
 });
+
+test('sharing and deleting cannot interleave on the same project video inventory',async()=>{
+ const {projectVideoMutationGuard}=require('./video-sharing.cjs');
+ const mutate=projectVideoMutationGuard();
+ let release;
+ const gate=new Promise(resolve=>release=resolve);
+ const upload=mutate('p',()=>gate);
+ await assert.rejects(mutate('p',()=>assert.fail('Concurrent mutation would race upload')),/视频/);
+ assert.equal(await mutate('q',()=>42),42);
+ release();
+ await upload;
+ assert.equal(await mutate('p',()=>123),123);
+});

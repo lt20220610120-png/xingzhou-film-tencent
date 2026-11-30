@@ -88,4 +88,17 @@ function storyboardVideoMatcher(project){
  };
 }
 
-module.exports={originalStoryboardVersion,storyboardWorkspaceFields,storyboardVersionKey,migrateStoryboardWorkspaces,preserveStoryboardWorkspaces,originalStoryboardSources,storyboardWorkspaceEpisode,storyboardWorkspaceProject,storyboardMediaShotId,storyboardVideoMatcher};
+// Legacy storyboard jobs carried the project identity, while linked prompt
+// books normally recorded bindingProjectId. Respect an explicit result domain.
+function isStoryboardVideoJob(job){
+ if(job?.kind!=='video'||!job.projectId)return false;
+ if(job.resultDomain)return job.resultDomain==='storyboard';
+ return !job.promptBookId||Boolean(job.storyboardEdit||job.storyboardVersionId||job.storyboardPublicationId||job.storyboardBatchRunId);
+}
+function isGenerationWorkspaceJob(job){
+ return job?.resultDomain?job.resultDomain==='generation':!job?.projectId||Boolean(job.promptBookId&&!isStoryboardVideoJob(job));
+}
+const storyboardVideoLabel=row=>String(row.shotLabel||row.note||'').match(/^(\d+-\d+-\d+)(?:$|\s+\[generation:|\s+\[shot:)/)?.[1];
+const isStoryboardVideoMedia=row=>row?.kind==='video'&&Boolean(storyboardMediaShotId(row)||storyboardVideoLabel(row));
+
+module.exports={originalStoryboardVersion,storyboardWorkspaceFields,storyboardVersionKey,migrateStoryboardWorkspaces,preserveStoryboardWorkspaces,originalStoryboardSources,storyboardWorkspaceEpisode,storyboardWorkspaceProject,storyboardMediaShotId,storyboardVideoMatcher,isStoryboardVideoJob,isGenerationWorkspaceJob,storyboardVideoLabel,isStoryboardVideoMedia};

@@ -1,3 +1,4 @@
+import {isGenerationWorkspaceJob} from '../../core/storyboardWorkspaces.js';
 import React,{memo,useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {queueDraft,readQueuedDraft} from '../editing.js';
 import {Sparkles,Video,Image as ImageIcon,KeyRound} from 'lucide-react';
@@ -20,7 +21,7 @@ export function GenerationWorkspace({state,api,setState,getState,saveLocal,accou
  const setBookMode=useCallback(mode=>setState(current=>current.generationWorkflow?.modesByAccount?.[owner]===mode?current:{...current,generationWorkflow:{...current.generationWorkflow,modesByAccount:{...current.generationWorkflow?.modesByAccount,[owner]:mode}}}),[setState,owner]);
  const latestDrafts=useRef(drafts);latestDrafts.current=drafts;
  const load=useWorkspacePolling(async current=>{
-   try {const rows=await api.generationList();if(current()){setTasks(rows);setError('');}}
+   try {const rows=await api.generationList({domain:'generation'});if(current()){setTasks((rows||[]).filter(isGenerationWorkspaceJob));setError('');}}
    catch (cause) {if(current())setError(cause.message);}
  },{scope:account?.id,delay:4000});
  useEffect(()=>{if(!active)setSettings(false);},[active]);
@@ -34,6 +35,6 @@ export function GenerationWorkspace({state,api,setState,getState,saveLocal,accou
  },[api,load]);
  const reuse=useCallback(task=>{setBookMode('manual');change({...task,prompt:task.originalPrompt||task.prompt});window.scrollTo({top:0,behavior:'smooth'});},[change,setBookMode]);
  const kindTasks=useMemo(()=>tasks.filter(task=>task.kind===kind),[tasks,kind]);
- return <main className="generation-workspace"><header><div><h1><Sparkles/>图视生成</h1></div><div className="generation-tabs"><button className={kind==='video'?'active':''} onClick={()=>setKind('video')}><Video/>AI视频生成</button><button className={kind==='image'?'active':''} onClick={()=>setKind('image')}><ImageIcon/>AI图片生成</button><button onClick={()=>setSettings(true)}><KeyRound/>API 设置</button></div></header>{kind==='video'&&<div className="generation-tabs prompt-book-mode"><button className={!bookMode?'active':''} onClick={()=>setBookMode('manual')}>单条创作</button><button className={bookMode?'active':''} onClick={()=>setBookMode('book')}>整本提示词与素材</button></div>}{kind==='video'&&bookMode?<PromptBookWorkspace state={state} setState={setState} getState={getState} saveLocal={saveLocal} api={api} accountId={account?.id} onSubmit={submit}/>:<GenerationComposer key={'composer-'+kind} accountId={account?.id} state={state} api={api} kind={kind} value={drafts[kind]||emptyDraft} onChange={change} onSubmit={submit}/>} {error&&<p className="collab-error">{error}</p>}<Results key={'results-'+kind} api={api} tasks={kindTasks} onRefresh={refresh} onClear={clear} onReuse={reuse}/>{active&&settings&&<MediaApiSettings state={state} setState={setState} onClose={()=>setSettings(false)}/>}</main>;
+ return <main className="generation-workspace"><header><div><h1><Sparkles/>图视生成</h1></div><div className="generation-tabs"><button className={kind==='video'?'active':''} onClick={()=>setKind('video')}><Video/>AI视频生成</button><button className={kind==='image'?'active':''} onClick={()=>setKind('image')}><ImageIcon/>AI图片生成</button><button onClick={()=>setSettings(true)}><KeyRound/>API 设置</button></div></header>{kind==='video'&&<div className="generation-tabs prompt-book-mode"><button className={!bookMode?'active':''} onClick={()=>setBookMode('manual')}>单条创作</button><button className={bookMode?'active':''} onClick={()=>setBookMode('book')}>整本提示词与素材</button></div>}{kind==='video'&&bookMode?<PromptBookWorkspace state={state} setState={setState} getState={getState} saveLocal={saveLocal} api={api} accountId={account?.id} onSubmit={submit}/>:<GenerationComposer key={'composer-'+kind} accountId={account?.id} state={state} api={api} kind={kind} value={drafts[kind]||emptyDraft} onChange={change} onSubmit={submit}/>} {error&&<p className="collab-error">{error}</p>}<Results key={'results-'+kind} api={api} tasks={kindTasks} onRefresh={refresh} onClear={clear} deleteScope="图视生成" onReuse={reuse}/>{active&&settings&&<MediaApiSettings state={state} setState={setState} onClose={()=>setSettings(false)}/>}</main>;
 }
 export default GenerationWorkspace;

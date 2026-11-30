@@ -28,7 +28,12 @@ export function MediaPreview({ item, onClose, onDownload }) {
     const player = media.current;
     return () => {
       document.body.style.overflow = overflow; document.removeEventListener('keydown', keydown, true);
-      if (player?.tagName === 'VIDEO') { player.pause(); player.removeAttribute('src'); player.load(); }
+      // React can replay the effect while retaining the same media node.
+      // Let the next mount keep its source, but release a detached stream.
+      if(player?.tagName==='VIDEO')queueMicrotask(()=>{
+        if(player.isConnected)return;
+        player.pause();player.removeAttribute('src');player.load();
+      });
       if (previous?.isConnected) previous.focus();
     };
   }, [onClose,workspaceActive]);

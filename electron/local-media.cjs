@@ -5,6 +5,11 @@ const {Readable}=require('node:stream');
 // Standard origins are required for Chromium's MP4 demuxer to seek to a tail moov atom.
 const LOCAL_MEDIA_PRIVILEGES={standard:true,secure:true,supportFetchAPI:true,stream:true};
 const types={'.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.wav':'audio/wav','.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac','.ogg':'audio/ogg','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif'};
+function videoDownloadExtension({filename,url}){
+ let address='';
+ try{address=new URL(url).pathname;}catch{}
+ return [filename,address].map(value=>path.extname(value||'').slice(1).toLowerCase()).find(value=>['mp4','mov','webm'].includes(value))||'mp4';
+}
 const inside=(root,file)=>{const relative=path.relative(root,file);return !!relative&&relative!=='..'&&!relative.startsWith(`..${path.sep}`)&&!path.isAbsolute(relative);};
 function createLocalMediaHandler(getDataDir,allowFile=()=>true){
  return async request=>{
@@ -67,7 +72,7 @@ async function audioExportExtension(file) {
   throw Error('无法识别这份音频的格式，请刷新样音后重试');
  }finally{await handle.close();}
 }
-async function exportMediaFile({filePath,url,kind,filename},{showSaveDialog,downloadToFile,mediaDir,dataDir}){
+async function exportMediaFile({filePath,url,kind,filename,formatHint},{showSaveDialog,downloadToFile,mediaDir,dataDir}){
  const verify=dataDir?file=>require('./workspace-file.cjs').verifiedDataFile(file,dataDir()):async file=>file;
  if(filePath){
   try{filePath=await verify(filePath);}
@@ -76,7 +81,7 @@ async function exportMediaFile({filePath,url,kind,filename},{showSaveDialog,down
  if(!filePath||!fs.existsSync(filePath)){
   if(!url)throw new Error('素材文件不存在，请刷新结果或检查本地资料目录');
   if(!/^https?:\/\//i.test(url))throw new Error('下载地址无效');
-  filePath=await verify(await downloadToFile(url,mediaDir(),kind==='image'?'png':kind==='audio'?'wav':'mp4'));
+  filePath=await verify(await downloadToFile(url,mediaDir(),kind==='image'?'png':kind==='audio'?'wav':videoDownloadExtension({filename:formatHint,url})));
  }
  if(!filePath||!fs.existsSync(filePath)||!fs.statSync(filePath).isFile())throw new Error('素材文件不存在');
  const sourceExt=path.extname(filePath).toLowerCase();
@@ -97,4 +102,4 @@ async function exportMediaFile({filePath,url,kind,filename},{showSaveDialog,down
  }
  return destination;
 }
-module.exports={LOCAL_MEDIA_PRIVILEGES,createLocalMediaHandler,exportMediaFile};
+module.exports={LOCAL_MEDIA_PRIVILEGES,createLocalMediaHandler,exportMediaFile,videoDownloadExtension};

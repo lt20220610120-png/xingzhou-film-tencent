@@ -1,19 +1,29 @@
-import {storyboardVideoMatcher,storyboardMediaShotId} from './storyboardWorkspaces.js';
+import {storyboardVideoMatcher,storyboardMediaShotId,storyboardVideoLabel,isStoryboardVideoJob,isStoryboardVideoMedia,originalStoryboardVersion} from './storyboardWorkspaces.js';
 import {inferDirectorEpisodeNumber} from './scriptImport.js';
 export const videoLabelCompare=(a,b)=>String(a||'').localeCompare(String(b||''),'zh-CN',{numeric:true});
 export function projectVideoRows(project,tasks=[],media=[]){
- const shots=new Map(),matchesVersion=storyboardVideoMatcher(project);
- (project.episodes||[]).filter(e=>e.kind!=='setting'&&e.title!=='设定和小传').forEach((ep,i)=>{for(const shot of ep.storyboardPrompts||ep.prompts||[])shots.set(shot.id,{shotId:shot.id,label:shot.label,episode:Number(String(shot.label||'').match(/^(\d+)-/)?.[1])||inferDirectorEpisodeNumber(ep,i+1),scene:String(shot.label||'').split('-').slice(0,2).join('-')});});
- for(const shot of [...shots.values()]){const original=(project.episodes||[]).flatMap(e=>e.storyboardPrompts||e.prompts||[]).find(s=>s.id===shot.shotId);if(original?.sourcePromptId)shots.set(original.sourcePromptId,shot);}
- const recorded=tasks.filter(t=>t.projectId===project.id&&t.kind==='video'&&matchesVersion(t)).map(t=>({...t,localResult:true,...shots.get(t.shotId),label:shots.get(t.shotId)?.label||t.shotLabel||t.promptLabel||t.scene||'未标号'}));
+ const shots=new Map(),aliases=new Map(),labels=new Map(),matchesVersion=storyboardVideoMatcher(project);
+ (project.episodes||[]).filter(e=>e.kind!=='setting'&&e.title!=='设定和小传').forEach((ep,i)=>{
+  for(const shot of ep.storyboardPrompts||ep.prompts||[]){
+   const row={shotId:shot.id,label:shot.label,episode:Number(String(shot.label||'').match(/^(\d+)-/)?.[1])||inferDirectorEpisodeNumber(ep,i+1),scene:String(shot.label||'').split('-').slice(0,2).join('-')};
+   shots.set(shot.id,row);
+   if(shot.sourcePromptId)aliases.set(shot.sourcePromptId,row);
+   labels.set(shot.label,labels.has(shot.label)?null:row);
+  }
+ });
+ const allowLabelFallback=!project.storyboardVersionId||project.storyboardVersionId===originalStoryboardVersion;
+ const exact=id=>shots.get(id)||aliases.get(id);
+ const recorded=tasks.filter(t=>t.projectId===project.id&&isStoryboardVideoJob(t)&&matchesVersion(t)).map(t=>{
+  const shot=exact(t.shotId)||(!t.shotId&&allowLabelFallback?labels.get(storyboardVideoLabel(t)):null);
+  return {...t,localResult:true,...shot,label:shot?.label||t.shotLabel||t.promptLabel||t.scene||'未标号'};
+ });
  const local=recorded.filter(t=>!t.projectVideoDeleted);
  const seen=new Set(recorded.map(t=>t.mediaId).filter(Boolean));
- const cloud=media.filter(m=>matchesVersion(m)&&m.kind==='video'&&(!m.projectId||m.projectId===project.id)&&(!m.project_id||m.project_id===project.id)&&!seen.has(m.id)).flatMap(m=>{
-  const id=storyboardMediaShotId(m);
-  const shot=shots.get(id)||[...shots.values()].find(s=>s.label===m.note&&s.scene===m.scene&&s.episode===Number(m.episode));
-  // Reference uploads are not generated results.
-  if(!shot&&!id)return [];
-  return [{...m,...shot,label:shot?.label||m.note||m.scene,status:'success',mediaId:m.id}];
+ const cloud=media.filter(m=>isStoryboardVideoMedia(m)&&matchesVersion(m)&&(!m.projectId||m.projectId===project.id)&&(!m.project_id||m.project_id===project.id)&&!seen.has(m.id)).flatMap(m=>{
+  const id=storyboardMediaShotId(m),label=storyboardVideoLabel(m),legacy=allowLabelFallback?labels.get(label):null;
+  const shot=exact(id)||(!id&&legacy?.episode===Number(m.episode)&&legacy?.scene===m.scene?legacy:null);
+  if(!shot&&!id&&!label)return [];
+  return [{...m,...shot,shotId:shot?.shotId||id,label:shot?.label||label||m.note||m.scene,status:'success',mediaId:m.id}];
  });
  const results=[...local,...cloud];
  for(const shot of shots.values())if(!results.some(r=>r.shotId===shot.shotId))results.push({...shot,id:'waiting:'+shot.shotId,status:'not-started',projectId:project.id,kind:'video'});

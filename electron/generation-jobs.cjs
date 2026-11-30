@@ -1,3 +1,4 @@
+const {isStoryboardVideoJob,isGenerationWorkspaceJob}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
 const fnko=require('./fnko-client.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -65,16 +66,18 @@ function createGenerationJobs(dir,options={}) {
     return '';
   };
   return {
-    list: ({includeArchived=false,includePreparing=false}={}) => [
+    list: ({includeArchived=false,includePreparing=false,domain}={}) => [
       ...(includePreparing===true?libtvPreparing.values():[]),
       ...read().filter(j=>includeArchived===true||!j.archived),
-    ],
-    hideProjectVideos({projectId,ids}){const selected=new Set(ids),archivedAt=new Date().toISOString();let count=0;const rows=read().map(job=>{if(job.projectId!==projectId||job.kind!=='video'||!selected.has(job.id))return job;count++;return {...job,archived:true,projectVideoDeleted:true,archivedAt};});if(count)write(rows);return count;},
+    ].filter(job=>domain==='generation'?isGenerationWorkspaceJob(job):domain==='storyboard'?isStoryboardVideoJob(job):true),
+    recordImportedVideos(rows){write([...rows,...read()]);return rows;},
+    hideProjectVideos({projectId,ids}){const selected=new Set(ids),archivedAt=new Date().toISOString();let count=0;const rows=read().map(job=>{if(job.projectId!==projectId||!isStoryboardVideoJob(job)||!selected.has(job.id))return job;count++;return {...job,archived:true,projectVideoDeleted:true,archivedAt};});if(count)write(rows);return count;},
     async waitForCompletion(id,signal){signal?.throwIfAborted();if(libtvRunning.has(id))await libtvRunning.get(id);signal?.throwIfAborted();const job=read().find(r=>r.id===id);if(job?.status!=='success')throw Error(job?.warning||job?.error||'LibTV 原任务已保留，请在图视生成结果中刷新或打开原画布');return job;},
     archive({id}) {const job=read().find(j=>j.id===id);if(!job)return; if(['submitting','submitted','downloading'].includes(job.status))throw new Error('运行中的任务请等待完成后移除');save({...job,archived:true});},
-    clear({ ids = [], retainedPaths = [], includeActive = false } = {}) {
+    clear({ ids = [], retainedPaths = [], includeActive = false, domain } = {}) {
       if (!Array.isArray(ids) || !Array.isArray(retainedPaths) || typeof includeActive !== 'boolean') throw new Error('清理参数无效');
       const selected = new Set(ids), rows = read(), targets = rows.filter(job => selected.has(job.id) && !job.archived);
+      if(domain==='generation'&&targets.some(job=>!isGenerationWorkspaceJob(job)))throw Error('只能清理图视生成的结果');
       if (!includeActive && targets.some(job => !['success', 'failed', 'uncertain'].includes(job.status) || (job.status !== 'uncertain' && inFlight.has(job.id)))) {
         throw new Error('运行中的任务暂不可清理，请等待提交、生成或下载完成后重试。');
       }

@@ -1,11 +1,11 @@
-const {storyboardVersionKey}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
+const {storyboardVersionKey,isStoryboardVideoJob}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
 const path=require('node:path'),crypto=require('node:crypto');
 const {atomic,readHistoryJson}=require('./generation-job-storage.cjs');
 const {matchesMediaReference}=require('./reference-upload-guard.cjs');
 const runVersion=run=>storyboardVersionKey(run.storyboardVersionId);
 const ACTIVE=['pending','preparing'];
 const canUseMedia=item=>ACTIVE.includes(item.status)||item.status==='stopped'||item.status==='failed'&&item.canRetry===true;
-const existingTask=(jobs,projectId,shotId)=>jobs.some(j=>j.projectId===projectId&&j.shotId===shotId&&j.kind==='video'&&!j.projectVideoDeleted&&['success','submitting','submitted','downloading','uncertain'].includes(j.status));
+const existingTask=(jobs,projectId,shotId)=>jobs.some(j=>j.projectId===projectId&&j.shotId===shotId&&isStoryboardVideoJob(j)&&!j.projectVideoDeleted&&['success','submitting','submitted','downloading','uncertain'].includes(j.status));
 function stage(job){if(job.status==='success'||job.status==='failed'||job.status==='uncertain'||job.status==='downloading')return job.status;if(job.status==='submitting')return 'preparing';if(job.remoteStatus==='awaiting-canvas')return 'awaiting-canvas';if(job.remoteStatus==='success')return 'downloading';if(/^(running|processing|in_progress|generating)$/i.test(String(job.remoteStatus||'')))return 'generating';if(/^(queued|pending|waiting)$/i.test(String(job.remoteStatus||'')))return 'queued';return 'submitted';}
 function createStoryboardBatchQueue({directory,owner,loadJobs,guard,submit,completedLimit=30}){
  const file=path.join(directory,'batches.json');let runs=readHistoryJson(file,rows=>Array.isArray(rows)&&rows.every(run=>run&&typeof run.id==='string'&&Array.isArray(run.items)&&run.items.every(item=>item&&typeof item.id==='string')),[]);const workers=new Map(),controllers=new Map();

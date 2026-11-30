@@ -87,3 +87,16 @@ export function storyboardVideoMatcher(project){
   return !String(storyboardMediaShotId(row)||'').startsWith('sbv:');
  };
 }
+
+// Legacy storyboard jobs carried the project identity, while linked prompt
+// books normally recorded bindingProjectId. Respect an explicit result domain.
+export function isStoryboardVideoJob(job){
+ if(job?.kind!=='video'||!job.projectId)return false;
+ if(job.resultDomain)return job.resultDomain==='storyboard';
+ return !job.promptBookId||Boolean(job.storyboardEdit||job.storyboardVersionId||job.storyboardPublicationId||job.storyboardBatchRunId);
+}
+export function isGenerationWorkspaceJob(job){
+ return job?.resultDomain?job.resultDomain==='generation':!job?.projectId||Boolean(job.promptBookId&&!isStoryboardVideoJob(job));
+}
+export const storyboardVideoLabel=row=>String(row.shotLabel||row.note||'').match(/^(\d+-\d+-\d+)(?:$|\s+\[generation:|\s+\[shot:)/)?.[1];
+export const isStoryboardVideoMedia=row=>row?.kind==='video'&&Boolean(storyboardMediaShotId(row)||storyboardVideoLabel(row));

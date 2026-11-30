@@ -1,4 +1,4 @@
-import {storyboardWorkspaceProject,storyboardVideoMatcher} from '../../core/storyboardWorkspaces.js';
+import {storyboardWorkspaceProject} from '../../core/storyboardWorkspaces.js';
 import {useWorkspacePolling} from './useWorkspacePolling.js';
 import {promptMaterialRow} from '../../core/promptMaterialStatus.js';
 import StoryboardMaterialHint from './StoryboardMaterialHint.jsx';
@@ -10,7 +10,7 @@ import {requestVideoDurationText} from '../../core/videoDurationRequest.js';
 import {readRemembered} from '../useRememberedState.js';
 import {confirmAction} from '../components/workspace-dialog.js';
 import StoryboardBatchPanel from './StoryboardBatchPanel.jsx';
-import {videoExportId} from '../../core/projectVideoPool.js';
+import {projectVideoRows,videoExportId} from '../../core/projectVideoPool.js';
 import {storyboardShots} from '../../core/storyboardPublication.js';
 import {readStoryboardDefaults,applyStoryboardDefaults,rebaseStoryboardDefaultsDraft,rebaseLocalStoryboardDraft,storyboardDraftKey,hasUnsavedStoryboardTimingEdit} from '../../core/storyboardDefaults.js';
 import {missingStoryboardReferences,restoreStoryboardReferences,rememberStoryboardRemoval,storyboardRecoveryBaseline} from '../../core/storyboardReferenceRecovery.js';
@@ -33,6 +33,7 @@ import {storyboardSceneReferences,importStoryboardSceneReferences} from '../../c
 import {parseDirectorScenesReadonly,inferDirectorEpisodeNumber} from '../../core/scriptImport.js';
 import {normalizeStoryboardEpisodes} from '../../core/storyboardIdentity.js';
 import {projectReferenceCandidates, removeGenerationReference, generationReferenceKey} from '../../core/automaticReferences.js';
+import {useStoryboardVideoImport} from './useStoryboardVideoImport.js';
 import {JianyingDraftExport} from './JianyingDraftExport.jsx';
 
 function readStoryboardDraft(key){
@@ -48,7 +49,7 @@ function GenerationWorkbenchTools({scopeKey,settings,progress,children}){
  return <section className="storyboard-generation-tools" aria-label="生成设置"><button type="button" className="storyboard-tools-toggle" aria-expanded={open} aria-controls="storyboard-generation-tools-content" onClick={toggle}><span className="storyboard-tools-title"><i><SlidersHorizontal size={16}/></i>生成设置</span>{!open&&<span className="storyboard-tools-summary">{settings?.model?`${settings.model} · ${settings.duration} 秒默认`:'展开配置默认参数'}</span>}{progress&&<span className="storyboard-tools-progress">{progress.running?'批量处理中':'批量进度'} {progress.percent}%</span>}<ChevronDown size={16} className={open?'expanded':''}/></button><div id="storyboard-generation-tools-content" className="storyboard-tools-content" hidden={!open}>{children}</div></section>;
 }
 
-export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state,canEdit,refresh,loadMedia,tasks,onDelete,onProjectChange,promptBinding,accountId,defaults,bindingLoading=false,bindingReadError='',onOpenReview,captureReferenceScroll}) {
+export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state,canEdit,refresh,loadMedia,results=[],onDelete,onProjectChange,promptBinding,accountId,defaults,bindingLoading=false,bindingReadError='',onOpenReview,captureReferenceScroll}) {
  const materialEntry=promptBinding?.snapshot?.entries?.find(e=>e.id===(shot.sourcePromptId||shot.id)||e.label===shot.label&&e.prompt===(shot.sourceContent||shot.content));
  const material=materialEntry&&promptMaterialRow(promptBinding,materialEntry);
  const storageKey=storyboardDraftKey(project.id,shot,accountId);
@@ -152,11 +153,22 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   const item=await api.collabUploadMedia({projectId:project.id,episode:epNumber,scene,note:`参考素材 ${shot.label}`,kind:tab});
   if(!item)return null;const all=await loadMedia();const found=all?.find(m=>m.id===item.id);return found?{...found,name:found.filename||found.note}:null;
  };
- const matchesVersion=storyboardVideoMatcher(project);
- const deletedMediaIds=new Set(tasks.filter(t=>matchesVersion(t)&&t.projectVideoDeleted).map(t=>t.mediaId));
- const cloudVideos=media.filter(m=>matchesVersion(m)&&!deletedMediaIds.has(m.id)&&m.kind==='video'&&(m.note?.includes(`[shot:${shot.id}]`)||m.note===shot.label)&&m.scene===scene).map(m=>({...m,mediaId:m.id,shotLabel:shot.label,localResult:false,status:'success',prompt:shot.content}));
- const localTasks=tasks.filter(t=>matchesVersion(t)&&t.projectId===project.id&&t.shotId===shot.id&&!t.archived&&!t.projectVideoDeleted).map(t=>({...t,localResult:true}));
- const results=[...localTasks,...cloudVideos.filter(m=>!localTasks.some(t=>t.mediaId===m.id))];
+ const refreshResults=async()=>{
+  window.dispatchEvent(new Event('xz-refresh-generation'));
+  window.dispatchEvent(new Event('xz-video-pool-refresh'));
+  await loadMedia();
+ };
+ const imported=useStoryboardVideoImport({api,project,onImported:refreshResults});
+ const canImport=canEdit&&typeof api.projectVideoImport==='function';
+ const removeResults=async rows=>{
+  const result=await api.projectVideoDelete({projectId:project.id,storyboardVersionId:project.storyboardVersionId,ids:rows.map(videoExportId)});
+  await refreshResults();
+  return result;
+ };
+ const shareResult=async task=>{
+  const result=await api.projectVideoShare({projectId:project.id,storyboardVersionId:project.storyboardVersionId,jobIds:[task.id]});
+  if(!result.shared?.length)throw Error(result.errors?.[0]?.message||'上传没有完成');
+ };
  return <><article className="collab-shot-card" data-shot-id={shot.id}><header><b className="collab-shot-badge">{shot.label}</b><div className="storyboard-reference-actions"><button type="button" className="storyboard-import-scene" disabled={!canEdit||saving||bindingLoading||!!bindingReadError||!!sceneImportError||!sceneImportRefs.length} onClick={importScene}><Plus size={14}/>导入本场景素材</button><button type="button" disabled={!canEdit||!baseline.references?.length} onClick={()=>restore()}><RefreshCw size={14}/>重新载入本条关联素材</button>{!!removedReferences.length&&<details><summary><RotateCcw size={14}/>恢复素材（{removedReferences.length}）</summary><div className="storyboard-reference-recovery"><button disabled={!canEdit} onClick={()=>restore()}>全部恢复</button>{removedReferences.map(ref=><button key={generationReferenceKey(ref)} disabled={!canEdit} onClick={()=>restore([generationReferenceKey(ref)])}>{ref.kind==='image'&&<img src={mediaSource(ref)} alt=""/>}{ref.name}</button>)}</div></details>}</div><div className="storyboard-save-actions"><span ref={setNoticeTarget} className="storyboard-notice-slot"/>
   <JianyingDraftExport key={accountId} api={api} label="导出本镜头剪映草稿" selection={{projectId:project.id,storyboardVersionId:project.storyboardVersionId,episode:epNumber,shotId:shot.id}}/>
   <button disabled={!canEdit||(!draft.dirty&&!audioNeedsShare)||saving} onClick={save}><Save size={14}/>{saving?'保存中…':'保存分镜'}</button><button className="danger" disabled={!canEdit||saving} onClick={()=>onDelete(shot)}><Trash2 size={14}/>删除分镜</button></div></header>{(sceneImportNotice||sceneImportError)&&<p className="storyboard-scene-import-status" role={sceneImportError?"alert":"status"}>{sceneImportError||sceneImportNotice}</p>}<GenerationComposer api={api} accountId={accountId} state={state} referenceViewport promptHeadingAccessory={material&&!material.ready&&<StoryboardMaterialHint label={material.label} issues={material.issues} count={readyReferenceCount} entryLabel={materialEntry.label} onLocate={onOpenReview?()=>onOpenReview(materialEntry):undefined}/>} onAssetSlotEmpty={refreshAssets} bindingNoticeTarget={noticeTarget} timing={timing} estimating={estimating} onReestimate={reestimate} referenceCandidates={referenceCandidates} value={{...draft.value,references:referencePreviews}} onChange={change} disabled={!canEdit} onPick={kind=>setPicker(kind||'image')} onSubmit={async input=>{
@@ -165,7 +177,12 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   const unresolved=assets.filter(a=>{const name=referenceName(a.name);return !assetSkipsReferenceImage(a)&&(input.originalPrompt.includes(`@${name}`)||input.originalPrompt.includes(`@【${name}】`))&&!input.references.some(r=>r.assetId===a.id);});
   if(unresolved.length)throw new Error(`以下引用尚未选择图片：${unresolved.map(a=>a.name).join('、')}`);
   try{await api.generationSubmit({...input,storyboardEdit:true,storyboardVersionId:project.storyboardVersionId,storyboardPublicationId:shot.storyboardPublicationId||'',projectId:project.id,episode:epNumber,scene,shotId:shot.id,shotLabel:shot.label});}catch(reason){if(String(reason?.message||reason).includes('分镜参考图片已变化'))refreshAssets();throw reason;}window.dispatchEvent(new Event('xz-refresh-generation'));await loadMedia();
- }}></GenerationComposer>{error&&<p className="collab-error">{error}</p>}{!!results.length&&<GenerationResults square tasks={results} api={api} onRefresh={async()=>{window.dispatchEvent(new Event('xz-refresh-generation'));await loadMedia();}} onDeleteMany={canEdit?async rows=>{const result=await api.projectVideoDelete({projectId:project.id,storyboardVersionId:project.storyboardVersionId,ids:rows.map(videoExportId)});await loadMedia();window.dispatchEvent(new Event('xz-video-pool-refresh'));return result;}:undefined} onReuse={({storyboardSourceReferences,...t})=>change({...draft.value,...t,prompt:t.originalPrompt||t.prompt,references:storyboardSourceReferences||t.references||[]})}/>}</article>{picker&&<ResourcePicker api={api} projectId={project.id} initialTab={picker} onAssetSlotEmpty={refreshAssets} accountId={accountId} canEdit={canEdit} onDelete={async row=>{const result=await api.collabDeleteMedia({projectId:project.id,mediaId:row.id,purpose:'reference-upload',accountId});const key=generationReferenceKey(row),removed=removeGenerationReference(current.current.value,key);change(removed);await loadMedia();return result;}} voiceCards={(promptBinding?.currentSnapshot||promptBinding?.snapshot)?.voiceCards||[]} assets={assets} media={media} selected={draft.value.references||[]} onClose={()=>setPicker(null)} onSelect={references=>{change({...draft.value,references});setPicker(null);}} onUpload={chooseUpload} onRefresh={async()=>{notifyBindingSaved(project.id,accountId,null);await refresh();await loadMedia();}}/>}</>;
+ }}></GenerationComposer>{error&&<p className="collab-error">{error}</p>}<GenerationResults square inline tasks={results} api={api} onRefresh={refreshResults}
+    leading={canImport&&<button type="button" className="storyboard-video-add" aria-label="导入本地视频" title="导入本地视频" aria-busy={imported.busy} disabled={imported.busy} onClick={()=>imported.importVideo(shot.id)}><Plus size={25} aria-hidden="true"/></button>}
+    feedback={<>{imported.error&&<p className="collab-error" role="alert">{imported.error}</p>}{imported.notice&&<p className="generation-cleanup-notice" role="status">{imported.notice}</p>}</>}
+    onDeleteMany={canEdit?removeResults:undefined} deleteScope={`当前镜头 ${shot.label}`}
+    onShare={canEdit&&project.storageMode!=='local'&&api.projectVideoShare?shareResult:undefined}
+    onReuse={canEdit?({storyboardSourceReferences,...t})=>change({...draft.value,...t,prompt:t.originalPrompt||t.prompt,references:storyboardSourceReferences||t.references||[]}):undefined}/></article>{picker&&<ResourcePicker api={api} projectId={project.id} initialTab={picker} onAssetSlotEmpty={refreshAssets} accountId={accountId} canEdit={canEdit} onDelete={async row=>{const result=await api.collabDeleteMedia({projectId:project.id,mediaId:row.id,purpose:'reference-upload',accountId});const key=generationReferenceKey(row),removed=removeGenerationReference(current.current.value,key);change(removed);await loadMedia();return result;}} voiceCards={(promptBinding?.currentSnapshot||promptBinding?.snapshot)?.voiceCards||[]} assets={assets} media={media} selected={draft.value.references||[]} onClose={()=>setPicker(null)} onSelect={references=>{change({...draft.value,references});setPicker(null);}} onUpload={chooseUpload} onRefresh={async()=>{notifyBindingSaved(project.id,accountId,null);await refresh();await loadMedia();}}/>}</>;
 }
 
 export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,onProjectChange,accountId,onOpenReview,stageRef,navigationTarget,onNavigationHandled}) {
@@ -272,13 +289,22 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
  },[stageRef]);
  const updateMedia=useWorkspacePolling(async current=>{
   try{
-   const [m,t]=await Promise.all([api.collabListMedia({projectId:project.id}),api.generationList({includeArchived:true})]);
+   const [m,t]=await Promise.all([api.collabListMedia({projectId:project.id}),api.generationList({includeArchived:true,domain:'storyboard',projectId:project.id})]);
    if(!current())return;
    setMedia((m||[]).filter(ref=>isProjectGenerationReference(ref,project.id)));setTasks(t||[]);
    return m||[];
   }catch(e){if(current())setError(e.message||'素材读取失败，请重试');}
  },{scope:JSON.stringify([accountId,project.id]),delay:8000});
  const loadMedia=()=>updateMedia({afterCurrent:true});
+ const videosByShot=useMemo(()=>{
+  const index=new Map();
+  for(const row of projectVideoRows(project,tasks,media)){
+   if(!row.shotId||row.status==='not-started')continue;
+   if(!index.has(row.shotId))index.set(row.shotId,[]);
+   index.get(row.shotId).push(row);
+  }
+  return index;
+ },[project,tasks,media]);
  useEffect(()=>{if(episode)rememberCollabNavigation(navScope,{episodeNumber:epNumber,sceneId:currentScene,shotId:null});},[accountId,project.id,epNumber,currentScene,episode?.id]);
  useLayoutEffect(()=>{
   if(!target)return;
@@ -327,7 +353,7 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
   <section ref={shotStack} className="collab-sb-mid collab-sb-prompt-stack">
 
    {error&&<p role="alert" className="collab-error">{error}</p>}{bindingReadError&&<p role="alert" className="collab-error">关联刷新未完成：{bindingReadError}</p>}
-   {bindingLoading&&!promptBinding&&!episode.storyboardPrompts?<p role="status">正在读取提示词关联素材…</p>:prompts.map(p=><Shot key={`${project.id}:${p.storyboardPublicationId||'legacy'}:${p.id}`} shot={p} episode={episode} epNumber={epNumber} scene={currentScene} project={project} assets={assets} media={media} api={api} state={state} canEdit={canEdit&&!applying} refresh={refresh} loadMedia={loadMedia} tasks={tasks} onOpenReview={onOpenReview} promptBinding={promptBinding} bindingLoading={bindingLoading} bindingReadError={bindingReadError} accountId={accountId} defaults={defaults} onDelete={setDeleteTarget} onProjectChange={onProjectChange} captureReferenceScroll={captureReferenceScroll}/>)}
+   {bindingLoading&&!promptBinding&&!episode.storyboardPrompts?<p role="status">正在读取提示词关联素材…</p>:prompts.map(p=><Shot key={`${project.id}:${p.storyboardPublicationId||'legacy'}:${p.id}`} shot={p} episode={episode} epNumber={epNumber} scene={currentScene} project={project} assets={assets} media={media} api={api} state={state} canEdit={canEdit&&!applying} refresh={refresh} loadMedia={loadMedia} results={videosByShot.get(p.id)} onOpenReview={onOpenReview} promptBinding={promptBinding} bindingLoading={bindingLoading} bindingReadError={bindingReadError} accountId={accountId} defaults={defaults} onDelete={setDeleteTarget} onProjectChange={onProjectChange} captureReferenceScroll={captureReferenceScroll}/>)}
    {<button className="collab-create-storyboard" onClick={create} disabled={!canEdit||creating}><Plus size={20}/>{creating?'创建中…':'创建分镜'}</button>}
   </section>
   <DeleteConfirm open={Boolean(deleteTarget)} title="删除分镜" name={deleteTarget?.label} detail={deleting?'正在删除…':'确认删除这条分镜？生成的视频与素材会保留，导演工作台原提示词不会删除。'} onCancel={()=>!deleting&&setDeleteTarget(null)} onConfirm={async()=>{

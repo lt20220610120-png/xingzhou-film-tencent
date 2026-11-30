@@ -5,6 +5,7 @@ onlineChannels.add('audio-generate');
 for(const c of ['storyboard-batch-start','storyboard-batch-list','storyboard-batch-stop','storyboard-batch-resume','collab-delete-media'])onlineChannels.add(c);
 onlineChannels.add('project-video-delete');
 onlineChannels.add('project-video-share');
+onlineChannels.add('project-video-import');
 onlineChannels.add('muse-local-connect');
 onlineChannels.add('codex-local-catalog');
 onlineChannels.add('libtv-test-connection');

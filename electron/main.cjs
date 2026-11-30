@@ -16,8 +16,10 @@ if(!isPackagedSmoke){
 if(!require('./runtime-health.cjs').installSingleInstance({app,getWindow:()=>mainWindow,skip:!app.isPackaged||isPackagedSmoke}))process.exit(0);
 const { migrateLegacyAccountState } = require('./account-state-migration.cjs');
 const { repairWindowsCredentials } = require('./credential-profile-migration.cjs');
-const {LOCAL_MEDIA_PRIVILEGES,createLocalMediaHandler,exportMediaFile}=require('./local-media.cjs');
+const {LOCAL_MEDIA_PRIVILEGES,createLocalMediaHandler,exportMediaFile,videoDownloadExtension}=require('./local-media.cjs');
 const {verifiedDataFile,verifiedGenerationFiles}=require('./workspace-file.cjs');
+const {storyboardWorkspaceProject,storyboardVideoMatcher,isStoryboardVideoMedia}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
+const {extensions:storyboardVideoExtensions,storyboardVideoImportTarget,importStoryboardVideos,isManagedStoryboardVideo,ownsManagedStoryboardVideo}=require('./storyboard-video-import.cjs');
 const mammoth = require('mammoth');
 const { saveCreatorDocument, importCreatorVideo, loadCreatorStateWithBackup } = require('./creator-documents.cjs');
 const { downloadInstaller, verifyInstaller } = require('./update-service.cjs');
@@ -452,7 +454,7 @@ ipcMain.handle('admin-disable-invite',(_,payload)=>accessService.adminDisableInv
 let collabService;
 function readCloudSession(){ return accessService?.readSession() || null; }
 const localProviderMetadata = new Set(['libtv-status','libtv-models','libtv-model-schema','libtv-projects','libtv-use-project','ai-chat','test-ai-connection']);
-const localProjectChannels = new Set(['media-generate-image','media-generate-video','media-retry-image-download','generation-submit','collab-generate-asset-image','collab-generate-video','audio-generate','project-video-export','project-jianying-draft','project-video-delete','collab-delete-media','storyboard-batch-start','storyboard-batch-list','storyboard-batch-stop','storyboard-batch-resume']);
+const localProjectChannels = new Set(['media-generate-image','media-generate-video','media-retry-image-download','generation-submit','collab-generate-asset-image','collab-generate-video','audio-generate','project-video-export','project-jianying-draft','project-video-delete','project-video-import','collab-delete-media','storyboard-batch-start','storyboard-batch-list','storyboard-batch-stop','storyboard-batch-resume']);
 async function localIpcAccount(channel, payload = {}) {
   const cached = readCloudSession()?.account;
   if (!cached?.id || cached.banned || !collabService) return null;
@@ -619,6 +621,7 @@ ipcMain.handle('collab-load-asset-image', (_, payload) => loadAssetImage(payload
 
 function registerLocalMediaProtocol() {
   const local = createLocalMediaHandler(getDataDir,(file,root)=>{
+    if(isManagedStoryboardVideo(root,file))return ownsManagedStoryboardVideo(root,file,imageCacheAccount());
     if(path.relative(root,file).split(path.sep)[0].toLowerCase()!=='.cloud-image-cache') return true;
     const account=imageCacheAccount();
     try {
@@ -669,10 +672,12 @@ ipcMain.handle('collab-delete-task',(_,payload)=>collabService.deleteTask(payloa
 ipcMain.handle('collab-list-media',(_,payload)=>collabService.listMedia(payload));
 ipcMain.handle('collab-generate-video',async(event,payload)=>{const filePath=payload.provider==='libtv'?(await libtvDirect({...payload,kind:'video'},event.securitySignal)).filePath:require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?await completedFnkoFile({...payload,kind:'video'},event.securitySignal):await generateVideo({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal,onStatus:s=>{if(!event.sender.isDestroyed())event.sender.send('media-task-status',{nodeId:payload.nodeId,status:s})}});event.securitySignal?.throwIfAborted();return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind:'video',filePath:await verifiedDataFile(filePath,mediaDir()),note:payload.note||''})});
 ipcMain.handle('collab-upload-media',async(_,payload)=>{const r=await dialog.showOpenDialog({title:'上传素材（图片/音频/视频）',properties:['openFile'],filters:[{name:'素材文件',extensions:['png','jpg','jpeg','webp','gif','mp3','wav','m4a','aac','ogg','flac','mp4','mov','webm']}]});if(r.canceled||!r.filePaths[0])return null;const ext=path.extname(r.filePaths[0]).toLowerCase();const kind=['.mp4','.mov','.webm'].includes(ext)?'video':(['.mp3','.wav','.m4a','.aac','.ogg','.flac'].includes(ext)?'audio':'image');return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind,filePath:r.filePaths[0],note:payload.note||''})});
-const shareGeneratedVideo=require('./video-sharing.cjs').createVideoSharing({
- getJob:id=>jobs().list({includeArchived:true}).find(j=>j.id===id),getProject:projectId=>collabService.getProject({projectId}),
+const {createVideoSharing,shareProjectVideos,projectVideoMutationGuard}=require('./video-sharing.cjs');
+const mutateProjectVideos=projectVideoMutationGuard();
+const shareGeneratedVideo=createVideoSharing({
+ getJob:id=>accountGenerationJobs(true,'storyboard').find(j=>j.id===id),getProject:projectId=>collabService.getProject({projectId}),
  listMedia:projectId=>collabService.listMedia({projectId}),
- download:job=>require('./media-service.cjs').downloadToFile(job.url,mediaDir(),'mp4'),
+ download:job=>require('./media-service.cjs').downloadToFile(job.url,mediaDir(),videoDownloadExtension(job)),
  upload:async p=>collabService.recordGeneratedMedia({...p,filePath:await verifiedDataFile(p.filePath,mediaDir())}),saveLocal:(id,filePath)=>jobs().markLocal({id,filePath}),
  markRecorded:(id,mediaId)=>jobs().markRecorded({id,mediaId}),guard:async p=>{const session=await accessService.session();if(String(session?.account?.id||session?.id||'')!==p.owner)throw Error('账号已切换，请回到原账号上传');}
 });
@@ -680,14 +685,14 @@ ipcMain.handle('project-video-share',async(event,p)=>{
  const owner=String(readCloudSession()?.account?.id||'');
  if(!owner)throw Error('请先登录行舟影视');
  if(await collabService.isLocal(p.projectId))throw Error('本机项目请先通过邀请协作分享到云端，再上传视频');
- return require('./video-sharing.cjs').shareProjectVideos({owner,projectId:p.projectId,jobIds:p.jobIds,storyboardVersionId:p.storyboardVersionId,signal:event.securitySignal,share:shareGeneratedVideo});
+ return mutateProjectVideos(p.projectId,()=>shareProjectVideos({owner,projectId:p.projectId,jobIds:p.jobIds,storyboardVersionId:p.storyboardVersionId,signal:event.securitySignal,share:shareGeneratedVideo}));
 });
 ipcMain.handle('collab-record-generated-media',async(_,payload)=>{
  if(payload.shareToCloud===true){
   if(await collabService.isLocal(payload.projectId))throw Error('本机项目请先通过邀请协作分享到云端，再上传视频');
   const owner=String(readCloudSession()?.account?.id||''),job=jobs().list({includeArchived:true}).find(j=>j.id===payload.jobId);
   if(!owner||job?.referenceAccountId&&String(job.referenceAccountId)!==owner)throw Error('请回到原账号上传视频');
-  return shareGeneratedVideo({...payload,owner});
+  return mutateProjectVideos(payload.projectId,()=>shareGeneratedVideo({...payload,owner}));
  }
  if(await collabService.isLocal(payload.projectId)){
   const owner=readCloudSession()?.account?.id;
@@ -699,6 +704,7 @@ ipcMain.handle('collab-record-generated-media',async(_,payload)=>{
 ipcMain.handle('collab-delete-media',async(_,payload)=>{
  if(payload.purpose==='reference-upload'){
   const accountId=String(readCloudSession()?.account?.id||'');const media=(await collabService.listMedia({projectId:payload.projectId})).find(m=>m.id===payload.mediaId);
+  if(isStoryboardVideoMedia(media))throw Error('请在分镜或视频池删除生成结果');
   require('./reference-upload-guard.cjs').assertReferenceUploadDelete({accountId:payload.accountId,currentAccountId:accountId,media,ledger:artReviewStore().load({projectId:payload.projectId,accountId}),jobs:jobs().list({includeArchived:true}),batchUsesMedia:media&&currentStoryboardBatch().usesMedia(media,payload.projectId)});
  }
  return collabService.deleteMedia(payload);
@@ -727,7 +733,7 @@ const jobs=()=>generationManagers(mediaDir());
 async function manageGenerationReferences(action,payload={}){
  const session=readCloudSession();if(!session?.token||!session.account?.id)throw Error('请先登录行舟账号');
  // Reconcile terminal jobs after a restart or an earlier transient release failure.
- const leaseIds=jobs().list({includeArchived:true}).filter(j=>j.referenceAccountId===session.account.id&&['success','failed'].includes(j.status)).map(j=>j.id);
+ const leaseIds=jobs().list({includeArchived:true}).filter(j=>j.referenceAccountId===session.account.id&&j.source!=='imported'&&['success','failed'].includes(j.status)).map(j=>j.id);
  for(let offset=0;offset<leaseIds.length;offset+=2000)await require('./cloud-access-service.cjs').gateway('generation-reference-release',{leaseIds:leaseIds.slice(offset,offset+2000)},session.token);
  if(readCloudSession()?.token!==session.token)throw Error('账号已切换，请重新操作');
  const result=await require('./cloud-access-service.cjs').gateway(action,payload,session.token);
@@ -737,24 +743,24 @@ async function manageGenerationReferences(action,payload={}){
 }
 ipcMain.handle('generation-reference-list',()=>manageGenerationReferences('generation-reference-list'));
 ipcMain.handle('generation-reference-cleanup',(_,p)=>manageGenerationReferences('generation-reference-cleanup',p));
-function accountGenerationJobs(includeArchived){
+function accountGenerationJobs(includeArchived,domain){
  const owner=String(readCloudSession()?.account?.id||'');
- return owner?jobs().list({includeArchived}).filter(job=>String(job.referenceAccountId||'')===owner):[];
+ return owner?jobs().list({includeArchived,domain}).filter(job=>String(job.referenceAccountId||'')===owner):[];
 }
 ipcMain.handle('generation-clear',async(_,p={})=>{
  const owner=readCloudSession()?.account?.id;
  const [state,director]=await Promise.all([readJsonAsync(dataFile(),{}),readJsonAsync(directorProjectsFile(),[])]);
  if(!owner||owner!==readCloudSession()?.account?.id)throw Error('账号已变化，未清理生成记录');
- const ids=new Set(accountGenerationJobs(false).map(job=>job.id));
- if(!Array.isArray(p.ids)||p.ids.some(id=>!ids.has(id)))throw Error('生成记录不属于当前账号');
- return jobs().clear({...p,retainedPaths:[...generationRetainedPaths(state),...generationRetainedPaths(director),...generationRetainedPaths(p.retainedPaths),...currentStoryboardBatch().retainedPaths()]});
+ const ids=new Set(accountGenerationJobs(false,'generation').map(job=>job.id));
+ if(!Array.isArray(p.ids)||p.ids.some(id=>!ids.has(id)))throw Error('只能清理当前账号的图视生成结果');
+ return jobs().clear({...p,domain:'generation',retainedPaths:[...generationRetainedPaths(state),...generationRetainedPaths(director),...generationRetainedPaths(p.retainedPaths),...currentStoryboardBatch().retainedPaths()]});
 });
-ipcMain.handle('generation-list',(_,p={})=>accountGenerationJobs(p.includeArchived===true));
+ipcMain.handle('generation-list',(_,p={})=>accountGenerationJobs(p.includeArchived===true,p.domain).filter(job=>p.domain!=='storyboard'||!p.projectId||job.projectId===p.projectId));
 const libtvProgressOperations=require('./libtv-preparation-progress.cjs').createLibTVProgressOperations();
 async function submitGeneration(event,p,progress){
  if(p.storyboardEdit&&!p.storyboardBatchRunId&&storyboardBatchHost?.hasPending(p.projectId,p.shotId))throw Error('此分镜已在批量队列中');
  const {workflowBindingProof,adminWorkflow,workflowRunId,libtvOperationId,storyboardVersionId,...request}=p;
- p=request.storyboardEdit?{...request,storyboardVersionId}:request;
+ p=request.storyboardEdit===true?{...request,storyboardVersionId}:request;
  let input,accountId;try{
  if(p.storyboardEdit){
   const {validateStoryboardSubmission}=await import('../core/storyboardPublication.js');
@@ -802,7 +808,7 @@ async function submitGeneration(event,p,progress){
  if(p.bindingOrigin==='imported')await require('./imported-binding-media.cjs').verifiedImportedImages(input.references,mediaDir());
  if(event.securitySignal?.aborted)throw Error('登录状态已变化，未提交生成');
  }catch(error){throw Object.assign(Error('前置引用核验失败，尚未提交生成：'+error.message),{beforeSubmission:true,status:error.status,code:error.code});}
- return jobs().submit({...input,referenceAccountId:String(readCloudSession()?.account?.id||''),accountId,signal:event.securitySignal,onLibTVProgress:progress?.report,onLibTVCommitted:progress?.commit});
+ return jobs().submit({...input,resultDomain:p.storyboardEdit===true?'storyboard':'generation',referenceAccountId:String(readCloudSession()?.account?.id||''),accountId,signal:event.securitySignal,onLibTVProgress:progress?.report,onLibTVCommitted:progress?.commit});
 }
 ipcMain.handle('generation-submit',async(event,p)=>{
  if(p?.provider!=='libtv'||p.libtvOperationId===undefined)return submitGeneration(event,p);
@@ -849,15 +855,55 @@ ipcMain.handle('media-import-files',async(_,kind)=>importMediaFiles({dialog,dest
 ipcMain.handle('generation-import-episode-media',async(_,payload={})=>importEpisodeMedia({dialog,destDir:mediaDir(),mode:payload.mode,episode:payload.episode,promptLabel:payload.promptLabel}));
 ipcMain.handle('generation-import-episode-files',async(_,payload={})=>importEpisodeFiles({dialog,destDir:mediaDir(),kind:payload.kind,episode:payload.episode}));
 ipcMain.handle('generation-delete-book-media',async(_,payload={})=>deleteEpisodeMedia({destDir:mediaDir(),paths:payload.paths,retainedPaths:[...generationRetainedPaths(payload.retainedPaths),...generationRetainedPaths(jobs().list({includeArchived:true})),...currentStoryboardBatch().retainedPaths()]}));
-ipcMain.handle('media-export-file',async(_ ,input)=>exportMediaFile(input,{showSaveDialog:options=>dialog.showSaveDialog(options),downloadToFile:require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir}));
-const {storyboardWorkspaceProject,storyboardVideoMatcher}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
+ipcMain.handle('media-export-file',async(_,input)=>{
+ const dataDir=getDataDir(),owner=imageCacheAccount();
+ const guardManagedExport=async()=>{
+  if(!input.filePath)return;
+  const file=await fs.promises.realpath(input.filePath).catch(error=>{if(error.code==='ENOENT')return input.filePath;throw error;});
+  const root=await fs.promises.realpath(dataDir);
+  if(isManagedStoryboardVideo(root,file)&&(!ownsManagedStoryboardVideo(root,file,owner)||owner!==imageCacheAccount()||dataDir!==getDataDir()))throw Error('视频不属于当前账号或资料目录');
+ };
+ await guardManagedExport();
+ return exportMediaFile(input,{showSaveDialog:async options=>{const selected=await dialog.showSaveDialog(options);await guardManagedExport();return selected;},downloadToFile:require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
+});
+ipcMain.handle('project-video-import',async(event,p)=>{
+ if(typeof p.projectId!=='string'||!p.projectId||typeof p.shotId!=='string'||!p.shotId)throw Error('请选择要导入视频的分镜');
+ const owner=imageCacheAccount(),token=readCloudSession()?.token,dataDir=getDataDir();
+ const guard=()=>{
+  event.securitySignal?.throwIfAborted();
+  if(!owner||owner!==imageCacheAccount()||token!==readCloudSession()?.token||dataDir!==getDataDir()||directoryMigration)throw Error('账号或资料目录已切换，导入已停止');
+ };
+ const locate=async()=>{
+  guard();
+  const raw=await collabService.getProject({projectId:p.projectId});
+  guard();
+  return storyboardVideoImportTarget(raw,p);
+ };
+ const {project,shot}=await locate(),root=mediaDir(),store=generationManagers(root);
+ let probe;
+ try{
+  return await importStoryboardVideos({dataDir,mediaRoot:root,owner,project,shot,guard,
+   pick:async()=>{
+    const result=await dialog.showOpenDialog({title:'导入视频',properties:['openFile','multiSelections'],filters:[{name:'视频文件',extensions:storyboardVideoExtensions}]});
+    return result.canceled?[]:result.filePaths;
+   },
+   probe:async file=>{probe??=await require('./jianying-media-probe.cjs').createJianyingMediaProbe({BrowserWindow,dataDir});return probe.read(file,'video');},
+   record:async rows=>{
+    const latest=await locate();
+    if(latest.shot.label!==shot.label||latest.shot.storyboardPublicationId!==shot.storyboardPublicationId)throw Error('分镜已重新发布，请刷新后重新导入');
+    guard();
+    return store.recordImportedVideos(rows);
+   },
+  });
+ }finally{probe?.close();}
+});
 ipcMain.handle('project-video-export',async(_,p)=>{
  const account=await projectAccount(p.projectId);if(!account?.id)throw Error('请先登录');
  const project=storyboardWorkspaceProject(await collabService.getProject({projectId:p.projectId}),p.storyboardVersionId),matchesVersion=storyboardVideoMatcher(project);
  const result=await dialog.showOpenDialog({title:'选择视频下载文件夹',properties:['openDirectory','createDirectory']});if(result.canceled)return null;
  const guard=async()=>{const current=await projectAccount(p.projectId);if(current?.id!==account.id)throw Error('账号已切换，下载已停止');await collabService.getProject({projectId:project.id});};
  await guard();const media=await collabService.listMedia({projectId:project.id});
- return require('./project-video-export.cjs').exportProjectVideos({project,ids:p.ids,jobs:jobs().list({includeArchived:true}).filter(matchesVersion),media:media.filter(matchesVersion),folder:result.filePaths[0],mediaRoot:project.storageMode==='local'?getDataDir():mediaDir(),download:require('./media-service.cjs').downloadToFile,guard});
+ return require('./project-video-export.cjs').exportProjectVideos({project,ids:p.ids,jobs:accountGenerationJobs(true,'storyboard').filter(matchesVersion),media:media.filter(row=>matchesVersion(row)&&isStoryboardVideoMedia(row)),folder:result.filePaths[0],layout:p.layout,mediaRoot:project.storageMode==='local'?getDataDir():mediaDir(),download:require('./media-service.cjs').downloadToFile,guard});
 });
 ipcMain.handle('project-jianying-draft',async(event,p)=>{
  const account=await projectAccount(p.projectId);
@@ -869,8 +915,8 @@ ipcMain.handle('project-jianying-draft',async(event,p)=>{
  const check=()=>{
   if(signal?.aborted||String(readCloudSession()?.account?.id)!==String(account.id)||getDataDir()!==dataDir)throw Error('项目资料或账号已切换，导出已停止');
  };
- const media=(await collabService.listMedia({projectId:project.id})).filter(matchesVersion);
- const jobsAtStart=jobs().list({includeArchived:true}).filter(matchesVersion);
+ const media=(await collabService.listMedia({projectId:project.id})).filter(row=>matchesVersion(row)&&(row.kind!=='video'||isStoryboardVideoMedia(row)));
+ const jobsAtStart=accountGenerationJobs(true,'storyboard').filter(matchesVersion);
  const writer=require('./jianying-draft.cjs'),selection={ids:p.ids,episode:p.episode,shotId:p.shotId,scopeShotIds:p.scopeShotIds};
  const scope=writer.draftSelections(project,jobsAtStart,media,selection);
  if(!scope.some(row=>row.videos.some(video=>video.filePath)))return writer.exportJianyingDraft({
@@ -888,12 +934,12 @@ ipcMain.handle('project-jianying-draft',async(event,p)=>{
   });
  } finally{probe.close();}
 });
-ipcMain.handle('project-video-delete',async(event,p)=>{
+ipcMain.handle('project-video-delete',async(event,p)=>mutateProjectVideos(p.projectId,async()=>{
  const account=await projectAccount(p.projectId);if(!account?.id)throw Error('请先登录');
  const guard=async()=>{const current=await projectAccount(p.projectId);if(current?.id!==account.id)throw Error('账号已切换，删除已停止');const project=await collabService.getProject({projectId:p.projectId});if(event.securitySignal?.aborted||String(readCloudSession()?.account?.id||'')!==String(account.id))throw Error('账号已切换，删除已停止');if(project.locked||!['producer','collaborator','artist_collaborator'].includes(project.myRole))throw Error('项目已锁定或没有删除权限');return project;};
  const project=storyboardWorkspaceProject(await guard(),p.storyboardVersionId),matchesVersion=storyboardVideoMatcher(project),media=(await collabService.listMedia({projectId:project.id})).filter(matchesVersion);
- return require('./project-video-delete.cjs').deleteProjectVideos({project,ids:p.ids,jobs:jobs().list({includeArchived:true}).filter(matchesVersion),media,deleteMedia:payload=>collabService.deleteMedia(payload),hideJobs:payload=>jobs().hideProjectVideos(payload),guard});
-});
+ return require('./project-video-delete.cjs').deleteProjectVideos({project,ids:p.ids,jobs:accountGenerationJobs(true,'storyboard').filter(matchesVersion),media:media.filter(isStoryboardVideoMedia),deleteMedia:payload=>collabService.deleteMedia(payload),hideJobs:payload=>jobs().hideProjectVideos(payload),guard});
+}));
 let canvasWindow=null;
 function syncCanvasMuseRevocation(){
  const scrub=require('./muse-canvas-runtime.cjs').canvasRuntime();

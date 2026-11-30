@@ -1,3 +1,4 @@
+const {storyboardVideoLabel,originalStoryboardVersion}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
 const fs=require('node:fs/promises');
 const {constants}=require('node:fs');
 const path=require('node:path');
@@ -23,29 +24,31 @@ const shotTag=row=>row.shotId||String(row.note||'').match(/\[shot:([^\]]+)\]/)?.
 const mediaKinds={video:/\.(mp4|mov|webm|m4v)$/i,audio:/\.(wav|mp3|m4a|aac|ogg|flac|opus|mp4)$/i};
 
 function indexShots(project){
-  const shots=new Map(),aliases=new Map();
+  const shots=new Map(),aliases=new Map(),labels=new Map();
   for(const episode of project.episodes||[]){
     for(const shot of episode.storyboardPrompts||episode.prompts||[]){
       const label=String(shot.label||'');
       if(!shot.id||!/^\d+-\d+-\d+$/.test(label))continue;
       const row={...shot,label,episode:Number(label.split('-')[0])};
       shots.set(shot.id,row);
+      labels.set(label,labels.has(label)?null:shot.id);
       if(shot.sourcePromptId)aliases.set(shot.sourcePromptId,shot.id);
     }
   }
-  return {shots,normalize:key=>shots.has(key)?key:aliases.get(key)};
+  return {shots,labels,normalize:key=>shots.has(key)?key:aliases.get(key)};
 }
 
 function draftSelections(project,jobs,media,{ids,episode,shotId,scopeShotIds}){
   if(ids&&(!Array.isArray(ids)||ids.length>2000))throw Error('请选择有效的镜头范围');
   if(scopeShotIds&&(!Array.isArray(scopeShotIds)||scopeShotIds.length>2000||scopeShotIds.some(id=>typeof id!=='string')))throw Error('请选择有效的镜头范围');
-  const {shots,normalize}=indexShots(project);
+  const {shots,normalize,labels}=indexShots(project);
+  const allowLegacyLabels=!project.storyboardVersionId||project.storyboardVersionId===originalStoryboardVersion;
   const jobIndex=new Map(jobs.filter(j=>j.projectId===project.id&&j.kind==='video'&&j.status==='success'&&!j.projectVideoDeleted).map(j=>[j.id,j]));
   const mediaIndex=new Map(media.filter(m=>m.kind==='video').map(m=>[m.id,m]));
   const selected=ids?ids.map(item=>jobIndex.get(item?.jobId)||mediaIndex.get(item?.mediaId)).filter(Boolean):[...jobIndex.values(),...mediaIndex.values()];
   const results=new Map();
   for(const row of selected){
-    const target=normalize(shotTag(row));
+    const target=normalize(shotTag(row))||(!shotTag(row)&&allowLegacyLabels?labels.get(storyboardVideoLabel(row)):null);
     if(!target)continue;
     (results.get(target)||results.set(target,[]).get(target)).push(row);
   }

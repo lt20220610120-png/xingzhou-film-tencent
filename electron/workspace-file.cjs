@@ -6,6 +6,19 @@ function isChildPath(root,file){
  return Boolean(relative&&relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative));
 }
 
+async function containedDirectory(root,segments){
+ let current=await fs.realpath(root);
+ for(const segment of segments){
+  if(typeof segment!=='string'||!segment||segment==='.'||segment==='..'||path.basename(segment)!==segment)throw Error('目录名称无效');
+  const next=path.join(current,segment);
+  await fs.mkdir(next).catch(error=>{if(error.code!=='EEXIST')throw error;});
+  const stat=await fs.lstat(next),resolved=await fs.realpath(next);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||!isChildPath(current,resolved))throw Error('素材或输出目录指向所选资料目录之外');
+  current=resolved;
+ }
+ return current;
+}
+
 async function verifiedDataFile(file,directory){
  if(typeof file!=='string'||!path.isAbsolute(file)||!isChildPath(path.resolve(directory),path.resolve(file)))throw Error('素材文件不在本机资料目录');
  const [root,source]=await Promise.all([fs.realpath(directory),fs.realpath(file)]);
@@ -20,4 +33,4 @@ async function verifiedGenerationFiles(input,directory){
   ref?.filePath?{...ref,filePath:await verifiedDataFile(ref.filePath,directory)}:ref));
  return next;
 }
-module.exports={isChildPath,verifiedDataFile,verifiedGenerationFiles};
+module.exports={isChildPath,containedDirectory,verifiedDataFile,verifiedGenerationFiles};
