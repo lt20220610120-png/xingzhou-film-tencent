@@ -16,10 +16,10 @@ test('legacy initialization and later director editions cannot rewrite published
  const remove={editPolicy:'direct',operation:'delete',episodeId:'ep',shotId:'manual',base:{content:''}};rows=patchShot(rows,remove);rows=patchShot(rows,remove);assert.deepEqual(rows[0].prompts,before);assert.equal(rows[0].storyboardPrompts.length,1);assert(rows[0].storyboardDeletedPromptIds.includes('manual'));assert(!rows[0].deletedPromptIds?.includes('manual'));
 
 });
-test('publication and direct saves retain separate membership permissions and project lock enforcement',async()=>{
+test('publication and direct saves require project membership and preserve project lock enforcement',async()=>{
  let writes=0;const repo=role=>({getProject:async()=>({id:'p',owner_id:role==='producer'?'u':'owner'}),findMembership:async()=>({role}),isProjectLocked:async()=>false,patchStoryboard:async()=>{writes++;return {id:'p',owner_id:'u'};}});
- for(const role of ['producer','artist','artist_collaborator'])assert.equal((await handleAction('storyboard-patch',{projectId:'p',...publish()},{id:'u'},repo(role))).status,200);
- for(const role of ['collaborator','viewer'])assert.equal((await handleAction('storyboard-patch',{projectId:'p',...publish()},{id:'u'},repo(role))).status,403);
- assert.equal((await handleAction('storyboard-patch',{projectId:'p',editPolicy:'direct'},{id:'u'},repo('artist'))).status,403);
- const locked=repo('producer');locked.isProjectLocked=async()=>true;assert.equal((await handleAction('storyboard-patch',{projectId:'p',...publish()},{id:'u'},locked)).status,423);assert.equal(writes,3);
+ for(const role of ['producer','artist','artist_collaborator','collaborator'])assert.equal((await handleAction('storyboard-patch',{projectId:'p',...publish()},{id:'u'},repo(role))).status,200);
+ for(const role of ['viewer'])assert.equal((await handleAction('storyboard-patch',{projectId:'p',...publish()},{id:'u'},repo(role))).status,403);
+ assert.equal((await handleAction('storyboard-patch',{projectId:'p',editPolicy:'direct'},{id:'u'},repo('artist'))).status,200);
+ const locked=repo('producer');locked.isProjectLocked=async()=>true;assert.equal((await handleAction('storyboard-patch',{projectId:'p',...publish()},{id:'u'},locked)).status,423);assert.equal(writes,5);
 });

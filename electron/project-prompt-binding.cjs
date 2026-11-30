@@ -2,7 +2,7 @@ const {randomUUID,createHash}=require('node:crypto');
 const {sharedBindingValue}=require('../cloud-backend/src/prompt-binding.cjs');
 const bindingCache=new Map();
 const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const editors=['producer','artist','artist_collaborator'];
+const {STORED_COLLAB_ROLES:editors}=require('../cloud-backend/shared/collab-access.cjs');
 function createProjectPromptBinding({authorize,getProject,saveShared,localStore,getLedger,scope}){
  async function context(p,write=false){
   const owner=scope(),account=await authorize(p.projectId);

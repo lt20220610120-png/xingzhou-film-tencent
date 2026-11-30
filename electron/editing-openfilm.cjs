@@ -22,7 +22,7 @@ async function inspectOpenFilm(location,execPath){
     file(path.join(resources,'runtime','node',process.platform==='win32'?'node.exe':'node')),file(parser),
     file(path.join(root,'studio','ui','dist','index.html')),
    ]);
-   if(pkg?.name!=='openfilm'||!/^0\.[5-9]\.\d+(?:[-+][\w.-]+)?$/.test(pkg.version)||!hasParser||!hasStudio||!await file(server))continue;
+   if(pkg?.name!=='openfilm'||!/^0\.5\.\d+(?:[-+][\w.-]+)?$/.test(pkg.version)||!hasParser||!hasStudio||!await file(server))continue;
    return {location:absolute,root,version:pkg.version,parser,server,resources:bundled?resources:'',
     executable:bundled?path.join(resources,'runtime','node',process.platform==='win32'?'node.exe':'node'):execPath};
   }
@@ -38,6 +38,23 @@ async function discoverOpenFilm({preferredPath,env=process.env,execPath=process.
   ...(env.PATH||'').split(path.delimiter).filter(path.isAbsolute).map(base=>path.join(base,'OpenFilm.exe')),
  ];
  for(const candidate of candidates){const found=await inspectOpenFilm(candidate,execPath);if(found)return found;}
+ if(process.platform!=='win32')return null;
+ const roots=['HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'];
+ for(const root of roots){
+  const {stdout}=await run('reg.exe',['query',root,'/s'],{windowsHide:true,timeout:4500,maxBuffer:4000000}).catch(()=>({stdout:''}));
+  for(const row of stdout.split(/\r?\n\s*\r?\n/u)){
+   if(!/^\s*DisplayName\s+REG_SZ\s+OpenFilm(?:\s+[\d.]+)?\s*$/imu.test(row))continue;
+   const matches=[...row.matchAll(/^\s*(InstallLocation|DisplayIcon)\s+REG(?:_SZ|_EXPAND_SZ)\s+([^\r\n]+)/gimu)];
+   for(const [,kind,value] of matches){
+    const file=value.trim().replace(/%([^%]+)%/g,(_,key)=>env[key]||'');
+    const target=kind.toLowerCase()==='displayicon'?/^(?:"([^"]+\.exe)"|([^,]+\.exe))/iu.exec(file)?.slice(1).find(Boolean):file;
+    const found=await inspectOpenFilm(target,execPath);if(found)return found;
+   }
+  }
+ }
+ return null;
 }
 
 function localOrigin(value){
@@ -105,7 +122,7 @@ async function startEditingStudio({installation,projectDir,ask=async()=>{throw E
    (studio.pluginOrigin&&!localOrigin(studio.pluginOrigin))||!/^[a-f0-9]{48}$/i.test(studio.key))throw Error('OpenFilm Studio 返回了不受支持的会话');
   child.on('message',message=>{
    if(closed)return;
-   const {id,text,images}=message||{};
+   const {id,text,images,model}=message||{};
    if(message?.type==='cancel-model'){controllers.get(id)?.abort();return;}
    if(message?.type!=='model'||!/^[-a-f0-9]{36}$/i.test(id)||controllers.has(id))return;
    const controller=new AbortController();
@@ -113,8 +130,8 @@ async function startEditingStudio({installation,projectDir,ask=async()=>{throw E
    const send=row=>{if(child.connected&&!closed)child.send({type:'model-response',id,...row},()=>{});};
    Promise.resolve().then(()=>{
     if(typeof text!=='string'||!text.trim()||text.length>400000||controllers.size>4)throw Error('剪辑模型请求超出范围');
-    return ask({text,images,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(180000)])});
-   }).then(answer=>send({text:String(answer)}),()=>send({error:'剪辑模型暂未完成，请核对行舟的模型设置后重试'}))
+    return ask({text,images,model,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(180000)])});
+   }).then(answer=>send({text:String(answer)}),error=>send({error:/^(?:所选模型已从行舟 API 接口移除，请重新选择|请在行舟 API 接口中选择可用的全局文本模型)$/.test(error?.message)?error.message:'剪辑模型暂未完成，请核对行舟的模型设置后重试'}))
     .finally(()=>controllers.delete(id));
   });
   async function request(route,{method='GET',body,authenticated=true,requestSignal,timeout=15000}={}){

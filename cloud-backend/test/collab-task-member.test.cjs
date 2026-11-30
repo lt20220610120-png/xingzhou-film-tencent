@@ -51,7 +51,8 @@ test('member operations distinguish row ID from legacy account ID in both projec
       assert.equal((await action(actionName,{...target,role:'artist'})).status,200);
       assert.equal(writes.length,1);
       assert.match(writes[0].sql,new RegExp('and '+column+'=\\$[23]'));
-      assert.match(writes[0].sql,/role\s*<>\s*'producer'/);
+      assert.match(writes[0].sql,/user_id<>\$[34]/);
+      assert.equal(/role\s*<>\s*'producer'/.test(writes[0].sql),genre==='[DIRECTOR_PROJECT]');
       assert(writes[0].params.includes(target.memberId||target.userId));
       assert(!writes[0].params.includes('unrelated'));
     }

@@ -39,7 +39,7 @@ test('media signing and registration respect project lifecycle', async () => {
 });
 
 test('asset registration and statistics enforce their respective roles', async () => {
-  const repo = fixture();
+  const repo = fixture({}, null);
   assert.equal((await handleAction('asset-image-record',{projectId:'project',assetId:'asset',objectKey:imageKey},user,repo,signer)).status,403);
   assert.equal((await handleAction('stats-get',{projectId:'project'},user,repo,signer)).status,403);
   assert.deepEqual(repo.writes,[]);

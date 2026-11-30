@@ -1,3 +1,4 @@
+const {COLLAB_MEMBER}=require('../shared/collab-access.cjs');
 const {preserveStoryboardWorkspaces}=require('../shared/storyboard-workspaces.cjs');
 const {threeWayMerge}=require('./three-way-merge.cjs');
 const {mergeDirectorEpisodes,patchShot}=require('./storyboard-merge.cjs');
@@ -60,6 +61,7 @@ function extendRepository(pool) {
     const row=(await client.query('select p.* from collab_projects p where p.id=$1 for update',[pid])).rows[0];
     if (!row || isPendingLocalShare(row)) return null;
     if (row.owner_id===uid) return row;
+    if(roles?.length===1&&roles[0]==='producer'&&!directorRow(row))return null;
     const roleSql=Array.isArray(roles)&&roles.length
       ? ` and role in (${roles.map((_,index)=>'$'+(index+3)).join(',')})`
       : '';
@@ -170,14 +172,14 @@ function extendRepository(pool) {
           and not banned and (cardinality(roles)>0 or is_admin or is_producer) for share`,[username])).rows[0];
         if (!target) return {error:'user_not_found'};
         if (target.id===row.owner_id) throw statusError(409,'项目所有者已经是制片人');
-        const role=SHARE_ROLES.includes(p.role)?p.role:'collaborator';
+        const role=domain==='collab'?COLLAB_MEMBER:SHARE_ROLES.includes(p.role)?p.role:'collaborator';
         const prior=(await client.query('select * from collab_members where project_id=$1 and user_id=$2',[pid,target.id])).rows[0];
-        if (prior?.role==='producer') {
+        if (domain==='director'&&prior?.role==='producer') {
           if (role!==prior.role) throw statusError(409,'已有制片人不能通过邀请降级');
           return prior;
         }
         const sql=`insert into collab_members(project_id,user_id,username,display_name,role) values($1,$2,$3,$4,$5)
-          on conflict(project_id,user_id) do update set role=excluded.role where collab_members.role<>'producer' returning *`;
+          on conflict(project_id,user_id) do update set role=excluded.role ${domain==='director'?"where collab_members.role<>'producer'":''} returning *`;
         return (await client.query(sql,[pid,target.id,target.username,target.display_name||target.username,role])).rows[0]||null;
       });
     },
@@ -189,19 +191,19 @@ function extendRepository(pool) {
         const row=(await client.query('select p.* from collab_projects p where p.id=$1 for update',[pid])).rows[0];
         if(!writableMemberProject(row,uid,domain)){await client.query('ROLLBACK');return null;}
         const column=target.memberId?'id':'user_id';
-        const removed=(await client.query(`delete from collab_members where project_id=$1 and ${column}=$2 and role <> 'producer' and user_id<>$3 returning *`,[pid,target.memberId||target.userId,uid])).rows[0]||null;
+        const removed=(await client.query(`delete from collab_members where project_id=$1 and ${column}=$2 and user_id<>$3 ${domain==='director'?"and role<>'producer'":''} returning *`,[pid,target.memberId||target.userId,uid])).rows[0]||null;
         await client.query('COMMIT');return removed;
       }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
     },
     async updateMemberRole(pid, p, uid) {
       if(!uid||!(p.memberId||p.userId))return null;
-      const role = ['producer','artist','collaborator','artist_collaborator'].includes(p.role) ? p.role : 'collaborator';
+      const role = COLLAB_MEMBER;
       const client=await pool.connect();
       try{await client.query('BEGIN');
         const row=(await client.query('select p.* from collab_projects p where p.id=$1 for update',[pid])).rows[0];
         if(!writableMemberProject(row,uid,'collab')){await client.query('ROLLBACK');return null;}
         const column=p.memberId?'id':'user_id';
-        const saved=(await client.query(`update collab_members set role=$1 where project_id=$2 and ${column}=$3 and role <> 'producer' and user_id<>$4 returning *`,[role,pid,p.memberId||p.userId,uid])).rows[0]||null;
+        const saved=(await client.query(`update collab_members set role=$1 where project_id=$2 and ${column}=$3 and user_id<>$4 returning *`,[role,pid,p.memberId||p.userId,uid])).rows[0]||null;
         await client.query('COMMIT');return saved;
       }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
     },
@@ -210,14 +212,14 @@ function extendRepository(pool) {
       return one("select coalesce((select jsonb_agg(m order by m.created_at) from collab_members m where m.project_id=p.id),'[]') as members,"+
         " coalesce((select jsonb_agg(a order by a.created_at desc) from (select * from collab_activity where project_id=p.id order by created_at desc limit 500) a),'[]') as activity,"+
         " coalesce((select jsonb_agg(jsonb_build_object('kind',m.kind)) from collab_media m where m.project_id=p.id),'[]') as media"+
-        " from collab_projects p where p.id=$1 and (p.owner_id=$2 or exists(select 1 from collab_members m where m.project_id=p.id and m.user_id=$2 and m.role='producer'))",[pid,uid]);
+        " from collab_projects p where p.id=$1 and p.owner_id=$2",[pid,uid]);
     },
     async patchStoryboard(pid,payload,uid) {
       const client=await pool.connect();
       try {await client.query('BEGIN');
         await client.query("set local lock_timeout='3s'");
         await client.query("set local statement_timeout='6s'");
-        const row=await lockAuthorizedProject(client,pid,uid,payload.operation==='publish'?['producer','artist','artist_collaborator']:['producer','collaborator','artist_collaborator']);
+        const row=await lockAuthorizedProject(client,pid,uid);
         if(!editableCollab(row)){await client.query('ROLLBACK');return null;}
         const episodes=patchShot(row.episodes,payload);
         const saved=(await client.query('update collab_projects set episodes=$2,updated_at=now() where id=$1 returning *',[pid,JSON.stringify(episodes)])).rows[0];
@@ -288,7 +290,7 @@ function extendRepository(pool) {
     async resolveEpisodeIdentity(pid,payload,uid) {
       const client=await pool.connect();
       try {await client.query('BEGIN');
-        const row=await lockAuthorizedProject(client,pid,uid,['producer']);
+        const row=await lockAuthorizedProject(client,pid,uid);
         if(!uid||!editableCollab(row)){await client.query('ROLLBACK');return null;}
         // Do not invoke strict snapshot normalization while repairing legacy
         // identity conflicts. Retain the same live-reference authorization.
@@ -307,7 +309,7 @@ function extendRepository(pool) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        const allowedRoles=scope==='storyboard'?['producer','collaborator','artist_collaborator']:scope==='art-image-settings'?['producer','artist','artist_collaborator']:['producer'];
+        const allowedRoles=scope==='director-sync'?['producer']:null;
         const row=await lockAuthorizedProject(client,pid,uid,allowedRoles);
         if (!uid || !editableCollab(row)) {await client.query('ROLLBACK'); return null;}
         if (scope !== 'storyboard' && 'genre' in (fields||{}) && !String(row.genre||'').includes('[COLLAB_PROJECT]')
@@ -365,7 +367,7 @@ function extendRepository(pool) {
       const client=await pool.connect();
       try {
         await client.query('BEGIN');
-        const project=await lockAuthorizedProject(client,pid,uid,['producer','artist','artist_collaborator']);
+        const project=await lockAuthorizedProject(client,pid,uid);
         if(!editableCollab(project)){await client.query('ROLLBACK');return null;}
         const category=p.category??'character';
         if (!['character','scene','prop'].includes(category)) throw statusError(400,'资产分类无效');

@@ -46,7 +46,7 @@ function promptBindingRepository(pool){return {async savePromptBinding(pid,p,uid
  const client=await pool.connect();try{
   await client.query('BEGIN');await client.query("set local lock_timeout='3s'");
   const row=(await client.query('select * from collab_projects where id=$1 for update',[pid])).rows[0];
-  if(!row||!uid||row.owner_id!==uid&&!(await client.query("select 1 from collab_members where project_id=$1 and user_id=$2 and role in ('producer','artist','artist_collaborator')",[pid,uid])).rows.length){await client.query('ROLLBACK');return null;}
+  if(!row||!uid||row.owner_id!==uid&&!(await client.query("select 1 from collab_members where project_id=$1 and user_id=$2",[pid,uid])).rows.length){await client.query('ROLLBACK');return null;}
   if(row.deleted_at||/\[RECYCLE_UNTIL:|\[PROJECT_LOCKED\]|\[DIRECTOR_PROJECT\]/.test(row.genre||''))fail('项目已锁定、删除或不支持此操作',403);
   const next=nextPromptBinding(row,p,uid);
   if(next!==row.analysis_progress?.[KEY])await client.query('update collab_projects set analysis_progress=$2,updated_at=now() where id=$1',[pid,JSON.stringify({...row.analysis_progress,[KEY]:next})]);

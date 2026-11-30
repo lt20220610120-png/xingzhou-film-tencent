@@ -59,9 +59,9 @@ test('explicit voice-only explanation remains in review without creating a ficti
  const saved=await save(f,r);const published=await f.repo.publishArtReview('p',{episodeNumber:1,baseVersion:saved.version,sceneIds:['1-1','1-2'],writeId:crypto.randomUUID()},'owner');
  assert.equal(f.row.assets.length,1);assert.equal(f.row.assets[0].name,'【林清雪-校服】');assert.equal(published.published['1-1'].items[0].detailStatus,'nonvisual');
 });
-test('gateway blocks non-art members and fails closed while lock state is unknown',async()=>{
+test('gateway blocks nonmembers and fails closed while lock state is unknown',async()=>{
  for(const action of ['art-review-save','art-review-publish']){
-  let calls=0;const repo={getProject:async()=>({id:'p',owner_id:'owner',genre:'[COLLAB_PROJECT]'}),isProjectLocked:async()=>false,findMembership:async()=>({role:'collaborator'}),saveArtReview:async()=>{calls++},publishArtReview:async()=>{calls++}};
+  let calls=0;const repo={getProject:async()=>({id:'p',owner_id:'owner',genre:'[COLLAB_PROJECT]'}),isProjectLocked:async()=>false,findMembership:async()=>null,saveArtReview:async()=>{calls++},publishArtReview:async()=>{calls++}};
   assert.equal((await handleAction(action,{projectId:'p'},{id:'other'},repo)).status,403);repo.isProjectLocked=async()=>undefined;assert.equal((await handleAction(action,{projectId:'p'},{id:'owner'},repo)).status,503);assert.equal(calls,0);
  }
 });

@@ -37,7 +37,7 @@ function repository(role = 'producer', genre = '都市\n[COLLAB_PROJECT]', locke
 }
 
 test('art episode append uses the authenticated art role and exact collaboration target', async () => {
-  for (const role of ['producer', 'artist', 'artist_collaborator']) {
+  for (const role of ['producer', 'artist', 'artist_collaborator', 'collaborator']) {
     const repo = repository(role);
     const payload = {projectId: 'collab', episodeNumber: 20, title: '第20集', content: '20-1 家 清晨 内', userId: 'spoofed'};
     const user = {id: role === 'producer' ? 'owner' : 'artist'};
@@ -50,9 +50,9 @@ test('art episode append uses the authenticated art role and exact collaboration
   }
 });
 
-test('append rejects storyboard-only members, locked projects and director documents without writes', async () => {
+test('append rejects nonmembers, locked projects and director documents without writes', async () => {
   for (const [repo, user, status] of [
-    [repository('collaborator'), {id: 'artist'}, 403],
+    [repository(null), {id: 'artist'}, 403],
     [repository('artist', '都市\n[COLLAB_PROJECT]', true), {id: 'artist'}, 423],
     [repository('producer', '都市\n[DIRECTOR_PROJECT]'), {id: 'owner'}, 403],
   ]) {
@@ -102,7 +102,7 @@ test('transactional append locks and writes only the collaboration row with art 
   const lock = pool.queries.find(query => /for update/.test(query.sql));
   assert.deepEqual(lock.values, ['collab']);
   const auth = pool.queries.find(query => /select 1 as ok from collab_members/.test(query.sql));
-  assert.match(auth.sql, /artist_collaborator/);
+  assert.match(auth.sql, /where project_id=\$1 and user_id=\$2/);
   assert.deepEqual(auth.values, ['collab', 'artist']);
   assert.ok(pool.queries.indexOf(auth) > pool.queries.indexOf(lock));
   const writes = pool.queries.filter(query => /^update /.test(query.sql));
@@ -144,7 +144,7 @@ test('publishing a missing-number incremental episode finds its stable number an
   const lock = pool.queries.find(query => /for update/.test(query.sql));
   const auth = pool.queries.find(query => /select 1 as ok from collab_members/.test(query.sql));
   assert.ok(pool.queries.indexOf(auth) > pool.queries.indexOf(lock));
-  assert.match(auth.sql, /artist_collaborator/);
+  assert.match(auth.sql, /where project_id=\$1 and user_id=\$2/);
 });
 
 test('publishing refuses another episode output before writing any assets', async () => {

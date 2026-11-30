@@ -35,7 +35,7 @@ async function lockProject(client,pid,uid){
  if(!uid)return null;
  let row=(await client.query('select p.* from collab_projects p where p.id=$1 for update',[pid])).rows[0];
  if(!row)return null;
- if(row.owner_id!==uid&&!(await client.query("select 1 as ok from collab_members where project_id=$1 and user_id=$2 and role in ('producer','artist','artist_collaborator') limit 1",[pid,uid])).rows[0])return null;
+ if(row.owner_id!==uid&&!(await client.query("select 1 as ok from collab_members where project_id=$1 and user_id=$2 limit 1",[pid,uid])).rows[0])return null;
  return ensureCollabDomain(client,row,uid);
 }
 const getEpisode=(row,number)=>{const [match]=numberedEpisodes(row.episodes,{onlyNumber:number});if(!match)fail('本集不存在，请刷新核对');return match.episode;};

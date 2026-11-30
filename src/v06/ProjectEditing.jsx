@@ -1,7 +1,8 @@
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {Clapperboard,CloudUpload,ExternalLink,Folder,Plus,RefreshCw,Download,Sparkles,PanelRightClose} from 'lucide-react';
+import {Clapperboard,CloudUpload,ExternalLink,Folder,Plus,RefreshCw,Download,Scissors,PanelRightClose,MessageSquare,Send,SlidersHorizontal,Layers} from 'lucide-react';
 import {Dialog} from './GlobalTools.jsx';
 import {MediaPreview} from './MediaPreview.jsx';
+import {readableCloudError} from '../../core/collabAssetDrafts.js';
 import {mediaSource} from '../../core/generationReferences.js';
 import './ProjectEditing.css';
 
@@ -9,16 +10,17 @@ const exportOptions=[['mp4','成片 MP4'],['wav','分轨 WAV'],['jianying','剪�
 const preference=(key,fallback)=>{try{return localStorage.getItem(key)||fallback;}catch{return fallback;}};
 const remember=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
 
-export function ProjectEditing({project,api,state,accountId,canEdit}){
+export function ProjectEditing({project,api,accountId,canEdit}){
  const [clientId]=useState(()=>crypto.randomUUID());
  const key='xz-editing:'+JSON.stringify([accountId,project.id,project.storyboardVersionId]);
  const [versionId,setVersion]=useState(()=>preference(key+':version','episodes'));
- const [entryId,setEntry]=useState(()=>preference(key+':entry',''));
+ const [entryId,setEntry]=useState(()=>preference(key+':entry:'+versionId,preference(key+':entry','')));
  const [info,setInfo]=useState(null),[notice,setNotice]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState('');
  const [ready,setReady]=useState(false),[dialog,setDialog]=useState(''),[name,setName]=useState(''),[type,setType]=useState('30');
- const [skills,setSkill]=useState(()=>preference(key+':skill:'+preference(key+':version','episodes'),'domestic')),[profile,setProfile]=useState(()=>preference(key+':model',state.activeApiId||''));
+ const [skills,setSkill]=useState(()=>preference(key+':skill:'+versionId,'domestic'));
+ const [connectionError,setConnectionError]=useState(''),[attempt,reconnect]=useState(0),[exported,setExported]=useState(false);
  const [materials,setMaterials]=useState(false),[kind,setKind]=useState('all'),[query,setQuery]=useState(''),[page,setPage]=useState(1),[preview,setPreview]=useState(null);
- const [assistant,setAssistant]=useState(false),[prompt,setPrompt]=useState(''),[turns,setTurns]=useState([]),[proposal,setProposal]=useState(null),[proofread,setProofread]=useState(false);
+ const [assistant,setAssistant]=useState(true),[prompt,setPrompt]=useState(''),[turns,setTurns]=useState([]),[proposal,setProposal]=useState(null),[proofread,setProofread]=useState(false);
  const [formats,setFormats]=useState(['mp4']),[all,setAll]=useState(false),[progress,setProgress]=useState(null);
  const frame=useRef(null),stamp=useRef(0),alive=useRef(false);
  const perform=useCallback((action,params={})=>{
@@ -30,35 +32,34 @@ export function ProjectEditing({project,api,state,accountId,canEdit}){
   if(alive.current)setInfo(result);
   return result;
  },[perform]);
- const fail=useCallback(cause=>{if(alive.current)setError(String(cause?.message||cause));},[]);
+ const fail=useCallback(cause=>{if(alive.current)setError(readableCloudError(cause));},[]);
  useEffect(()=>{
   alive.current=true;
   void update().catch(fail);
-  const remove=api.onProjectEditing?.(event=>{if(event.clientId===clientId){setProgress(event.progress||null);if(event.unavailable){setReady(false);setError(event.unavailable);}}});
+  const remove=api.onProjectEditing?.(event=>{if(event.clientId===clientId){setProgress(event.progress||null);if(event.connectionError){stamp.current++;setReady(false);setConnectionError(event.connectionError);}if(event.unavailable){stamp.current++;setReady(false);setError(event.unavailable);setInfo(value=>value&&({...value,editable:false}));}}});
   return ()=>{alive.current=false;stamp.current++;remove?.();void perform('close').catch(()=>{});};
  },[api,perform,update,clientId,fail]);
  const version=info?.versions.find(row=>row.id===versionId)||info?.versions[0];
  const entries=version?.kind==='episodes'?(info?.episodes||[]).map(row=>({...row,id:'episode:'+row.number})):info?.entries[version?.id]||[];
- const choice=entries.find(row=>row.id===entryId)||entries[0];
+ const choice=entries.find(row=>row.id===entryId)||(version?.kind==='episodes'&&entries.find(row=>row.finished>0))||entries[0];
  const current={versionId:version?.id,entryId:choice?.id};
  const unlocked=canEdit&&info?.editable;
- useEffect(()=>{
-  if(!info||!unlocked)return;
-  void perform('configure',{profileId:profile}).catch(fail);
- },[profile,Boolean(info),unlocked,perform,fail]);
+ const stage=Boolean(choice&&info?.installation&&unlocked&&!connectionError);
  useEffect(()=>{
   const revision=++stamp.current;
-  setReady(false);setError('');
-  if(!choice?.id||!info?.installation||!unlocked||version?.kind==='episodes'&&!choice.finished&&!choice.ready){
+  setReady(false);setConnectionError('');
+  if(!choice?.id||!info?.installation||!unlocked){
    if(info)void perform('disconnect').catch(()=>{});
    return;
   }
   void perform('open',current).then(status=>{
    if(alive.current&&stamp.current===revision)setReady(status?.connected===true);
-  }).catch(cause=>{if(stamp.current===revision)fail(cause);});
- },[current.entryId,current.versionId,info?.installation?.version,unlocked,perform,fail]);
+  }).catch(cause=>{
+   if(alive.current&&stamp.current===revision)setConnectionError(readableCloudError(cause));
+  });
+ },[current.entryId,current.versionId,info?.installation?.version,unlocked,attempt,perform]);
  useLayoutEffect(()=>{
-  if(!ready||!frame.current)return;
+  if(!stage||!frame.current)return;
   let last='',pending;
   function send(){
    cancelAnimationFrame(pending);
@@ -84,9 +85,9 @@ export function ProjectEditing({project,api,state,accountId,canEdit}){
   send();
   return ()=>{cancelAnimationFrame(pending);geometry.disconnect();overlays.disconnect();document.removeEventListener('scroll',send,true);
    document.removeEventListener('visibilitychange',send);window.removeEventListener('resize',send);void perform('bounds',{rect:null}).catch(()=>{});};
- },[ready,perform,dialog,preview,assistant,materials]);
- function chooseVersion(id){setVersion(id);setSkill(preference(key+':skill:'+id,'domestic'));setEntry('');remember(key+':version',id);remember(key+':entry','');setTurns([]);setProposal(null);}
- function chooseEntry(id){setEntry(id);remember(key+':entry',id);setTurns([]);setProposal(null);}
+ },[stage,perform,dialog,preview,assistant,materials]);
+ function chooseVersion(id){setVersion(id);setSkill(preference(key+':skill:'+id,'domestic'));setEntry(preference(key+':entry:'+id,''));remember(key+':version',id);setTurns([]);setProposal(null);setExported(false);}
+ function chooseEntry(id){setEntry(id);remember(key+':entry:'+version.id,id);setTurns([]);setProposal(null);setExported(false);}
  async function execute(action,params={},success,refresh=false){
   setError('');setNotice('');setBusy(action);
   try{const result=await perform(action,{...current,...params});
@@ -102,76 +103,79 @@ export function ProjectEditing({project,api,state,accountId,canEdit}){
  const shares=(info?.shares||[]).filter(row=>row.versionId===version?.id&&(row.entryId===choice?.id||!choice));
  const showPreview=row=>setPreview({...row,url:row.url,filePath:row.filePath});
  const disabled=!!busy||!unlocked;
- const ask=async event=>{
-  event.preventDefault();
-  const text=prompt.trim();if(!text||busy)return;
-  setPrompt('');setTurns(rows=>[...rows,{role:'user',text}]);
-  const result=await execute('chat',{text,skill:skills,history:turns},null);
+ async function ask(text){
+  const request=text.trim();if(!request||disabled)return;
+  setPrompt('');setProposal(null);
+  setTurns(rows=>[...rows,{role:'user',text:request}]);
+  const instruction=request==='编排高光'?'从全剧采用的镜头挑选一个有完整因果的高光，保留必要对白，列出片源和入出点，只建议插入当前高光工程。':request;
+  const result=await execute('chat',{text:instruction,skill:skills,history:turns});
   if(result){setTurns(rows=>[...rows,{role:'assistant',text:result.text}]);setProposal(result.proposal);}
-
- };
+ }
+ const status=choice?.manual?'已手调':choice?.renderCurrent?'已导出':choice?.ready?'已装配':choice?.total?choice.finished+'/'+choice.total:'空时间轴';
+ const connection=ready?'OpenFilm '+info.installation.version:connectionError?'OpenFilm 连接异常':info?.installation?choice&&unlocked?'正在连接 OpenFilm':'OpenFilm 尚未打开':'未检测到 OpenFilm';
+ const entryButton=()=>{setName('');setDialog('entry');};
+ const derive=()=>execute('derive',{skill:skills},result=>setNotice('已生成 '+result.count+' 段 · 复用 '+result.reused.length+' 集 · 补剪 '+result.assembled.length+' 集'),true);
+ const button=(label,Icon,onClick,off=false,extra={})=><button type="button" aria-label={label} title={label} disabled={off} onClick={onClick} {...extra}><Icon size={16}/><span>{label}</span></button>;
  return <section className="project-editing" aria-label="剪辑工作区">
   <header className="editing-tools">
-   <div className="editing-tabs" aria-label="剪辑版本">{info?.versions.map(item=><button type="button" key={item.id} aria-pressed={version?.id===item.id} onClick={()=>chooseVersion(item.id)}>{item.title}</button>)}
-    {unlocked&&<button aria-label="添加剪辑版本" onClick={()=>{setName('');setDialog('version');}}><Plus size={16}/></button>}
-   </div>
+   <div className="editing-title"><strong title={choice?.title}>{choice?.title||version?.title||'剪辑'}</strong>{choice&&<small title={status}>{status}</small>}</div>
    <div className="editing-actions">
-    <button onClick={()=>setMaterials(value=>!value)} aria-expanded={materials}>全剧素材</button>
-    <button onClick={()=>setAssistant(value=>!value)} aria-expanded={assistant}><Sparkles size={15}/>剪辑助手</button>
-    {ready&&<button onClick={()=>execute('pop-out')}><ExternalLink size={15}/>独立窗口</button>}
-    {choice&&info?.installation&&unlocked&&<button className="primary" disabled={disabled} onClick={()=>setDialog('export')}><Download size={15}/>导出</button>}
+    <button className="editing-connection" data-state={ready?'ready':connectionError?'error':'waiting'} disabled={!info} title={connectionError||connection} onClick={()=>setDialog('connection')}><i/>{connection}</button>
+    {button('同步最新视频',RefreshCw,()=>execute('sync',{},result=>setNotice('已换片 '+result.replaced.length+' 条'+(result.added?.length?'，补齐 '+result.added.length+' 条':'')+(result.skipped.length?'，保留待核对 '+result.skipped.length+' 条':'')),true),disabled||!ready||version?.kind!=='episodes')}
+    {button('全剧素材',Layers,()=>setMaterials(value=>!value),!info,{'aria-expanded':materials})}
+    {button('独立窗口',ExternalLink,()=>execute('pop-out'),!ready)}
+    {info?.cloud&&button('上传到云端',CloudUpload,()=>setDialog('share'),disabled||!choice)}
+    {button('导出',Download,()=>setDialog('export'),disabled||!choice||!info?.installation,{className:'primary editing-export'})}
+    {!assistant&&button('展开对话',MessageSquare,()=>setAssistant(true),false,{className:'editing-chat-toggle','aria-expanded':false})}
    </div>
   </header>
   {error&&<div className="editing-feedback editing-error" role="alert">{error}</div>}
-  {(notice||progress)&&<div className="editing-feedback" role="status">{notice||('已导出 '+progress.finished+'/'+progress.total)}</div>}
+  {(notice||progress)&&<div className="editing-feedback" role="status">{notice||('已导出 '+progress.finished+'/'+progress.total)}{exported&&<button disabled={Boolean(busy)} onClick={()=>execute('show-deliveries')}>打开本机导出目录</button>}</div>}
   {info&&<div className="editing-layout">
    <aside className="editing-rail" aria-label="剪辑条目">
-    <div className="editing-rail-heading"><strong>{version?.title}</strong>
-     {unlocked&&['highlights','custom'].includes(version?.kind)&&<button aria-label="新建条目" onClick={()=>{setName('');setDialog('entry');}}><Plus size={16}/></button>}
+    <div className="editing-tabs" aria-label="剪辑版本">{info.versions.map(item=><button type="button" key={item.id} aria-pressed={version?.id===item.id} onClick={()=>chooseVersion(item.id)}>{item.title}</button>)}
+     {unlocked&&<button aria-label="添加剪辑版本" title="添加剪辑版本" onClick={()=>{setName('');setDialog('version');}}><Plus size={16}/></button>}
     </div>
     <div className="editing-entries">
      {entries.map(item=><button className="editing-episode" aria-current={choice?.id===item.id?'true':undefined} key={item.id} onClick={()=>chooseEntry(item.id)}>
-       <span>{item.title}</span>{version.kind==='episodes'&&<small>{item.accepted?'已验收':item.manual?'已手调':item.ready?'已装配':item.total?item.finished+'/'+item.total:'无镜头'}</small>}
+       <span title={item.title}>{item.title}</span>{version.kind==='episodes'&&<small><i data-complete={Boolean(item.total&&item.finished===item.total)}/>{item.finished}/{item.total} 镜头{item.manual?' · 手调':''}</small>}
      </button>)}
     </div>
-    {version?.kind==='platform'&&unlocked&&<button className="editing-derive" disabled={disabled||!info.installation} onClick={()=>execute('derive',{skill:skills},result=>setNotice('已生成 '+result.count+' 段 · 复用 '+result.reused.length+' 集 · 补剪 '+result.assembled.length+' 集'+(result.reused.length?' · 复用第 '+result.reused.join('、')+' 集':'')+(result.assembled.length?' · 补剪第 '+result.assembled.join('、')+' 集':'')),true)}>智能分集</button>}
+    {unlocked&&['highlights','custom'].includes(version?.kind)&&entries.length>0&&<button className="editing-derive" onClick={entryButton}><Plus size={15}/>新建条目</button>}
+    {version?.kind==='platform'&&unlocked&&entries.length>0&&<button className="editing-derive" disabled={disabled||!info.installation} onClick={derive}>智能分集</button>}
    </aside>
    <div className="editing-center">
-    <div className="editing-subtools">
-     <label>剪辑 Skill<select value={skills} onChange={event=>{setSkill(event.target.value);remember(key+':skill:'+version?.id,event.target.value);}}>{info.skills.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
-     {unlocked&&<button disabled={disabled} onClick={()=>execute('import-skill',{},null,true)}>导入 Skill</button>}
-     {ready&&unlocked&&version?.kind==='episodes'&&<button disabled={disabled} onClick={()=>execute('sync',{},result=>setNotice('已换片 '+result.replaced.length+' 条'+(result.added?.length?'，补齐 '+result.added.length+' 条':'')+(result.skipped.length?'，保留待核对 '+result.skipped.length+' 条':'')),true)}><RefreshCw size={14}/>同步最新视频</button>}
-     {ready&&unlocked&&version?.kind==='episodes'&&<button disabled={disabled} onClick={()=>execute('preset',{skill:skills},result=>setNotice('已装配 '+result.applied+' 项'+(result.notes.length?' · '+result.notes.join('；'):'')),true)}>按 Skill 装配</button>}
-     {ready&&unlocked&&<button disabled={disabled} onClick={()=>setDialog('captions')}>本地转写</button>}
-     {ready&&unlocked&&<button disabled={disabled} onClick={()=>execute('review',{},result=>setNotice(result.issues.length?result.issues.slice(0,8).map(row=>row.at.toFixed(2)+' 秒 '+row.issue).join('；'):'未发现字幕重叠、重复片段或黑画面'))}>质检</button>}
-     {ready&&unlocked&&<button disabled={disabled} onClick={()=>execute('show-deliveries')}>本机成果</button>}
-     {ready&&unlocked&&<button disabled={disabled} onClick={()=>execute('accept',{},'已验收当前剪辑',true)}>标为已验收</button>}
-     {info.cloud&&choice&&unlocked&&<button disabled={disabled} onClick={()=>setDialog('share')}><CloudUpload size={15}/>上传到云端</button>}
-    </div>
-    {ready?<div className="editing-studio-frame" ref={frame} aria-label="OpenFilm Studio"/>:<div className="editing-fallback">
-     <Clapperboard size={24}/>
-     {!info.installation?<><strong>连接 OpenFilm</strong><span>选择本机安装的 OpenFilm 0.5 或兼容版本。</span>{unlocked&&<button onClick={()=>execute('choose-installation',{},result=>{if(result)setInfo(result);})}><Folder size={15}/>选择安装位置</button>}</>:
-      <strong>{!unlocked?'项目只读':!choice?'请选择或新建剪辑条目':choice.finished===0?'本集还没有已完成的镜头':'正在打开剪辑工作区'}</strong>}
-     {!!clips.length&&<div className="editing-preview-grid">{clips.slice(0,18).map(row=><button key={row.id} onClick={()=>showPreview(row)}><video muted preload="none" src={mediaSource(row)}/><span>{row.label}</span></button>)}</div>}
+    {stage?<div className="editing-studio-frame" ref={frame} aria-label={ready?"OpenFilm Studio":undefined}>{!ready&&<span>正在连接 OpenFilm</span>}</div>:<div className="editing-fallback">
+     <Scissors size={25}/>
+     {!unlocked?<strong>项目只读</strong>:!choice?<><strong>{version?.kind==='platform'?'还没有分集':'还没有剪辑条目'}</strong>
+      {version?.kind==='platform'?<button disabled={disabled||!info.installation} onClick={derive}>启动智能分集</button>:<button onClick={entryButton}><Plus size={16}/>新建条目</button>}</>:
+      <><strong>{connection}</strong>{connectionError&&<span>{connectionError}</span>}{(!info.installation||connectionError)&&<button onClick={()=>setDialog('connection')}>连接设置</button>}</>}
+     {!unlocked&&!!clips.length&&<div className="editing-preview-grid">{clips.slice(0,18).map(row=><button key={row.id} onClick={()=>showPreview(row)}><video muted preload="none" src={mediaSource(row)}/><span>{row.label}</span></button>)}</div>}
     </div>}
     {!!shares.length&&<div className="editing-shares" aria-label="共享成片">{shares.map(row=><button key={row.id} disabled={!!busy} onClick={()=>execute('download',{mediaId:row.id})}><Download size={14}/>{row.filename||'下载共享成片'}</button>)}</div>}
    </div>
-   {assistant&&<aside className="editing-assistant" aria-label="剪辑助手">
-    <div className="editing-rail-heading"><strong>剪辑助手</strong><button aria-label="收起剪辑助手" onClick={()=>setAssistant(false)}><PanelRightClose size={16}/></button></div>
-    <label>模型<select value={profile} onChange={event=>{setProfile(event.target.value);remember(key+':model',event.target.value);}}>
-     <option value="">使用默认模型</option>{(state.apiProfiles||[]).map(item=><option key={item.id} value={item.id}>{item.name||item.model}</option>)}
-    </select></label>
+   {assistant&&<aside className="editing-assistant" aria-label="剪辑对话">
+    <div className="editing-rail-heading"><div><strong>对话</strong><small title={choice?.title}>{choice?'正在剪辑 '+choice.title:'选择剪辑条目'}</small></div>
+     <button aria-label="剪辑设置" title="剪辑设置" onClick={()=>setDialog('settings')}><SlidersHorizontal size={16}/></button>
+     <button aria-label="收起对话" title="收起对话" onClick={()=>setAssistant(false)}><PanelRightClose size={16}/></button></div>
     <div className="editing-turns" aria-live="polite">{turns.map((row,i)=><p key={i} data-role={row.role}>{row.text}</p>)}</div>
-    {ready&&version?.kind==='highlights'&&<button disabled={disabled} onClick={async()=>{
-      const request='从全剧采用的镜头中挑选一个有完整因果的高光。保留反转前后的必要对白，明确片源和入出点。只在当前高光工程建议插入片段。';
-      const result=await execute('chat',{text:request,skill:skills,history:turns});
-      if(result){setTurns(rows=>[...rows,{role:'user',text:'编排高光'},{role:'assistant',text:result.text}]);setProposal(result.proposal);}
-     }}>编排高光</button>}
+    {ready&&!turns.length&&<div className="editing-quick">{[version?.kind==='highlights'?'编排高光':'按国内短剧装配','检查剪辑','离线转写字幕'].map(cmd=><button key={cmd} disabled={disabled} onClick={()=>void ask(cmd)}>{cmd}</button>)}</div>}
     {proposal&&<button disabled={disabled} onClick={()=>setDialog('proposal')}>核对 {proposal.count} 项建议</button>}
-    <form onSubmit={ask}><textarea aria-label="剪辑指令" placeholder="输入剪辑指令" value={prompt} onChange={event=>setPrompt(event.target.value)}/>
-     <button type="submit" disabled={!prompt.trim()||disabled}>{busy==='chat'?'处理中…':'发送'}</button></form>
+    <form onSubmit={event=>{event.preventDefault();void ask(prompt);}}><textarea aria-label="剪辑指令" placeholder="告诉我你想怎么剪" value={prompt} onChange={event=>setPrompt(event.target.value)}/>
+     <button type="submit" aria-label="发送" title="发送" disabled={!prompt.trim()||disabled}><Send size={16}/></button></form>
    </aside>}
   </div>}
+  <Dialog open={dialog==='connection'} title="OpenFilm 连接设置" onClose={()=>setDialog('')}>
+   <p>{connection}</p>{connectionError&&<p className="editing-error" role="status">{connectionError}</p>}
+   <div className="editing-library-tools">
+    <button disabled={Boolean(busy)} onClick={()=>execute('choose-installation',{},result=>{if(result){setInfo(result);setDialog('');reconnect(value=>value+1);}})}><Folder size={15}/>选择 OpenFilm 0.5.x</button>
+    <button className="primary" disabled={Boolean(busy)} onClick={()=>execute('probe-installation',{},result=>{setInfo(result);setDialog('');reconnect(value=>value+1);})}>重新探测</button>
+   </div>
+  </Dialog>
+  <Dialog open={dialog==='settings'} title="剪辑设置" onClose={()=>setDialog('')}>
+   <div className="editing-library-tools"><label>默认剪辑 Skill<select value={skills} onChange={event=>{setSkill(event.target.value);remember(key+':skill:'+version?.id,event.target.value);}}>{info?.skills.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+   <button disabled={disabled} onClick={()=>execute('import-skill',{},null,true)}>导入自定义 Skill</button></div>
+  </Dialog>
   <Dialog open={materials} title="全剧素材" onClose={()=>setMaterials(false)}>
     {unlocked&&<div className="editing-library-tools"><button disabled={disabled} onClick={()=>execute('import-audio',{category:'music'},result=>setNotice('已导入 '+result.imported+' 首配乐'),true)}>导入配乐</button>
      <button disabled={disabled} onClick={()=>execute('import-audio',{category:'sfx'},result=>setNotice('已导入 '+result.imported+' 个音效'),true)}>导入音效</button></div>}
@@ -194,15 +198,15 @@ export function ProjectEditing({project,api,state,accountId,canEdit}){
   </Dialog>
   <Dialog open={dialog==='export'} title="导出剪辑" onClose={()=>setDialog('')}>
    <div className="editing-formats">{exportOptions.map(([id,label])=><label key={id}><input type="checkbox" checked={formats.includes(id)} onChange={event=>setFormats(rows=>event.target.checked?[...rows,id]:rows.filter(item=>item!==id))}/>{label}</label>)}</div>
-   <div className="editing-library-tools"><label><input type="checkbox" checked={all} onChange={event=>setAll(event.target.checked)}/>导出本版本全部条目</label>
-    <button className="primary" disabled={!formats.length||disabled} onClick={()=>{setDialog('');void execute('export',{formats,all,skill:skills},result=>{setNotice('本机已导出 '+result.completed+' 个成果');if(result.errors?.length)setError(result.errors.join('；'));},true);}}>导出</button></div>
+   <div className="editing-library-tools"><button disabled={Boolean(busy)} onClick={()=>execute('show-deliveries')}>打开本机导出目录</button>{ready&&<button disabled={disabled} onClick={()=>setDialog('captions')}>字幕转写</button>}<label><input type="checkbox" checked={all} onChange={event=>setAll(event.target.checked)}/>导出本版本全部条目</label>
+    <button className="primary" disabled={!formats.length||disabled} onClick={()=>{setDialog('');void execute('export',{formats,all,skill:skills},result=>{setNotice('本机已导出 '+result.completed+' 个成果');setExported(result.completed>0);if(result.errors?.length)setError(result.errors.join('；'));},true);}}>导出</button></div>
   </Dialog>
   <Dialog open={dialog==='captions'} title="本地逐词转写" onClose={()=>setDialog('')}>
-   <label><input type="checkbox" checked={proofread} onChange={event=>setProofread(event.target.checked)}/>同时用所选模型按剧本校字</label>
+   <label><input type="checkbox" checked={proofread} onChange={event=>setProofread(event.target.checked)}/>用当前文本模型按剧本校字</label>
    <button className="primary" disabled={disabled} onClick={()=>{setDialog('');void execute('captions',{skill:skills,proofread},result=>setNotice('已保存 '+result.cues+' 条时间轴字幕'));}}>开始转写</button>
   </Dialog>
   <Dialog open={dialog==='proposal'} title="应用剪辑建议" onClose={()=>setDialog('')}>
-   <p>将对当前时间轴应用 {proposal?.count} 项剪辑改动。已有锁定轨道会保留。</p>
+   <ul>{proposal?.summary?.map((line,index)=><li key={index}>{line}</li>)}</ul>
    <button className="primary" disabled={disabled||!proposal} onClick={()=>{setDialog('');void execute('apply',{proposalId:proposal?.id},result=>{setNotice('已应用 '+result.applied+' 项建议');setProposal(null);});}}>应用</button>
   </Dialog>
   <Dialog open={dialog==='share'} title="上传到云端" onClose={()=>setDialog('')}>

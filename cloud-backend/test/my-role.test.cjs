@@ -22,11 +22,11 @@ test('项目所有者读取项目时 myRole 必须是 producer', async () => {
   assert.equal(r.body.myRole, 'producer', '所有者必须拿到 producer 角色，否则功能区全部消失');
 });
 
-test('成员读取项目时 myRole 取成员表中的角色', async () => {
+test('旧版客户端读取时将非负责人归并为完整业务身份', async () => {
   const members = [{ user_id: 'u2', username: 'art', role: 'artist' }];
   const r = await handleAction('project-get', { projectId: 'p1' }, artist, repo(members));
   assert.equal(r.status, 200);
-  assert.equal(r.body.myRole, 'artist');
+  assert.equal(r.body.myRole, 'artist_collaborator');
 });
 
 test('项目列表每一项也要带 myRole', async () => {

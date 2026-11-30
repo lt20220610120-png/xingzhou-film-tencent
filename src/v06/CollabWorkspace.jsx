@@ -53,14 +53,14 @@ import { createPortal } from 'react-dom';
 import {useWorkspaceActive} from '../components/WorkspacePresence.jsx';
 import {useWorkspacePolling,useWorkspaceVisible} from './useWorkspacePolling.js';
 import {
-  ArrowLeft, Plus, X, Users, AudioLines, FileText, Palette, Box, Clapperboard,
+  ArrowLeft, Plus, X, Users, AudioLines, FileText, Palette, Box, Clapperboard, Scissors,
   UserPlus, BarChart3, MessagesSquare, Sparkles, RefreshCw, Send,
   Image as ImageIcon, Upload, Download, Trash2, Check, Film, AtSign, Loader2, PencilLine, Save, ClipboardCheck, Info,
 } from 'lucide-react';
 import HoverInfo from './HoverInfo.jsx';
 import {
   COLLAB_ROLES, COLLAB_SECTIONS, COLLAB_STYLES, ASSET_CATEGORIES,
-  sectionsForRole, parseAssetName, displayAssetName, resolveAssetReference, isCharacterWardrobeVariant, groupCharacterAssets, parseArtAnalysis,
+  collaborationRole, sectionsForRole, parseAssetName, displayAssetName, resolveAssetReference, isCharacterWardrobeVariant, groupCharacterAssets, parseArtAnalysis,
   buildAssetRows, assetsForEpisode, episodeNumbersFromAssets,
   summarizeActivity, ensureArtEpisodeCoverage, withAssetPrefix, buildAssetGenerationJobs,
   ASSET_PROMPT_MODES, normalizeArtAssets, isSceneLightingVariant, characterBaselineAsset, wardrobeDescription, referencedWardrobeContent, usesCharacterPortraitReference,
@@ -75,7 +75,7 @@ import '../art-workbench.css';
 import ArtWorkflowControl from './ArtWorkflowControl.jsx';
 import {artWorkflowState} from '../../core/artWorkflow.js';
 
-const SECTION_ICONS = { info: FileText, 'art-review': ClipboardCheck, art: Palette, voices: AudioLines, assets: Box, storyboard: Clapperboard, 'video-pool': Film, editing: Clapperboard, invite: UserPlus, stats: BarChart3, group: MessagesSquare };
+const SECTION_ICONS = { info: FileText, 'art-review': ClipboardCheck, art: Palette, voices: AudioLines, assets: Box, storyboard: Clapperboard, 'video-pool': Film, editing: Scissors, invite: UserPlus, stats: BarChart3, group: MessagesSquare };
 const collabAnalysisJobs = new Map();
 const collabAnalysisRuns = new Map();
 const analysisChanged = key => window.dispatchEvent(new CustomEvent('xingzhou-art-analysis-change',{detail:key}));
@@ -927,9 +927,10 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
   const [preferredBatchSize, setBatchSize] = useState(IMAGE_FORMATS[0].size);
   const batchSize = batchFormats.some(f=>f.size===preferredBatchSize)?preferredBatchSize:batchFormats[0].size;
   const [exportError, setExportError] = useState('');
+  const isProducer=collaborationRole(project,accountId)==='producer';
   const [clearingImages, setClearingImages] = useState(false);
   const clearProjectImages = async () => {
-    if (!canEdit || project.myRole !== 'producer' || clearingImages) return;
+    if (!canEdit || !isProducer || clearingImages) return;
     if (!await confirmAction('确定清除整个项目的全部图片缓存？请先确认已下载到本地。', {danger: true})) return;
     setClearingImages(true);
     setExportError('');
@@ -1044,7 +1045,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
         {imageProgress}
         {exportError&&<div className="collab-error" role="alert">{exportError}</div>}
         <ProjectCompositionControl project={project} api={api} refresh={refresh} canEdit={canEdit} onProjectChange={onProjectChange}>{wholeControls}</ProjectCompositionControl>
-        <div className="collab-art-exportbar"><b>全剧已生成 {projectImages.length} 张图片</b><button className="primary collab-add-episode-button" onClick={() => setAppendOpen(true)} disabled={!canEdit||Boolean(episodeIdentityError)}><Plus size={14}/> 添加集数</button><button className="secondary manual-add-button" onClick={() => setManualOpen(true)} disabled={!canEdit}><Plus size={14}/> 手动添加资产</button><button className="secondary" onClick={() => setExportChoiceOpen(true)} disabled={!projectImages.length||exporting}>{exporting?'正在导出…':'导出整部剧图片'}</button>{project.myRole === 'producer' && <button className="danger" onClick={clearProjectImages} disabled={!canEdit||clearingImages}>清除图片缓存</button>}</div>
+        <div className="collab-art-exportbar"><b>全剧已生成 {projectImages.length} 张图片</b><button className="primary collab-add-episode-button" onClick={() => setAppendOpen(true)} disabled={!canEdit||Boolean(episodeIdentityError)}><Plus size={14}/> 添加集数</button><button className="secondary manual-add-button" onClick={() => setManualOpen(true)} disabled={!canEdit}><Plus size={14}/> 手动添加资产</button><button className="secondary" onClick={() => setExportChoiceOpen(true)} disabled={!projectImages.length||exporting}>{exporting?'正在导出…':'导出整部剧图片'}</button>{isProducer && <button className="danger" onClick={clearProjectImages} disabled={!canEdit||clearingImages}>清除图片缓存</button>}</div>
         {exportChoiceOpen&&<ArtExportChoiceDialog versions={exportVersions} version={selectedExportVersion} onVersionChange={setExportVersion} loading={!availableExportBinding&&!exportBindingError} error={exportBindingError} exporting={exporting} onClose={()=>setExportChoiceOpen(false)} onChoose={layout=>{if(layout==='flat')void exportImages(projectImages,`${project.name}-全部美术图片`,'flat');else if(layout==='episode')void exportWithVoices(projectImages,`${project.name}-按集美术素材`,'episode');else if(layout==='scene')void exportWithVoices(projectImages,`${project.name}-按场景美术素材`,'scene');else askExport(exportPromptVersion);}}/>}
         {exportAudioChoice&&<ArtExportAudioDialog onClose={()=>setExportAudioChoice(null)} onChoose={includeAudio=>{const run=exportAudioChoice.run;setExportAudioChoice(null);void run(includeAudio);}}/>}
         {episodeIdentityError&&<div className="collab-error" role="alert">分集编号异常：{episodeIdentityError}。核对编号后可追加分集。</div>}
@@ -1345,7 +1346,6 @@ export function InviteSection({ project, directorCloudProjectId, api, refresh })
   const [members, setMembers] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [username, setUsername] = useState('');
-  const [role, setRole] = useState('artist');
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -1368,7 +1368,7 @@ export function InviteSection({ project, directorCloudProjectId, api, refresh })
     setBusy(true); setError(''); setNotice('');
     try {
       const directorSource = directorCloudProjectId ? {id:project.director_project_id, cloudProjectId:directorCloudProjectId} : undefined;
-      const added = await api.collabAddMember({ projectId: project.id, username, role, directorSource });
+      const added = await api.collabAddMember({ projectId: project.id, username, directorSource });
       if (added?.id) setMembers((current) => [...current.filter((member) => member.id !== added.id && member.user_id !== added.user_id), added]);
       setUsername(''); await load(); await refresh();
       setNotice(`已邀请 ${username}。${added?.unavailableCount?`有 ${added.unavailableCount} 项素材不可用，请在分镜、音色或资产中补选。`:'对方可在「项目协作」中查看。'}`);
@@ -1413,11 +1413,6 @@ export function InviteSection({ project, directorCloudProjectId, api, refresh })
           {project.localSharePending&&<div className="collab-invite-maker" role="status"><span>上一条邀请结果待确认</span><button className="secondary" onClick={recover} disabled={busy}>{busy?'正在核验…':'核验并解除未完成邀请'}</button></div>}
           {project.storageMode==='local'&&<p className="collab-invite-local-notice">邀请时会共享项目和可用素材，缺失素材可稍后补选。</p>}<div className="collab-invite-maker">
             <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="输入对方注册的账号名（唯一）" />
-            <select value={role} onChange={(e) => setRole(e.target.value)}>
-              <option value="artist">美术（信息读取 / 美术 / 资产 / 项目群）</option>
-              <option value="collaborator">协作者（分镜 / 项目群）</option>
-              <option value="artist_collaborator">美术 + 协作者（美术全流程 / 分镜 / 项目群）</option>
-            </select>
             <button className="primary" onClick={invite} disabled={busy || !username.trim()}><UserPlus size={15} /> {busy?'正在同步并邀请…':'邀请进入项目'}</button>
           </div>
           <div className="admin-table collab-members-table">
@@ -1427,16 +1422,10 @@ export function InviteSection({ project, directorCloudProjectId, api, refresh })
                 <span>{m.display_name || m.username}</span>
                 <span className="mono">{m.username}</span>
                 <span>
-                  {m.role === 'producer' ? '制片（负责人）' : (
-                    <select value={m.role} onChange={(e) => api.collabUpdateMemberRole({ projectId: project.id, memberId: m.id, role: e.target.value }).then(load).catch((err) => setError(err.message))}>
-                      <option value="artist">美术</option>
-                      <option value="collaborator">协作者</option>
-                      <option value="artist_collaborator">美术 + 协作者</option>
-                    </select>
-                  )}
+                  {m.user_id === project.owner_id ? '制片（负责人）' : '协作者'}
                 </span>
                 <span>{fmtTime(m.created_at)}</span>
-                <span className="row-actions">{m.role !== 'producer' && <button className="danger" title="移出项目" onClick={() => setRemoveTarget(m)}><Trash2 size={14} /></button>}</span>
+                <span className="row-actions">{m.user_id !== project.owner_id && <button className="danger" title="移出项目" onClick={() => setRemoveTarget(m)}><Trash2 size={14} /></button>}</span>
               </div>
             ))}
           </div>
@@ -1451,7 +1440,7 @@ export function InviteSection({ project, directorCloudProjectId, api, refresh })
             </select>
             <select value={assignTo} onChange={(e) => setAssignTo(e.target.value)}>
               <option value="">分配给…</option>
-              {members.filter((m) => m.role !== 'producer').map((m) => <option key={m.id} value={m.id}>{m.display_name || m.username}（{COLLAB_ROLES[m.role]}）</option>)}
+              {members.filter((m) => m.user_id !== project.owner_id).map((m) => <option key={m.id} value={m.id}>{m.display_name || m.username}（{COLLAB_ROLES[m.role]}）</option>)}
             </select>
             <button className="primary" onClick={assign} disabled={busy || assignEp === '' || !assignTo}><Check size={15} /> 分配任务</button>
           </div>
@@ -1785,8 +1774,8 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
     const cachedAssets = readCache(`assets-${lastId}`);
     if (cachedProject) {
       setProject(cachedProject); setAssets(prepareAssets(cachedProject,cachedAssets || []));
-      let lastSection = localStorage.getItem(sectionMemory);if(lastSection==='art-review'&&(cachedProject.myRole==='collaborator'||localStorage.getItem(`xz-review-tab:${account?.id}:${cachedProject.id}`)==='voices')){lastSection='voices';localStorage.removeItem(`xz-review-tab:${account?.id}:${cachedProject.id}`);}
-      setSection(lastSection && sectionsForRole(cachedProject.myRole).includes(lastSection) ? lastSection : sectionsForRole(cachedProject.myRole)[0]);
+      let lastSection = localStorage.getItem(sectionMemory);if(lastSection==='art-review'&&(localStorage.getItem(`xz-review-tab:${account?.id}:${cachedProject.id}`)==='voices')){lastSection='voices';localStorage.removeItem(`xz-review-tab:${account?.id}:${cachedProject.id}`);}
+      setSection(lastSection && sectionsForRole(collaborationRole(cachedProject,account?.id)).includes(lastSection) ? lastSection : sectionsForRole(collaborationRole(cachedProject,account?.id))[0]);
     }
     // 后台校验项目仍可访问并拉取最新数据
     return Promise.all([
@@ -1794,10 +1783,11 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
       api.collabListAssets({ projectId: lastId }),
     ]).then(([p, a]) => {
       if (!current() || requestId !== refreshRequestRef.current) return;
+      if(!p)throw Error('项目不存在或无权访问');
       const normalizedAssets=prepareAssets(p,a || []);
       setProject(p); setAssets(normalizedAssets);
       writeCache(`project-${lastId}`, p); writeCache(`assets-${lastId}`, normalizedAssets);
-      if (!cachedProject) setSection(sectionsForRole(p.myRole)[0]);
+      if (!cachedProject) setSection(sectionsForRole(collaborationRole(p,account?.id))[0]);
     }).catch(() => {
       if (current()&&!cachedProject) localStorage.removeItem(projectMemory);
     }).finally(()=>{
@@ -1862,6 +1852,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
       try{if(!p.localSharePending)p=await syncDirector.current(p,localSource,payload=>api.collabUpdateProject(payload));}
       catch(error){if(String(error?.message||'').includes('project_access_denied'))throw error;syncIssue=error.message||'请稍后重试';}
       if (requestId !== refreshRequestRef.current || !isCurrentTarget()) return;
+      if(!p)throw Error('项目不存在或无权访问');
       const normalizedAssets=prepareAssets(p,a || []);
       setProject(p); setAssets(normalizedAssets);
       writeCache(`project-${projectId}`, p); writeCache(`assets-${projectId}`, normalizedAssets);
@@ -1875,7 +1866,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
       if (requestId !== refreshRequestRef.current || !isCurrentTarget()) return;
       if (options.manual) setRefreshNotice(`刷新失败：${error.message || '请稍后重试'}，当前编辑内容已保留`);
       if(options.assetsOnly||options.publicationComplete||options.recoverShare)throw error;
-      if (String(error?.message || '').includes('project_access_denied')) {
+      if (/project_access_denied|项目不存在或无权访问|你没有这个项目的操作权限/.test(readableCloudError(error))) {
         setProject(null);
         setAssets([]);
         localStorage.removeItem(projectMemory);
@@ -1906,7 +1897,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
     const cachedProject = readCache(`project-${id}`);
     if (cachedProject) {
       setProject(cachedProject); setAssets(prepareAssets(cachedProject,readCache(`assets-${id}`) || []));
-      setSection(sectionsForRole(cachedProject.myRole)[0]);
+      setSection(sectionsForRole(collaborationRole(cachedProject,account?.id))[0]);
       localStorage.setItem(projectMemory, id);
     }
     try {
@@ -1915,10 +1906,11 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
         api.collabListAssets({ projectId: id }),
       ]);
       if (requestId !== refreshRequestRef.current || opening.accountId !== accountScope.current) return;
+      if(!p)throw Error('项目不存在或无权访问');
       const normalizedAssets=prepareAssets(p,a || []);
       setProject(p); setAssets(normalizedAssets);
       writeCache(`project-${id}`, p); writeCache(`assets-${id}`, normalizedAssets);
-      if (!cachedProject) setSection(sectionsForRole(p.myRole)[0]);
+      if (!cachedProject) setSection(sectionsForRole(collaborationRole(p,account?.id))[0]);
       localStorage.setItem(projectMemory, id);
     } catch (e) {
       if (requestId === refreshRequestRef.current && opening.accountId === accountScope.current && !cachedProject) {
@@ -1974,7 +1966,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
           )}
           {projects.filter((p) => !p.deleted_at).map((p) => (
             <article key={p.id} className="resource-card collab-project-card" aria-busy={openingProject === p.id} onClick={() => openProject(p.id)}>
-              <div className="collab-card-heading"><span className="project-card-symbol" aria-hidden="true"><Clapperboard size={21}/></span><span className="collab-card-role">{p.storageMode==='local'?'本机项目':COLLAB_ROLES[p.myRole]}</span></div>
+              <div className="collab-card-heading"><span className="project-card-symbol" aria-hidden="true"><Clapperboard size={21}/></span><span className="collab-card-role">{p.storageMode==='local'?'本机项目':COLLAB_ROLES[collaborationRole(p,account?.id)]}</span></div>
               <h3 title={p.name}>{p.name}</h3>
               <p className="collab-card-owner"><Users size={14}/>负责人 <strong>{p.owner_name}</strong></p>
               <p className="api-endpoint">最近更新 {fmtTime(p.updated_at)}</p>
@@ -2004,10 +1996,10 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
   }
 
   // ---------- 项目工作区 ----------
-  const myRole = project.myRole;
+  const myRole = collaborationRole(project,account?.id);
   const visibleSections = COLLAB_SECTIONS.filter(([key]) => sectionsForRole(myRole).includes(key));
-  const canEditArt = myRole === 'producer' || myRole === 'artist' || myRole === 'artist_collaborator';
-  const canEditBoard = !project.locked&&!project.is_locked&&['producer','collaborator','artist_collaborator'].includes(myRole);
+  const canEditArt = Boolean(myRole)&&!project.locked&&!project.is_locked&&!project.deleted_at;
+  const canEditBoard = canEditArt;
   const openStoryboard = ({episode,scene,shotId}) => {
     setStoryboardTarget({accountId:account?.id,projectId:project.id,episodeNumber:episode,sceneId:scene,shotId});
     setSection('storyboard');

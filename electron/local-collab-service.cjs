@@ -16,7 +16,7 @@ const {matchesMediaReference}=require('./reference-upload-guard.cjs');
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const accountFolder = id => createHash('sha256').update(String(id)).digest('hex');
 const time = () => new Date().toISOString();
-const allowedRoles = new Set(['artist', 'collaborator', 'artist_collaborator']);
+const {COLLAB_MEMBER}=require('../cloud-backend/shared/collab-access.cjs');
 const categories = new Set(['character', 'scene', 'prop']);
 const error = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -320,9 +320,9 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
       const record = await stored(current, id);
       if (!record || record.shared) return cloud.addMember(payload);
       if (record.project.locked || record.project.deleted_at || projectBusy(id)) throw error('请先完成生成任务并确认项目可编辑', 409);
-      const invitation = { username: String(payload.username || '').trim().toLowerCase(), role: payload.role };
-      if (!invitation.username || !allowedRoles.has(invitation.role)) throw error('请填写协作者账号并选择身份');
-      if (record.share && (record.share.invitation.username.toLowerCase() !== invitation.username || record.share.invitation.role !== invitation.role)) {
+      const invitation = { username: String(payload.username || '').trim().toLowerCase(), role: COLLAB_MEMBER };
+      if (!invitation.username) throw error('请填写协作者账号');
+      if (record.share && (record.share.invitation.username.toLowerCase() !== invitation.username)) {
         if (record.share.committing) throw error('上一条邀请的结果尚未确认，请先重试上一条邀请', 409);
         record.share = null;
       }
@@ -447,6 +447,15 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
       const current = scope(), id = payload.projectId || payload.id;
       let record = await stored(current, id);
       assertScope(current);
+      if(payload.accessOnly===true){
+        if(record&&!record.shared){
+          const p=record.project;
+          return {id:p.id,owner_id:current.account.id,myRole:'producer',locked:p.locked,deleted_at:p.deleted_at,storageMode:'local'};
+        }
+        const p=await cloud.getProject({...payload,projectId:id});
+        assertScope(current);
+        return {...p,storageMode:'cloud'};
+      }
       if (payload.bindingContext === true) {
         if (!record || record.shared) {
           const context=await cloud.getProject({...payload,projectId:id});

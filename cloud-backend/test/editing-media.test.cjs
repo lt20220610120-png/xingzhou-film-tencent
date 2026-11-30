@@ -19,11 +19,11 @@ function mock(){
   signUpload:()=>{state.uploads++;return {url:'https://mock.invalid/upload'};}};
  return {state,repo,signer};
 }
-test('剪辑成片签名、登记和下载沿用分镜角色，纯美术角色仅保留原有素材',async()=>{
+test('所有协作成员可以签名、登记和下载剪辑成片',async()=>{
  const {state,repo,signer}=mock();
  const call=(action,payload,id)=>handleMediaAction(action,{projectId,...payload},{id},repo,signer);
  for(const action of ['media-upload-url','media-record']){
-  assert.equal((await call(action,{kind:'video',purpose:'editing-result',note,objectKey},'artist')).status,403);
+  assert.equal((await call(action,{kind:'video',purpose:'editing-result',note,objectKey},'stranger')).status,403);
  }
  assert.equal(state.uploads,0);
  const signed=await call('media-upload-url',{purpose:'editing-result',kind:'video',filename:'clip.mp4'},'collaborator');
@@ -31,9 +31,9 @@ test('剪辑成片签名、登记和下载沿用分镜角色，纯美术角色�
  const commit=await call('media-record',{purpose:'editing-result',kind:'video',note,objectKey},'collaborator');
  assert.equal(commit.status,200);
  const view=await call('media-list',{},'artist');
- assert.deepEqual(view.body.map(row=>row.id),['ordinary']);
- assert.equal(state.reads,1);
- assert.equal((await call('media-download-url',{mediaId:'media-1'},'artist')).status,403);
+ assert.deepEqual(view.body.map(row=>row.id),['media-1','ordinary']);
+ assert.equal(state.reads,2);
+ assert.equal((await call('media-download-url',{mediaId:'media-1'},'artist')).status,200);
  assert.equal((await call('media-download-url',{mediaId:'media-1'},'stranger')).status,403);
  assert.equal((await call('media-download-url',{mediaId:'media-1'},'collaborator')).status,200);
  assert.equal((await call('media-record',{kind:'video',note,objectKey},'collaborator')).status,400);

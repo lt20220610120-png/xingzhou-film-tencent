@@ -139,6 +139,14 @@ app.whenReady().then(async()=>{
    await wait(`!!document.querySelector(${JSON.stringify(plus)})`);
    assert.equal(await run(`document.querySelector(${JSON.stringify(plus)}).textContent.trim()`),'');
    assert.equal(await run(`document.querySelector(${JSON.stringify(grid)}).getBoundingClientRect().height`),124);
+   assert.equal(await run(`(()=>{
+    const add=document.querySelector(${JSON.stringify(plus)}),section=add.closest('.generation-results');
+    const title=section.querySelector('h3').getBoundingClientRect(),actions=section.querySelector('.generation-result-actions').getBoundingClientRect();
+    const track=add.parentElement.getBoundingClientRect(),outer=section.getBoundingClientRect(),style=getComputedStyle(add);
+    return style.borderTopStyle==='dashed'&&style.backgroundColor==='rgb(248, 249, 252)'&&
+     Math.abs(title.left-track.left)<=1&&track.top>title.top&&Math.abs(actions.right-outer.right)<=1&&Math.abs(actions.top-title.top)<12;
+   })()`),true);
+
    await run('waveThree.importCount=9');
    await click(plus,'导入本地视频');
    await stableCount(rows,9);
@@ -215,6 +223,39 @@ app.whenReady().then(async()=>{
    await stableCount(rows,2);
    assert.deepEqual(await run('waveThree.attemptedPaid'),[]);
    console.log('PASS '+mode+' '+width+' compact results, import, isolation, selection and deletion');
+  }
+  for(const width of [1280,1600,1920]){
+   win.setContentSize(width,900);
+   await win.loadURL(url+fixture+'?prompt-workspaces&video-results&results-layout&mode=local');
+   await nav('图视生成');
+   const header='.generation-workspace .generation-results>header';
+   const assertToolbar=async count=>{
+    const layout=await run(`(()=>{
+     const h=document.querySelector(${JSON.stringify(header)});
+     const buttons=[...h.querySelectorAll('button:not([role=menuitem])')].map(x=>x.getBoundingClientRect());
+     const menu=h.querySelector('[role=menu]')?.getBoundingClientRect();
+     return {length:buttons.length,aligned:buttons.every(x=>Math.abs(x.top-buttons[0].top)<=1&&x.right<=innerWidth),menu:!menu||menu.left>=0&&menu.right<=innerWidth};
+    })()`);
+    assert.deepEqual(layout,{length:count,aligned:true,menu:true});
+   };
+   await wait("!!document.querySelector('.generation-workspace .generation-results>header')");
+   await assertToolbar(3);
+   await click(header+' button','清理结果',true);
+   await assertToolbar(3);
+   await click(header+' button','清理结果',true);
+   await run("document.querySelector('.generation-workspace .generation-result-select input').click()");
+   await wait("document.querySelector('.generation-workspace .generation-result-actions').textContent.includes('删除所选（1）')");
+   await assertToolbar(4);
+   for(let pages=0;pages<10&&await run(count('.generation-workspace .generation-result-more'));pages++){
+    await click('.generation-workspace button','显示更多结果');
+    await pause(100);
+   }
+   await stableCount('.generation-workspace .generation-result-select input',100);
+   await run("[...document.querySelectorAll('.generation-workspace .generation-result-select input:not(:checked)')].forEach(x=>x.click())");
+   await wait("document.querySelector('.generation-workspace .generation-result-actions').textContent.includes('删除所选（100）')");
+   await click(header+' button','清理结果',true);
+   await assertToolbar(4);
+   console.log('PASS 图视生成选择 0/1/100 条与清理菜单单行布局',width);
   }
   await enter('cloud',true);
   await enterBoard();

@@ -100,7 +100,7 @@ async function handleMediaAction(action, payload, user, repo, signer) {
       if (locked === true) return {status:423,body:{error:'项目已锁定，暂不可删除'}};
       if (locked !== false) return {status:503,body:{error:'暂时无法确认项目锁定状态，请稍后重试'}};
       const role = project.owner_id === user.id ? 'producer' : (await repo.findMembership(projectId,user.id))?.role;
-      if (!['producer','collaborator','artist_collaborator'].includes(role)) return {status:403,body:{error:'你没有这个项目的删除权限'}};
+      if (!SHARE_ROLES.includes(role)) return {status:403,body:{error:'你没有这个项目的删除权限'}};
       const found = await repo.findMedia(String(payload.mediaId || ''),user.id);
       if (!found) return {status:404,body:{error:'媒体不存在或无权删除'}};
       if (found.project_id !== projectId || found.user_id !== user.id || found.asset_id || found.adoptedVoice || !/^参考素材\s/.test(found.note || '') || !['image','audio','video'].includes(found.kind)) return {status:403,body:{error:'只能删除自己上传的参考素材，已采用的资产和音色不能在此删除'}};

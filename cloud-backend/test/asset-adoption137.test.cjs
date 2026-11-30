@@ -4,8 +4,8 @@ const image='11111111-1111-4111-8111-111111111111';
 function repo(role='artist'){return {getProject:async()=>({id:'p',owner_id:role==='producer'?'u':'owner'}),findMembership:async()=>({role}),isProjectLocked:async()=>false,selectAssetImage:async(pid,aid,iid,uid)=>pid==='p'&&aid==='a'&&iid===image&&uid==='u'?{id:aid,image_url:'projects/p/adopted.png'}:null};}
 test('adoption accepts only an editable project and an image in the same asset',async()=>{
  const input={projectId:'p',assetId:'a',updates:{adoptedImageId:image}};
- for(const role of ['producer','artist','artist_collaborator'])assert.equal((await handleAction('asset-update',input,{id:'u'},repo(role))).status,200);
- assert.equal((await handleAction('asset-update',input,{id:'u'},repo('collaborator'))).status,403);
+ for(const role of ['producer','artist','artist_collaborator','collaborator'])assert.equal((await handleAction('asset-update',input,{id:'u'},repo(role))).status,200);
+ assert.equal((await handleAction('asset-update',input,{id:'u'},repo(null))).status,403);
  assert.equal((await handleAction('asset-update',{...input,assetId:'other'},{id:'u'},repo())).status,404);
  assert.equal((await handleAction('asset-update',{...input,updates:{adoptedImageId:'bad'}},{id:'u'},repo())).status,400);
  const locked=repo();locked.isProjectLocked=async()=>true;assert.equal((await handleAction('asset-update',input,{id:'u'},locked)).status,423);

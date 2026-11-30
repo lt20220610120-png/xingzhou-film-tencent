@@ -4,7 +4,7 @@ async function lockAuthorizedArtProject(client,pid,uid){
  if(!uid)return null;
  const row=(await client.query('select p.* from collab_projects p where p.id=$1 for update',[pid])).rows[0];
  if(!row||row.owner_id===uid)return row||null;
- const auth=(await client.query("select 1 as ok from collab_members where project_id=$1 and user_id=$2 and role in ('producer','artist','artist_collaborator') limit 1",[pid,uid])).rows[0];
+ const auth=(await client.query("select 1 as ok from collab_members where project_id=$1 and user_id=$2 limit 1",[pid,uid])).rows[0];
  return auth?row:null;
 }
 function analysisRepository(pool){return {

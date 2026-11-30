@@ -1,26 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  COLLAB_ROLES, sectionsForRole, canSee, parseAssetName, findBaseMates, displayPropAssetName, displayAssetName,
+  COLLAB_ROLES, collaborationRole, sectionsForRole, canSee, parseAssetName, findBaseMates, displayPropAssetName, displayAssetName,
   parseArtAnalysis, buildAssetRows, assetsForEpisode, episodeNumbersFromAssets, groupCharacterAssets,
   buildImagePrompt, summarizeActivity,
 } from './collabStore.js';
 
-test('三种协作身份的功能区权限', () => {
-  assert.deepEqual(sectionsForRole('producer'), ['info', 'art-review', 'art', 'assets', 'voices', 'storyboard', 'video-pool', 'editing', 'invite', 'stats', 'group']);
-  assert.deepEqual(sectionsForRole('artist'), ['info', 'art-review', 'art', 'assets', 'voices', 'group']);
-  assert.deepEqual(sectionsForRole('collaborator'), ['voices', 'storyboard', 'video-pool', 'editing', 'group']);
-  assert.equal(canSee('artist', 'video-pool'), false);
-  assert.equal(canSee('artist', 'storyboard'), false);
-  assert.equal(canSee('artist', 'invite'), false);
-  assert.equal(canSee('artist', 'stats'), false);
-  assert.equal(canSee('collaborator', 'info'), false);
-  assert.equal(canSee('collaborator', 'art'), false);
-  assert.equal(canSee('collaborator', 'assets'), false);
-  assert.equal(canSee('collaborator', 'invite'), false);
-  assert.equal(canSee('collaborator', 'stats'), false);
-  assert.equal(canSee('producer', 'stats'), true);
-  assert.equal(COLLAB_ROLES.producer, '制片');
+test('项目所有者具有管理权限，所有历史成员共享九项业务权限', () => {
+  const owner = sectionsForRole('producer');
+  const business = owner.filter(section=>section!=='stats'&&section!=='invite');
+  for (const myRole of ['producer','artist','collaborator','artist_collaborator']) {
+    const role=collaborationRole({owner_id:'owner',myRole},'member');
+    assert.equal(role,'collaborator');
+    assert.deepEqual(sectionsForRole(role),business);
+    assert.equal(canSee(role,'stats'),false);
+    assert.equal(canSee(role,'invite'),false);
+  }
+  assert.equal(collaborationRole({owner_id:'owner'},'owner'),'producer');
+  assert.equal(collaborationRole({owner_id:'owner'},'stranger'),null);
+  assert.equal(COLLAB_ROLES.producer,'制片');
 });
 
 test('人物段落中的外貌和服装碎片不会生成独立人物卡', () => {

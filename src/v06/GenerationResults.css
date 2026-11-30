@@ -26,13 +26,13 @@
 .generation-result-grid > article { content-visibility: auto; contain-intrinsic-size: auto 240px; }
 
 .generation-results.generation-results-storyboard{
- display:grid;grid-template-columns:132px minmax(0,1fr);gap:8px 14px;align-items:start;
+ display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:start;
  margin-top:12px;padding-top:10px;border-top:1px solid var(--ui-border,#dfe4ee);
 }
-.generation-results.generation-results-storyboard>header{grid-column:1;grid-row:1;align-self:start;justify-content:start;margin:2px 0 0;gap:5px}
+.generation-results.generation-results-storyboard>header{display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;margin:0;gap:5px}
 .generation-results.generation-results-storyboard h3{font-size:14px;white-space:nowrap}
 .generation-results.generation-results-storyboard .generation-result-grid{
- grid-column:2;grid-row:1;grid-template-columns:repeat(auto-fill,minmax(min(100%,148px),148px));grid-auto-rows:124px;
+ grid-template-columns:repeat(auto-fill,minmax(min(100%,148px),148px));grid-auto-rows:124px;
  gap:8px;align-items:stretch;
 }
 .generation-results.generation-results-storyboard .generation-result-grid>article,
@@ -51,10 +51,10 @@
 .generation-results.generation-results-storyboard>.collab-error,
 .generation-results.generation-results-storyboard>.generation-result-more{grid-column:1/-1;margin:0}
 .generation-results.generation-results-storyboard .storyboard-video-add{
- display:grid;place-items:center;border:1px dashed var(--ui-border-strong,#bcb0dd);background:var(--ui-accent-soft,#f0ebfa);
- color:var(--ui-accent-text,#543e9e);transition:background-color .15s,border-color .15s;
+ display:grid;place-items:center;border:1px dashed #bac2d3;background:#f8f9fc;
+ color:var(--ui-ink-secondary,#4a5569);transition:background-color .15s,border-color .15s;
 }
-.generation-results.generation-results-storyboard .storyboard-video-add:hover:enabled{background:#e9e2f7;border-color:var(--ui-accent,#6c56bd)}
+.generation-results.generation-results-storyboard .storyboard-video-add:hover:enabled{background:#f0f2f7;border-color:#919db5}
 .generation-results.generation-results-storyboard .storyboard-video-add:focus-visible{outline:2px solid var(--ui-accent,#6c56bd);outline-offset:2px}
-.generation-results.generation-results-storyboard .generation-result-actions{gap:4px}
+.generation-results.generation-results-storyboard .generation-result-actions{display:flex;width:auto;align-items:center;flex-wrap:nowrap;gap:4px}
 .generation-results.generation-results-storyboard .generation-result-actions button{height:28px;min-height:28px;padding:0 5px;font-size:11px;white-space:nowrap}

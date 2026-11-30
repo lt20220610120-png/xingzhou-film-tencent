@@ -4,7 +4,7 @@ const {randomUUID} = require('node:crypto');
 const {handleAction} = require('../src/collab.cjs');
 const {snapshotRevision,validateSnapshot} = require('../src/local-project-share.cjs');
 
-test('cloud asset preference accepts a deduplicated card selection from art roles only', async () => {
+test('cloud asset preference accepts a deduplicated card selection from project members', async () => {
   const projectId = randomUUID(), assetId = randomUUID(), owner = randomUUID(), artist = randomUUID(), collaborator = randomUUID();
   const project = {id:projectId, owner_id:owner, genre:''};
   const writes = [];
@@ -18,11 +18,11 @@ test('cloud asset preference accepts a deduplicated card selection from art role
   };
   const payload = {projectId, assetIds:[assetId, assetId.toUpperCase()], noReferenceImage:true};
   const call = (user, updates) => handleAction('asset-reference-image-preference', {...payload,...updates}, {id:user}, repo);
-  assert.equal((await call(collaborator)).status, 403);
+  assert.equal((await call(collaborator)).status, 200);
   assert.equal((await call(owner,{assetIds:['invalid']})).status, 400);
   assert.equal((await call(owner,{projectId:randomUUID()})).status, 403);
   assert.equal((await call(artist)).status, 200);
-  assert.deepEqual(writes,[{pid:projectId,assetIds:[assetId],noReferenceImage:true,user:artist}]);
+  assert.deepEqual(writes,[collaborator,artist].map(user=>({pid:projectId,assetIds:[assetId],noReferenceImage:true,user})));
   project.genre = '[PROJECT_LOCKED]';
   assert.equal((await call(owner)).status, 423);
 });

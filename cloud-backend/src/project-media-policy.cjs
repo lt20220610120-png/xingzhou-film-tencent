@@ -1,7 +1,7 @@
 const MEDIA_KINDS = ['image','audio','video','doc','file'];
 const SHARE_ROLES = ['producer','artist','collaborator','artist_collaborator'];
-const ART_ROLES = ['producer','artist','artist_collaborator'];
-const REFERENCE_ROLES = ['producer','collaborator','artist_collaborator'];
+const ART_ROLES = SHARE_ROLES;
+const REFERENCE_ROLES = SHARE_ROLES;
 
 const denied = {status:403,body:{error:'你没有这个项目的操作权限'}};
 const PENDING_SHARE_PREFIX = '[LOCAL_SHARE_PENDING:';
@@ -43,6 +43,7 @@ async function lockWritableMediaProject(client, pid, uid, roles, full = false) {
   const project = (await client.query('select '+fields+' from collab_projects p where p.id=$1 for update',[pid])).rows[0];
   if (projectWriteError(project)) return null;
   if (project.owner_id === uid) return project;
+  if(roles.length===1&&roles[0]==='producer')return null;
   const member = (await client.query('select 1 as ok from collab_members where project_id=$1 and user_id=$2 and role=any($3::text[]) for share',[pid,uid,roles])).rows[0];
   return member ? project : null;
 }

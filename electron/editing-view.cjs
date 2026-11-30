@@ -1,6 +1,13 @@
 const {randomUUID}=require('node:crypto');
+const path=require('node:path');
+const hostedContents=new Map();
+async function modelsForOpenFilm(event){
+ const row=hostedContents.get(event.sender?.id);
+ if(!row||event.senderFrame!==event.sender.mainFrame||new URL(event.senderFrame.url).origin!==row.origin)return [];
+ return row.models();
+}
 
-function createEditingView({BrowserWindow,WebContentsView,session,window,studio}){
+function createEditingView({BrowserWindow,WebContentsView,session,window,studio,models=async()=>[],authorizeWrite=async()=>{},onLost=()=>{}}){
  const partition='xz-editing-'+randomUUID(),native=session.fromPartition(partition);
  const allowed=new Set(studio.origins);
  const local=value=>{try{return allowed.has(new URL(value).origin);}catch{return false;}};
@@ -9,9 +16,11 @@ function createEditingView({BrowserWindow,WebContentsView,session,window,studio}
  native.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','file://*/*']},
   ({url,method},respond)=>{
    const forbidden=method!=='GET'&&/\/(?:community\/(?:share|render)|api\/(?:open|update|sign-in|account|providers|prefs|agent)(?:[/?]|$))/.test(new URL(url).pathname);
-   respond({cancel:!local(url)||forbidden});
+   if(!local(url)||forbidden){respond({cancel:true});return;}
+   if(['GET','HEAD','OPTIONS'].includes(method)){respond({cancel:false});return;}
+   Promise.resolve().then(authorizeWrite).then(()=>respond({cancel:false}),()=>respond({cancel:true}));
   });
- const preferences={partition,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,spellcheck:false};
+ const preferences={partition,backgroundThrottling:false,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,spellcheck:false,preload:path.join(__dirname,'editing-view-preload.cjs')};
  const constrain=contents=>{
   const check=(event,url)=>{if(!local(event.url||url))event.preventDefault();};
   contents.on('will-frame-navigate',check);contents.on('will-redirect',check);
@@ -19,9 +28,12 @@ function createEditingView({BrowserWindow,WebContentsView,session,window,studio}
  };
  const view=new WebContentsView({webPreferences:preferences});
  constrain(view.webContents);
+ view.webContents.once('render-process-gone',()=>{if(!closed)onLost();});
+ const contentsId=view.webContents.id;
+ hostedContents.set(contentsId,{origin:new URL(studio.url).origin,models});
  let currentRect,monitor,closed=false,detached;
  const visibility=()=>{
-  if(closed||window.isDestroyed())return;
+  if(closed||detached||window.isDestroyed())return;
   const [width,height]=window.getContentSize(),zoom=window.webContents.getZoomFactor();
   const valid=currentRect&&[currentRect.x,currentRect.y,currentRect.width,currentRect.height,currentRect.viewportWidth,currentRect.viewportHeight].every(Number.isFinite);
   let bounds;
@@ -37,13 +49,23 @@ function createEditingView({BrowserWindow,WebContentsView,session,window,studio}
  const events=['resize','restore','show','hide','minimize'];
  const resize=()=>{visibility();clearTimeout(monitor);monitor=setTimeout(visibility,100);monitor.unref();};
  for(const event of events)window.on(event,resize);
+ view.setBounds({x:0,y:0,width:640,height:480});
  view.setVisible(false);
  window.contentView.addChildView(view);
- const ready=view.webContents.loadURL(studio.url);
+ const ready=view.webContents.loadURL(studio.url).then(async()=>{
+  const target=new URL(view.webContents.getURL());
+  if(!local(target.href)||target.pathname!=='/projects/'+encodeURIComponent(studio.id))throw Error('OpenFilm 未载入当前工程');
+  for(let i=0;i<120&&!closed;i++){
+   const loaded=await view.webContents.executeJavaScript("!!document.querySelector('.workspace-shell [data-titlebar]') && !!document.querySelector('.workspace-shell iframe')").catch(()=>false);
+   if(loaded)return;
+   await new Promise(resolve=>setTimeout(resolve,150));
+  }
+  throw Error('OpenFilm 已启动，但时间轴未能载入');
+ });
  void ready.catch(()=>{});
  function close(){
   if(closed)return;
-  closed=true;clearTimeout(monitor);
+  closed=true;clearTimeout(monitor);hostedContents.delete(contentsId);
   for(const event of events)window.off(event,resize);
   if(!window.isDestroyed())window.contentView.removeChildView(view);
   if(!view.webContents.isDestroyed())view.webContents.close({waitForBeforeUnload:false});
@@ -72,4 +94,4 @@ function createEditingView({BrowserWindow,WebContentsView,session,window,studio}
  }
  return {ready,close,popOut,playhead,bounds(value){currentRect=value;visibility();}};
 }
-module.exports={createEditingView};
+module.exports={createEditingView,modelsForOpenFilm};

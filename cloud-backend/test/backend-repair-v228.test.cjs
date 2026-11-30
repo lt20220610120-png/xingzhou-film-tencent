@@ -63,7 +63,7 @@ function actionRepo(row, role = 'producer') {
   return {writes, getProject: async () => row, findMembership: async () => ({role}), isProjectLocked: async () => false,
     listMembers: async () => [], updateProjectFields: async (...args) => {writes.push(args); return row;}, syncDirectorSnapshot: async (...args) => {writes.push(args); return row;}};
 }
-test('domain isolation: generic updates cannot strip director type or bypass director merge; unscoped writes require producer', async () => {
+test('domain isolation: generic updates cannot strip director type or bypass director merge; members can update ordinary project fields', async () => {
   for (const scope of ['', 'director-sync', 'storyboard']) {
     const repo = actionRepo(director({owner_id: 'alice'}));
     const result = await handleAction('project-update', {projectId: 'source', scope, updates: {genre: '都市', script: '覆盖', episodes: []}}, {id: 'alice'}, repo);
@@ -73,8 +73,8 @@ test('domain isolation: generic updates cannot strip director type or bypass dir
   for (const role of ['artist', 'collaborator', 'artist_collaborator']) {
     const repo = actionRepo(collab(), role);
     const result = await handleAction('project-update', {projectId: 'copy', updates: {genre: '都市', script: '覆盖', episodes: []}}, {id: 'member'}, repo);
-    assert.equal(result.status, 403);
-    assert.equal(repo.writes.length, 0);
+    assert.equal(result.status, 200);
+    assert.equal(repo.writes.length, 1);
   }
 });
 test('domain isolation: genre edits preserve server markers and cannot inject type, link, lock or recycle state', async () => {

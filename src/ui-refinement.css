@@ -163,3 +163,19 @@
 
 .director-batch-scenes .prompt-audit-warning{color:#a42436}
 @media(min-width:901px){.director-config-model-row--with-duration{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}}
+
+
+.generation-workspace>.generation-results-refined>header {
+  flex-wrap:nowrap;
+  gap:clamp(6px, 1vw, 16px);
+}
+.generation-workspace>.generation-results-refined>header h3 { white-space:nowrap; }
+.generation-workspace>.generation-results-refined>header>.generation-result-actions {
+  display:flex;
+  align-items:center;
+  flex-wrap:nowrap;
+  width:auto;
+  grid-template-columns:none;
+  gap:6px;
+}
+.generation-workspace .generation-result-actions button { white-space:nowrap; }

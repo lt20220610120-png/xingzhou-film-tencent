@@ -2,7 +2,7 @@ const {pathToFileURL}=require('node:url');
 const {randomUUID}=require('node:crypto');
 
 const active=new Map();
-function askAgent(text,signal,_model,images,onText){
+function askAgent(text,signal,model,images,onText){
  return new Promise((resolve,reject)=>{
   const id=randomUUID();
   function finish(error,answer){
@@ -13,7 +13,7 @@ function askAgent(text,signal,_model,images,onText){
   if(signal?.aborted){reject(signal.reason);return;}
   if(!process.connected){reject(Error('行舟剪辑连接已关闭'));return;}
   active.set(id,finish);signal?.addEventListener('abort',cancel,{once:true});
-  process.send({type:'model',id,text,images},error=>{if(error)finish(error);});
+  process.send({type:'model',id,text,images,model},error=>{if(error)finish(error);});
  });
 }
 

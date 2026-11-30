@@ -1,3 +1,4 @@
+const {roleFor,memberView}=require('../shared/collab-access.cjs');
 const {workspaceForPayload}=require('./storyboard-merge.cjs');
 const {storyboardWorkspaceEpisode}=require('../shared/storyboard-workspaces.cjs');
 const {sourceProtection,referencesDirector}=require('./cloud-recycle.cjs');
@@ -9,7 +10,7 @@ const adoptedImageSelector=import('../shared/adopted-asset-image.mjs');
 const DENY = { status: 403, body: { error: '你没有这个项目的操作权限' } };
 const NOT_FOUND = { status: 404, body: { error: '项目不存在或无权访问' } };
 const LOCKED = { status: 423, body: { error: '项目已锁定，暂不可编辑' } };
-const DELETED = { status: 410, body: { error: '项目已删除，请先恢复' } };
+const DELETED = { status: 410, body: { error: '项目已删除，请先在回收站恢复' } };
 const STATE_UNAVAILABLE = { status: 503, body: { error: '暂时无法确认项目锁定状态，请稍后重试' } };
 const ok = (body) => ({ status: 200, body });
 
@@ -27,10 +28,7 @@ const stripInternalGenre = (genre) => String(genre || '')
   .replace(/\n?\[(?:COLLAB_PROJECT|DIRECTOR_PROJECT|PROJECT_LOCKED|COLLAB_LOCAL_SOURCE|COLLAB_SOURCE:[^\]]+|RECYCLE_UNTIL:[^\]]+|LOCAL_SHARE_(?:PENDING|RECEIPT):[^\]]+)\]/g, '')
   .trim();
 
-// 客户端按 myRole 决定可见功能区：
-//   producer 看全部；artist 看美术；collaborator 看分镜。
-// 所有者恒为 producer，其余取成员表角色，默认 collaborator。
-// 统一对外表示：剥离内部标记、暴露 director_project_id 与 locked。
+// 协作者统一开放业务区，兼容旧桌面客户端中认识的完整业务身份。
 function present(row, myRole) {
   const {viewer_role,...fields}=row;
   const legacyPurge = recycleUntil(row.genre);
@@ -52,26 +50,19 @@ function present(row, myRole) {
   };
 }
 
-// 取当前用户在项目中的角色：所有者恒为 producer。
-async function roleOf(pid, user, repo, row) {
+async function roleOf(pid,user,repo,row) {
   row ||= await (repo.getProjectAccess || repo.getProject).call(repo,pid,user.id);
   if (!row) return null;
-  if (row.owner_id === user.id) return 'producer';
-  if (row.viewer_role) return row.viewer_role;
-  const m = await repo.findMembership(pid, user.id);
-  return m?.role || null;
+  if (row.owner_id===user.id || row.viewer_role) return roleFor(row,user.id,row.viewer_role);
+  const member=repo.findMembership ? await repo.findMembership(pid,user.id) :
+    (await repo.listMembers?.(pid,user.id))?.find(item=>item.user_id===user.id);
+  return roleFor(row,user.id,member?.role);
 }
 
-async function attachRole(row, user, repo) {
-  if (!row) return row;
-  if (row.owner_id === user.id) return present(row, 'producer');
-  if (row.viewer_role) return present(row,row.viewer_role);
-  try {
-    const mine = repo.findMembership ? await repo.findMembership(row.id,user.id) : (await repo.listMembers?.(row.id,user.id))?.find(m=>m.user_id===user.id);
-    return present(row,mine?.role || 'collaborator');
-  } catch {
-    return present(row,'collaborator');
-  }
+async function attachRole(row,user,repo) {
+  if(!row)return row;
+  const role=await roleOf(row.id,user,repo,row);
+  return role?present(row,role):null;
 }
 
 function storyboardReceipt(row,payload) {
@@ -96,7 +87,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     'episode-identity-resolve','art-episode-append','analysis-publish','prompt-binding-save','art-review-save','art-review-publish','storyboard-patch','assets-list','asset-create','asset-update','asset-reference-image-preference','asset-image-record','asset-image-url','asset-image-delete','asset-images-clear',
     'tasks-list','task-assign','task-update','task-delete','messages-list','message-send'];
   let collabRow;
-  const fullProjectRead = action==='project-get' && !payload.bindingContext && !payload.shotReceipt && repo.getProjectAccess;
+  const fullProjectRead = action==='project-get' && !payload.bindingContext && !payload.shotReceipt && !payload.accessOnly && repo.getProjectAccess;
   if(projectId&&COLLAB_ACTIONS.includes(action)&&!fullProjectRead) {
     collabRow=action==='asset-image-url'&&repo.getAssetImageProjectAccess
       ? await repo.getAssetImageProjectAccess(projectId,user.id)
@@ -113,6 +104,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     const row = collabRow || await (repo.getProjectAccess || repo.getProject).call(repo,projectId,user.id);
     if (!ordinaryCollab(row)) return DENY;
     if (row.deleted_at || String(row.genre||'').includes('[RECYCLE_UNTIL:')) return DELETED;
+    if (['project-delete','project-lock','project-link-director','member-add','member-remove','member-role','asset-images-clear'].includes(action) && row.owner_id!==user.id) return DENY;
     if (action !== 'project-lock') {
       if (String(row.genre||'').includes(LOCK_SENTINEL)) return LOCKED;
       if (action !== 'project-update' || !repo.getProjectAccess) {
@@ -134,8 +126,12 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     if (typeof repo[localShareMethod] !== 'function') return STATE_UNAVAILABLE;
     try {
       const result = await repo[localShareMethod](payload, user);
+      if(result.member)result.member=memberView(result.member,user.id);
       if (result.project) result.project = present(result.project, 'producer');
-      if (result.completed) result.completed.project = present(result.completed.project, 'producer');
+      if (result.completed){
+        result.completed.project = present(result.completed.project, 'producer');
+        if(result.completed.member)result.completed.member=memberView(result.completed.member,user.id);
+      }
       return ok(result);
     } catch (error) {
       if (error.status) return {status: error.status, body: {error: error.message, ...(error.code ? {code:error.code} : {})}};
@@ -154,14 +150,19 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     // 只返回“协作项目”（非导演文档）；含回收站中的项目，客户端据 deleted_at 显示恢复入口。
     const rows = (await repo.listProjects(user.id, {summary:payload.summary===true})) || [];
     const collabOnly = rows.filter((row) => !String(row.genre || '').includes(DIRECTOR_SENTINEL) && !String(row.genre || '').includes('[LOCAL_SHARE_PENDING:'));
-    const projects = await Promise.all(collabOnly.map((row) => attachRole(row, user, repo)));
+    const projects = await Promise.all(collabOnly.map((row) => attachRole(row, user, repo))).then(rows=>rows.filter(Boolean));
     return ok(payload.summary ? projects.map(({script, episodes, analysis_output, analysis_progress, episode_count, ...row}) => ({
       ...row, episodeCount: episode_count ?? (Array.isArray(episodes) ? episodes.length : 0),
     })) : projects);
   }
+  if(action==='project-get'&&payload.accessOnly===true){
+    const view=await attachRole(collabRow,user,repo);
+    return view?ok({id:view.id,owner_id:view.owner_id,myRole:view.myRole,locked:view.locked,deleted_at:view.deleted_at}):NOT_FOUND;
+  }
   if (action === 'project-get' && payload.bindingContext===true) {
     const row=await repo.getProject(projectId,user.id);if(!row)return NOT_FOUND;
-    const view=await attachRole(row,user,repo),saved=row.analysis_progress?._sharedPromptBinding;
+    const view=await attachRole(row,user,repo);if(!view)return NOT_FOUND;
+    const saved=row.analysis_progress?._sharedPromptBinding;
     const bindingSources=Object.fromEntries(require('./collab-episodes.cjs').readableNumberedEpisodes(row.episodes).map(({number,episode})=>[number,require('node:crypto').createHash('sha256').update(episode.content||'').digest('hex')]));
     return ok({id:row.id,myRole:view.myRole,locked:view.locked,deleted_at:row.deleted_at||view.deleted_at,bindingSources,...(saved&&payload.knownBindingRevision===saved.revision?{bindingUnchanged:true}:{analysis_progress:{_sharedPromptBinding:saved||null}})});
   }
@@ -171,11 +172,11 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     return receipt?ok(receipt):NOT_FOUND;
   }
   if (action === 'project-get') {
-    try {const r = !readOnly && repo.refreshDirectorPrompts ? await repo.refreshDirectorPrompts(projectId,user.id) : await repo.getProject(projectId, user.id); return ordinaryCollab(r) ? ok(await attachRole(r, user, repo)) : NOT_FOUND;}
+    try {const r = !readOnly && repo.refreshDirectorPrompts ? await repo.refreshDirectorPrompts(projectId,user.id) : await repo.getProject(projectId, user.id); const result=ordinaryCollab(r)&&await attachRole(r,user,repo);return result?ok(result):NOT_FOUND;}
     catch(error){if(error.status)return {status:error.status,body:{error:error.message}};throw error;}
   }
   if (action === 'episode-identity-resolve') {
-    if(await roleOf(projectId,user,repo)!=='producer')return DENY;
+    if(!await roleOf(projectId,user,repo,collabRow))return DENY;
     try {
       const saved=await repo.resolveEpisodeIdentity(projectId,payload,user.id);
       return saved?ok(await attachRole(saved,user,repo)):DENY;
@@ -232,7 +233,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     const scope = String(payload.scope || '');
     if (!['', 'director-sync', 'storyboard','art-image-settings'].includes(scope)) return DENY;
     if (scope === 'director-sync' && myRole !== 'producer') return DENY;
-    if (!scope && myRole !== 'producer') return DENY;
+
     if (scope === 'storyboard' && !['producer', 'collaborator', 'artist_collaborator'].includes(myRole)) return DENY;
     if (scope === 'art-image-settings' && !['producer','artist','artist_collaborator'].includes(myRole)) return DENY;
     const keys = scope === 'director-sync' ? ['script', 'episodes']
@@ -345,30 +346,32 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
   if (action === 'director-project-delete') { try {const r = guard(await repo.deleteDirectorProject(payload.directorProjectId || projectId, user.id)); return r ? ok({ ok: true }) : DENY;} catch(error) {if(error.status)return {status:error.status,body:{error:error.message}};throw error;} }
   if (action === 'director-project-lock') { const r = guard(await repo.setDirectorProjectLocked(payload.directorProjectId || projectId, payload.locked !== false, user.id)); return r ? ok({ ok: true }) : DENY; }
 
+  let collaborationMembersProject;
   // ---- 成员（导演项目与协作项目共用成员表）----
   if (['members-list','member-add','member-remove','member-role'].includes(action)) {
     if (payload.directorProjectId && payload.directorProjectId !== projectId) return DENY;
-    const row=projectId&&await repo.getProject(projectId,user.id);
+    const row=projectId&&await (repo.getProjectAccess||repo.getProject).call(repo,projectId,user.id);
     if(!ordinaryCollab(row))return DENY;
+    collaborationMembersProject=row;
   }
   if (action === 'director-members-list' || action === 'members-list') {
     const pid = payload.directorProjectId || projectId;
     const r = guard(await repo.listDirectorMembers(pid, user.id, action === 'director-members-list' ? 'director' : 'collab'));
-    return r ? ok(r) : NOT_FOUND;
+    return r ? ok(collaborationMembersProject?r.map(row=>memberView(row,collaborationMembersProject.owner_id)):r) : NOT_FOUND;
   }
   if (action === 'director-member-add' || action === 'member-add') {
     const pid = payload.directorProjectId || projectId;
     const r = guard(await repo.addDirectorMember(pid, payload, user.id, action === 'director-member-add' ? 'director' : 'collab'));
     if (!r) return DENY;
     if (r.error === 'user_not_found') return { status: 404, body: { error: '账号不存在、已停用或没有影视项目权限' } };
-    return ok(r);
+    return ok(collaborationMembersProject?memberView(r,collaborationMembersProject.owner_id):r);
   }
   if (action === 'director-member-remove' || action === 'member-remove') {
     const pid = payload.directorProjectId || projectId;
     const r = guard(await repo.removeDirectorMember(pid, payload, user.id, action === 'director-member-remove' ? 'director' : 'collab'));
     return r ? ok({ ok: true }) : DENY;
   }
-  if (action === 'member-role') { const r = guard(await repo.updateMemberRole(projectId, payload, user.id)); return r ? ok(r) : DENY; }
+  if (action === 'member-role') { const r = guard(await repo.updateMemberRole(projectId, payload, user.id)); return r ? ok(memberView(r,collaborationMembersProject.owner_id)) : DENY; }
 
   // ---- 资产 ----
   if (action === 'assets-list') {

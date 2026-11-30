@@ -9,7 +9,7 @@ import artRules from '../cloud-backend/shared/art-asset-rules.json' with {type:'
 // 身份权限 / 美术清单解析 / 资产复用识别
 // ============================================================
 
-export const COLLAB_ROLES = { producer: '制片', artist: '美术', collaborator: '协作者', artist_collaborator: '美术 + 协作者' };
+export const COLLAB_ROLES = { producer: '制片', artist: '协作者', collaborator: '协作者', artist_collaborator: '协作者' };
 
 export const COLLAB_SECTIONS = [
   ['info', '信息读取'],
@@ -25,14 +25,13 @@ export const COLLAB_SECTIONS = [
   ['group', '项目群'],
 ];
 
-const ROLE_SECTIONS = {
-  producer: ['info', 'art-review', 'art', 'assets', 'voices', 'storyboard', 'video-pool', 'editing', 'invite', 'stats', 'group'],
-  artist: ['info', 'art-review', 'art', 'assets', 'voices', 'group'],
-  collaborator: ['voices', 'storyboard', 'video-pool', 'editing', 'group'],
-  artist_collaborator: ['info', 'art-review', 'art', 'assets', 'voices', 'storyboard', 'video-pool', 'editing', 'group'],
-};
-
-export const sectionsForRole = (role) => ROLE_SECTIONS[role] || ['group'];
+const memberSections = COLLAB_SECTIONS.map(([key]) => key).filter(key=>key!=='invite'&&key!=='stats');
+export function collaborationRole(project,accountId) {
+  if (project?.owner_id && String(project.owner_id)===String(accountId)) return 'producer';
+  if (!project?.owner_id && project?.myRole==='producer') return 'producer';
+  return Object.hasOwn(COLLAB_ROLES,project?.myRole) ? 'collaborator' : null;
+}
+export const sectionsForRole = role => role==='producer' ? COLLAB_SECTIONS.map(([key])=>key) : Object.hasOwn(COLLAB_ROLES,role) ? memberSections : [];
 export const canSee = (role, section) => sectionsForRole(role).includes(section);
 
 export const COLLAB_STYLES = ['AI真人', '3D动漫', '2D动漫'];

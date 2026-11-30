@@ -1,10 +1,11 @@
+const {randomUUID}=require('node:crypto');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {verifiedDataFile,containedDirectory}=require('./workspace-file.cjs');
 const {writeJsonAtomic}=require('./atomic-json.cjs');
 const {revisionOf,editVersions,episodeSources}=require('./editing-workspace.cjs');
 const {editingProjectStore,assembleEntry,replaceEntrySources,attachEditingMedia,readJson,readOptional}=require('./editing-project-store.cjs');
-const {canUseEditing,editingMediaTag,editingMediaIdentity,editingLibrary,materializeEditingAsset,viewOfMaterial}=require('./editing-library.cjs');
+const {assertEditingAccess,editingMediaTag,editingMediaIdentity,editingLibrary,materializeEditingAsset,viewOfMaterial}=require('./editing-library.cjs');
 const {discoverOpenFilm,startEditingStudio,loadFilmParser}=require('./editing-openfilm.cjs');
 const {deliverEditing}=require('./editing-delivery.cjs');
 const {derivePlatformVersion}=require('./editing-derivatives.cjs');
@@ -14,9 +15,16 @@ const {prepareEditingPreset}=require('./editing-preset.cjs');
 const {applyEditingProposal,reviewFilm}=require('./editing-operations.cjs');
 const {editingConversation,parsed}=require('./editing-assistant.cjs');
 
+function describeEdit(edit){
+ if(edit.kind==='insert')return '插入 '+edit.materialId+'，素材 '+edit.from+'–'+edit.to+' 秒，时间轴 '+edit.at+' 秒';
+ if(edit.kind==='trim')return '调整片段 '+edit.clipId+' 的入出点至 '+edit.from+'–'+edit.to+' 秒';
+ if(edit.kind==='volume')return '调整片段 '+edit.clipId+' 的音量为 '+Math.round(edit.volume*100)+'%';
+ return '检查编辑指令';
+}
+
 const settingsFilename='editing-studio-location.json';
 const builtInSkills=[['domestic','国内短剧'],['company','公司下沉剧'],['overseas','海外短剧'],['review','内容质检']];
-const allowed=new Set(['load','close','choose-installation','add-version','add-entry','import-skill','open','bounds',
+const allowed=new Set(['load','close','choose-installation','probe-installation','add-version','add-entry','import-skill','open','bounds',
  'pop-out','sync','accept','export','derive','chat','configure','share','download','place','captions','review','apply','disconnect','import-audio','show-deliveries','preset']);
 function createProjectEditing(env){
  let scope,serial=Promise.resolve();
@@ -38,13 +46,12 @@ function createProjectEditing(env){
   ctx.signal.throwIfAborted();
   if(scope!==ctx||ctx.owner!==env.account()||env.directory()!==ctx.dataDir||env.storageLocked())throw Error('项目、账号或资料目录已变化');
  }
- async function checkAccess(ctx,{write=false}={}){
+ async function checkAccess(ctx,{write=false,full=false}={}){
   checkScope(ctx);
-  const raw=await env.getProject(ctx.projectId);
+  const raw=await env.getProject(ctx.projectId,{accessOnly:!full});
   checkScope(ctx);
-  if(!canUseEditing(raw))throw Error('没有此项目的剪辑权限');
-  if(write&&(raw.locked||raw.is_locked))throw Error('项目已锁定');
-  return env.projectVersion(raw,ctx.storyboardVersionId);
+  assertEditingAccess(raw,ctx.owner,{write});
+  return full?env.projectVersion(raw,ctx.storyboardVersionId):raw;
  }
  async function install(ctx,{refresh=false}={}){
   const saved=await readJson(path.join(ctx.dataDir,settingsFilename));
@@ -57,7 +64,7 @@ function createProjectEditing(env){
  }
  async function library(ctx,fresh=false){
   if(!fresh&&ctx.library)return ctx.library;
-  const project=await checkAccess(ctx);
+  const project=await checkAccess(ctx,{full:true});
   const [media,assets,ledger,index]=await Promise.all([env.listMedia(ctx.projectId),env.listAssets(ctx.projectId),env.ledger(ctx),ctx.store.read()]);
   const result=await editingLibrary(project,env.jobs(),media,assets,ledger);
   for(const row of index.audio||[]){
@@ -125,17 +132,17 @@ function createProjectEditing(env){
   if((await ctx.store.entryStatus(entry)).ready)return;
   const lib=await library(ctx,true);
   const episode=entry.versionId==='episodes'?Number(entry.id.split(':')[1]):null;
-  const probe=episode?await env.probe(ctx.dataDir):null;
+  const hasVideo=episode&&lib.groups.some(group=>group.episode===episode&&group.shotId&&group.latest);
+  const probe=hasVideo?await env.probe(ctx.dataDir):null;
   try{
-   const clips=episode?await pickLatest(ctx,entry,episode,probe,lib):[];
-   if(episode&&!clips.length)throw Error('本集还没有已完成的镜头');
+   const clips=probe?await pickLatest(ctx,entry,episode,probe,lib):[];
    const title=episode?'第'+episode+'集':(await ctx.store.read()).entries[entry.versionId].find(row=>row.id===entry.id).title;
    await assembleEntry({entry,clips,title,aspect:lib.project.aspectRatio,parser,guard:verifyLocal(ctx)});
   }finally{probe?.close();}
  }
- async function runText(ctx,{text,signal,images}){
+ async function runText(ctx,{text,signal,images,model}){
   await checkAccess(ctx,{write:true});
-  return env.text({profileId:ctx.profileId,text,images,signal});
+  return env.text({model,text,images,signal:signal?AbortSignal.any([ctx.signal,signal]):ctx.signal});
  }
  async function disconnect(ctx){
   clearInterval(ctx.lease);ctx.lease=null;
@@ -159,7 +166,16 @@ function createProjectEditing(env){
   try{
    checkScope(ctx);
    ctx.studio=studio;ctx.entry=entry;
-   ctx.view=createEditingView({...env.viewOptions(),studio});
+   ctx.view=createEditingView({...env.viewOptions(),studio,onLost:()=>{
+    if(scope===ctx&&ctx.studio===studio){
+     report(ctx,{connectionError:'OpenFilm 编辑器已停止，请重试连接'});
+     void disconnect(ctx).catch(()=>{});
+    }
+   },authorizeWrite:()=>checkAccess(ctx,{write:true}),models:async()=>{
+    await checkAccess(ctx,{write:true});
+    return env.models?.()||[];
+   }});
+   ctx.view.bounds(ctx.rect);
    await ctx.view.ready;
    checkScope(ctx);
    if(ctx.library?.project.storageMode!=='local'){
@@ -167,14 +183,19 @@ function createProjectEditing(env){
     ctx.lease=setInterval(()=>{
      if(checking)return;
      checking=true;
-     void checkAccess(ctx,{write:true}).catch(()=>{
-      if(scope===ctx){report(ctx,{unavailable:'当前项目的剪辑权限有变，请刷新项目。'});return disconnect(ctx);}
+     void checkAccess(ctx,{write:true}).catch(error=>{
+      const status=Number(error.status||error.statusCode);
+      if(scope===ctx&&[403,404,410,423].includes(status)){
+       report(ctx,{unavailable:error.message});
+       ctx.proposal=null;
+       return revoke().catch(()=>{});
+      }
      }).finally(()=>{checking=false;});
-    },15000);
+    },2500);
     ctx.lease.unref();
    }
-   return {connected:true};
-  }catch(error){await studio.stop();throw error;}
+   return {connected:true,version:installation.version};
+  }catch(error){await disconnect(ctx);await studio.stop();throw error;}
  }
  async function render(ctx,entry,selection,skill,installation){
   const using=ctx.studio&&ctx.entry?.dir===entry.dir?ctx.studio:null;
@@ -202,16 +223,17 @@ function createProjectEditing(env){
    edition=editVersions(index.versions).find(item=>item.id===input.versionId&&item.kind==='platform');
   if(!edition)throw Error('请选择 30 秒或 45 秒分集');
   const parser=await loadFilmParser(installation);
-  const states={};
+  const states={},episodes=[];
   for(const row of lib.episodes){
    const current=await ctx.store.entry('episode:'+row.number,'episodes'),state=await ctx.store.entryStatus(current);
+   if(row.total||state.manual||state.renderCurrent)episodes.push(row);
+   if(state.manual||state.accepted)states[current.id]={manual:true};
    if(state.render&&state.renderCurrent){
     try{states[current.id]={render:await verifiedDataFile(path.resolve(current.dir,state.render),current.dir)};}
-    catch{/* 可从已保存的剪辑工程重新导出 */}
+    catch{/* 可从已保存的剪辑工程重新导出 */ }
    }
   }
-  const sources=episodeSources(lib.episodes.map(row=>({number:row.number,ready:row.total>0&&row.finished===row.total})),states);
-  for(const row of sources)if(row.mode!=='reuse'&&states['episode:'+row.episode])row.mode='reuse';
+  const sources=episodeSources(episodes.map(row=>({number:row.number,ready:row.total>0&&row.finished===row.total})),states);
   const probe=await env.probe(ctx.dataDir);
   try{
    return await derivePlatformVersion({sources,edition,store:ctx.store,parser,aspect:lib.project.aspectRatio,guard:verifyLocal(ctx),
@@ -244,26 +266,47 @@ function createProjectEditing(env){
   ]}});
   return {placed:true};
  }
+ async function addCaptions(ctx,entry,installation,input,html,film){
+    if(film.tracks.some(track=>track.captions))throw Error('已有字幕轨，已保留现有字幕');
+    let cues=await transcribeFilm({film,entry,installation,skill:input.skill,signal:ctx.signal});
+    if(input.proofread&&cues.length){
+     const lib=await library(ctx),number=Number(entry.id.split(':')[1]),evidence=lib.episodes.find(row=>row.number===number)?.text||lib.script.slice(0,40000);
+     const base=cues.map(({text})=>text);
+     const correction=parsed(await runText(ctx,{signal:ctx.signal,text:'按剧本核对同音错字，只修明确听写错误。保留句数、顺序、口语，不补写漏说的剧本文字。输出 {"lines":["校字"]}。\n'+
+      JSON.stringify({script:evidence,lines:base})}));
+     if(!Array.isArray(correction?.lines)||correction.lines.length!==cues.length)throw Error('模型未按原有字幕逐句校字，请重试或直接转写');
+     cues=cues.map((row,i)=>{
+      const candidate=correction.lines[i];
+      const count=value=>[...value].length;
+      return typeof candidate==='string'&&Math.abs(count(candidate)-count(row.text))<=2?{...row,text:candidate.trim()||row.text}:row;
+     });
+    }
+    const src=await writeVtt(entry,cues);
+    checkScope(ctx);
+    await ctx.studio.projectRequest('edit',{method:'POST',body:{base:revisionOf(html).slice(0,16),ops:[
+     {op:'captions',captions:{src,label:'原声字幕',kind:'subtitles',srclang:input.skill==='overseas'?undefined:'zh'}},
+    ]}});
+    return {cues:cues.length};
+ }
  async function handle(input){
   if(!allowed.has(input.action))throw Error('剪辑操作无效');
   if(input.action==='close'){if(same(scope,input))await revoke();return true;}
   if(input.action==='disconnect'){if(same(scope,input))await disconnect(scope);return true;}
   if(input.action==='open'&&same(scope,input)&&scope.opening&&!scope.studio)scope.opening.abort(Error('已切换剪辑条目'));
-  if(input.action==='bounds'){if(same(scope,input))scope.view?.bounds(input.rect);return true;}
+  if(input.action==='bounds'){if(same(scope,input)){scope.rect=input.rect;scope.view?.bounds(input.rect);}return true;}
   if(input.action==='load')return queue(async()=>info(await init(input)));
   const ctx=scope;
   if(!same(ctx,input))throw Error('请先打开剪辑工作区');
-  if(input.action==='pop-out'){checkScope(ctx);return ctx.view?.popOut();}
+  if(input.action==='pop-out'){await checkAccess(ctx,{write:true});return ctx.view?.popOut();}
   const doing=queue(async()=>{
-   await checkAccess(ctx,{write:input.action!=='download'});
-   if(input.action==='configure'){
-    ctx.profileId=typeof input.profileId==='string'?input.profileId:undefined;return true;
-   }
+   await checkAccess(ctx,{write:!['download','probe-installation','show-deliveries','review'].includes(input.action)});
+   if(input.action==='configure')return true;
+   if(input.action==='probe-installation'){await install(ctx,{refresh:true});return info(ctx);}
    if(input.action==='choose-installation'){
     ctx.view?.bounds(null);
     const selected=await env.chooseInstallation();
     if(!selected)return null;
-    if(!await discoverOpenFilm({preferredPath:selected,execPath:process.execPath}))throw Error('需要 OpenFilm 0.5 或更高的兼容本机安装');
+    if(!await discoverOpenFilm({preferredPath:selected,execPath:process.execPath}))throw Error('所选位置没有可用的 OpenFilm 0.5.x');
     checkScope(ctx);
     await writeJsonAtomic(path.join(ctx.dataDir,settingsFilename),{path:selected});
     return info(ctx);
@@ -301,18 +344,32 @@ function createProjectEditing(env){
     return ctx.store.importSkill(skill.name,skill.content);
    }
    if(input.action==='chat'){
-    const lib=await library(ctx,true),index=await ctx.store.read(),skillPath=builtInSkills.find(([id])=>id===input.skill)?.[0];
-    const rule=skillPath?await env.readSkill(skillPath):index.skills.find(row=>row.id===input.skill)?.content||'';
+    const lib=await library(ctx,true),index=await ctx.store.read();
     const text=String(input.text||'').trim().slice(0,16000);
     if(!text)throw Error('请输入剪辑指令');
     const installation=await install(ctx),entry=ctx.entry;
     const html=entry?await readOptional(entry.film):null;
     const film=html&&installation?(await loadFilmParser(installation)).readFilmFile(html).doc:null;
+    const named=index.skills.find(row=>row.title&&text.includes(row.title));
+    const skill=named?.id||(/海外|出海|英语/.test(text)?'overseas':/下沉|县城/.test(text)?'company':/检查|质检/.test(text)?'review':input.skill||'domestic');
+    const rule=index.skills.find(row=>row.id===skill)?.content||(builtInSkills.some(([id])=>id===skill)?await env.readSkill(skill):'');
+    if(film&&/^检查剪辑[。！!]?$/u.test(text)){
+     const audit=await reviewFilm({film,entry,installation,signal:ctx.signal,isCurrent:verifyLocal(ctx)});
+     ctx.proposal=null;
+     return {text:audit.issues.length?audit.issues.slice(0,12).map(row=>row.at.toFixed(2)+' 秒 '+row.issue).join('\n'):'未发现字幕重叠、重复片段或黑画面',proposal:null};
+    }
+    const captions=/^(?:离线)?(?:逐词)?转写(?:字幕)?(?:并校字)?[。！!]?$/u.test(text);
+    const arrange=/^(?:按|用)(?:国内短剧|公司下沉剧|海外短剧)(?:风格)?装配(?:工程)?[。！!]?$/u.test(text);
+    if(film&&(captions||arrange)){
+     const summary=captions?'离线转写当前时间轴声音并新增原声字幕轨。现有字幕轨会保留。':'按「'+builtInSkills.find(([id])=>id===skill)?.[1]+'」整理当前工程，保留已手调片段与已有锁定轨道。';
+     ctx.proposal={id:randomUUID(),base:revisionOf(html),entry:entry.dir,action:captions?'captions':'preset',skill,proofread:text.includes('校字')};
+     return {text:summary,proposal:{id:ctx.proposal.id,count:1,summary:[summary]}};
+    }
     const request=await editingConversation({library:lib,film,rule,text,history:input.history,playhead:await ctx.view?.playhead(),
      signal:ctx.signal,ask:value=>runText(ctx,value),install:installation,getFile:row=>getFile(ctx,row)});
     checkScope(ctx);
     ctx.proposal=entry&&request.edits.length&&html?{...request,entry:entry.dir,base:revisionOf(html)}:null;
-    return {text:request.text,proposal:ctx.proposal?{id:request.id,count:request.edits.length}:null};
+    return {text:request.text,proposal:ctx.proposal?{id:request.id,count:request.edits.length,summary:request.edits.map(describeEdit)}:null};
    }
    if(input.action==='download'){
     const lib=await library(ctx,true),asset=lib.media.find(row=>row.id===input.mediaId&&editingMediaIdentity(row.note)?.[0]===ctx.storyboardVersionId);
@@ -333,30 +390,14 @@ function createProjectEditing(env){
     if(input.action==='apply'){
      const proposal=ctx.proposal;
      if(!proposal||proposal.id!==input.proposalId||proposal.entry!==entry.dir)throw Error('剪辑建议已失效');
-     const result=await applyEditingProposal({entry,parser,studio:ctx.studio,proposal,library:await library(ctx,true),
-      getFile:row=>getFile(ctx,row),probe:(file,kind)=>env.duration(ctx.dataDir,file,kind),guard:verifyLocal(ctx)});
+     if(revisionOf(html)!==proposal.base)throw Error('时间轴已变化，请重新生成建议');
+     const result=proposal.action==='preset'?await preset(ctx,entry,parser,installation,proposal):proposal.action==='captions'?
+      {applied:(await addCaptions(ctx,entry,installation,proposal,html,film)).cues}:
+      await applyEditingProposal({entry,parser,studio:ctx.studio,proposal,library:await library(ctx,true),
+       getFile:row=>getFile(ctx,row),probe:(file,kind)=>env.duration(ctx.dataDir,file,kind),guard:verifyLocal(ctx)});
      ctx.proposal=null;return result;
     }
-    if(film.tracks.some(track=>track.captions))throw Error('已有字幕轨，已保留现有字幕');
-    let cues=await transcribeFilm({film,entry,installation,skill:input.skill,signal:ctx.signal});
-    if(input.proofread&&cues.length){
-     const lib=await library(ctx),number=Number(entry.id.split(':')[1]),evidence=lib.episodes.find(row=>row.number===number)?.text||lib.script.slice(0,40000);
-     const base=cues.map(({text})=>text);
-     const correction=parsed(await runText(ctx,{signal:ctx.signal,text:'按剧本核对同音错字，只修明确听写错误。保留句数、顺序、口语，不补写漏说的剧本文字。输出 {"lines":["校字"]}。\n'+
-      JSON.stringify({script:evidence,lines:base})}));
-     if(!Array.isArray(correction?.lines)||correction.lines.length!==cues.length)throw Error('模型未按原有字幕逐句校字，请重试或直接转写');
-     cues=cues.map((row,i)=>{
-      const candidate=correction.lines[i];
-      const count=value=>[...value].length;
-      return typeof candidate==='string'&&Math.abs(count(candidate)-count(row.text))<=2?{...row,text:candidate.trim()||row.text}:row;
-     });
-    }
-    const src=await writeVtt(entry,cues);
-    checkScope(ctx);
-    await ctx.studio.projectRequest('edit',{method:'POST',body:{base:revisionOf(html).slice(0,16),ops:[
-     {op:'captions',captions:{src,label:'原声字幕',kind:'subtitles',srclang:input.skill==='overseas'?undefined:'zh'}},
-    ]}});
-    return {cues:cues.length};
+    return addCaptions(ctx,entry,installation,input,html,film);
    }
    if(input.action==='preset')return preset(ctx,entry,parser,installation,input);
    if(input.action==='show-deliveries'){

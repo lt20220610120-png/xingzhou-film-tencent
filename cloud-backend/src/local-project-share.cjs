@@ -1,3 +1,4 @@
+const {COLLAB_MEMBER,COMPAT_MEMBER}=require('../shared/collab-access.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 const { collabGenre, editableCollab } = require('./collab-episodes.cjs');
 const { resolveShareDirectorSource } = require('./director-source.cjs');
@@ -170,8 +171,8 @@ function snapshotRevision(project, assets, media, members) {
 
 function invitation(value) {
   const username = text(value?.username, 32, '协作者账号').trim().toLowerCase();
-  if (!/^[a-z0-9_]{3,32}$/.test(username) || !ROLES.has(value?.role)) fail(400, '请选择协作者及其项目权限');
-  return { username, role: value.role };
+  if (!/^[a-z0-9_]{3,32}$/.test(username) || (value?.role!==undefined&&!ROLES.has(value.role))) fail(400, '请选择协作者及其项目权限');
+  return { username, role: COLLAB_MEMBER };
 }
 
 function readRevision(value, optional = false) {
@@ -232,7 +233,7 @@ async function findInvitee(client, invited, user, lock = true) {
 }
 
 function sameRequest(match, requestId, target, invited) {
-  return match && match[1] === requestId && match[2] === target.id && match[3] === invited.role;
+  return match && match[1] === requestId && match[2] === target.id && ROLES.has(match[3]);
 }
 
 const receiptFields='id,name,owner_id,owner_name,genre,director_project_id,created_at,updated_at,case when jsonb_typeof(episodes)=\'array\' then jsonb_array_length(episodes) else 0 end as "episodeCount"';
@@ -244,11 +245,11 @@ async function completedShare(client, project, requestId, invited) {
   const marker = [...String(project.genre || '').matchAll(RECEIPT)].find(match=>match[1]===requestId);
   if (!marker) return null;
   const [, , userId, role]=marker;
-  if (role !== invited.role) fail(409, '邀请请求与已完成的记录不一致');
+  if (!ROLES.has(role)) fail(409, '邀请请求与已完成的记录不一致');
   const current = (await client.query('select * from collab_members where project_id=$1 and user_id=$2',[project.id,userId])).rows.find(row=>row.user_id===userId);
   // Account deletion and later membership edits do not undo a committed snapshot.
   const member = current || {id:userId,project_id:project.id,user_id:userId,role,removed:true};
-  return { project:receiptProject(project), member };
+  return { project:receiptProject(project), member:{...member,role:COMPAT_MEMBER} };
 }
 
 function insertMember(client, projectId, target, role) {

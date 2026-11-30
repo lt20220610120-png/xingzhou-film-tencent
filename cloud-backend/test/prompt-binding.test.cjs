@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),{handleAction}=require('../src/collab.cjs'),{promptBindingRepository}=require('../src/prompt-binding.cjs');
 const payload={projectId:'p',baseRevision:0,writeId:'one',data:{enabled:true,snapshot:{projectId:'p',cards:[],entries:[]},decisions:{}}};
-test('shared binding action requires project membership, art permission and unlocked project',async()=>{
- for(const [role,locked,exists,status]of [['artist',false,true,200],['artist_collaborator',false,true,200],['producer',false,true,200],['collaborator',false,true,403],['artist',true,true,423],['artist',false,false,403]]){
+test('shared binding action requires an unlocked project and membership',async()=>{
+ for(const [role,locked,exists,status]of [['artist',false,true,200],['artist_collaborator',false,true,200],['producer',false,true,200],['collaborator',false,true,200],['artist',true,true,423],['artist',false,false,403]]){
   let writes=0;const repo={getProject:async()=>exists?{id:'p',owner_id:'owner',genre:'[COLLAB_PROJECT]'}:null,isProjectLocked:async()=>locked,findMembership:async()=>({role}),listMembers:async()=>[{user_id:'guest',role}],savePromptBinding:async()=>{writes++;return{revision:1}}};
   const result=await handleAction('prompt-binding-save',payload,{id:'guest'},repo);assert.equal(result.status,status);assert.equal(writes,status===200?1:0);
  }

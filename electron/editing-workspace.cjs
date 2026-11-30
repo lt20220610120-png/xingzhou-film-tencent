@@ -13,8 +13,9 @@ function editVersions(custom=[]){
 
 function episodeSources(episodes,edits){
  return episodes.map(({number,ready})=>{
-  const render=edits['episode:'+number]?.render;
-  return {episode:number,...(render?{mode:'reuse',render}:{mode:ready?'assemble':'missing'})};
+  const state=edits['episode:'+number];
+  if(state?.render)return {episode:number,mode:'reuse',render:state.render};
+  return {episode:number,mode:state?.manual?'reuse':ready?'assemble':'missing'};
  });
 }
 

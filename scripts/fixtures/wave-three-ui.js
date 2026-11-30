@@ -105,6 +105,7 @@ if(versionFixture){
    {id:'visual-failed',kind:'video',status:'failed',resultDomain:'generation',prompt:'失败隔离结果'},
    {id:'visual-image',kind:'image',status:'success',resultDomain:'generation',prompt:'图片隔离结果'},
   ],cloud=[],next=0;
+  if(fixture.has('results-layout'))for(let i=0;i<97;i++)resultJobs.push({id:'visual-layout-'+i,kind:'video',status:'success',resultDomain:'generation',prompt:'布局验证'});
   if(fixture.has('locked'))project.locked=true;
   Object.assign(answers,{
    generationList:()=>resultJobs,
@@ -296,7 +297,7 @@ if(fixture.has('editing-workspace'))answers.projectEditing=request=>window.editi
 const enumerableBridge = Object.fromEntries([
   ...Object.keys(answers),
   'saveState', 'saveDirectorProjects', 'licenseRoute', 'licenseHeartbeat', 'onGenerationJobs',
-  'onGenerationMonitor', 'onAssetPreview', 'onUpdateProgress', 'onMediaTaskStatus',
+  'onGenerationMonitor', 'onAssetPreview', 'onUpdateProgress', 'onMediaTaskStatus', 'onProjectEditing',
   'aiChat', 'audioGenerate', 'generationSubmit', 'imageGenerate', 'videoGenerate', 'productionConnect',
   'storyboardBatchStart', 'storyboardBatchResume', 'projectVideoShare',
 ].map(key=>[key,true]));

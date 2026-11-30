@@ -147,7 +147,7 @@ function createRepository(databaseUrl, deps = {}) {
       const sql = `update collab_assets a set name=coalesce($1,a.name), description=coalesce($2,a.description), updated_at=now()
         from collab_projects p where a.project_id=p.id and a.id=$3 and a.project_id=$4
         and p.deleted_at is null and p.genre not like '%[PROJECT_LOCKED]%'
-        and (p.owner_id=$5 or exists(select 1 from collab_members m where m.project_id=p.id and m.user_id=$5 and m.role in ('producer','artist','artist_collaborator')))
+        and (p.owner_id=$5 or exists(select 1 from collab_members m where m.project_id=p.id and m.user_id=$5))
         returning a.*`;
       const r = await pool.query(sql, [fields.name ?? null, fields.description ?? null, id, projectId, uid]);
       return r.rows[0] || null;

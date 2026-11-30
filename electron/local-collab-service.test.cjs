@@ -303,7 +303,7 @@ test('retrying a 2.8.209 incomplete invite threads the current staging request t
   const asset=await service.createAsset({projectId:project.id,name:'隔离资产'});
   await service.attachAssetImage({projectId:project.id,assetId:asset.id,filePath:'fixture.png'});
   const file=storedFile(project.id), before=JSON.parse(fs.readFileSync(file,'utf8'));
-  const requestId=randomUUID(), invitation={username:'fixture_member',role:'artist_collaborator'};
+  const requestId=randomUUID(), invitation={username:'fixture_member',role:'collaborator'};
   fs.writeFileSync(file,JSON.stringify({...before,share:{requestId,revision:'pending-revision',invitation,committing:false}}));
   await setup().addMember({projectId:project.id,...invitation});
   assert.deepEqual(stages,[{projectId:project.id,revision:'pending-revision',requestId,invitation}]);
@@ -319,7 +319,7 @@ test('an interrupted uncommitted invitation can change the requested account and
     prepareLocalShare: payload => { stages.push(payload);return {revision:'pending-revision',pending:true}; },
     commitLocalShare: payload => {
       assert.equal(payload.requestId,stages.at(-1).requestId);
-      assert.deepEqual(payload.invitation,{username:'new_member',role:'artist_collaborator'});
+      assert.deepEqual(payload.invitation,{username:'new_member',role:'collaborator'});
       return {project:{id:payload.projectId},member:{id:'confirmed'}};
     },
   },{
@@ -330,7 +330,7 @@ test('an interrupted uncommitted invitation can change the requested account and
   });
   const project=await f.setup().createProject(source);
   await assert.rejects(f.setup().addMember({projectId:project.id,username:'old_member',role:'artist'}),/素材尚未传完/);
-  await f.setup().addMember({projectId:project.id,username:'new_member',role:'artist_collaborator'});
+  await f.setup().addMember({projectId:project.id,username:'new_member',role:'collaborator'});
   assert.equal(stages.length,2);
   assert.equal(stages[1].revision,null);
   assert.notEqual(stages[1].requestId,stages[0].requestId);
@@ -353,9 +353,9 @@ test('sharing an established solo cloud project keeps its base revision and ordi
   fs.writeFileSync(file,JSON.stringify({...record,cloudRevision:'original-cloud-revision'}));
   const invite = {projectId:project.id,username:'fixture_member'};
   await assert.rejects(f.setup().addMember({...invite,role:'artist'}),/上传中断/);
-  await f.setup().addMember({...invite,role:'artist_collaborator'});
-  assert.deepEqual(stages.map(stage=>stage.revision),['original-cloud-revision','original-cloud-revision']);
-  assert.notEqual(stages[1].requestId,stages[0].requestId);
+  await f.setup().addMember({...invite,role:'collaborator'});
+  assert.deepEqual(stages.map(stage=>stage.revision),['original-cloud-revision','confirmed-cloud-revision']);
+  assert.equal(stages[1].requestId,stages[0].requestId);
 });
 
 test('a lost commit receipt keeps the original invitation until its outcome is confirmed', async t => {
@@ -378,7 +378,7 @@ test('a lost commit receipt keeps the original invitation until its outcome is c
   assert.equal(receiptReads,1);
   await assert.rejects(f.setup().addMember(original),/认证暂时不可用/);
   assert.equal(JSON.parse(fs.readFileSync(f.storedFile(project.id),'utf8')).share.committing,true);
-  await assert.rejects(f.setup().addMember({...original,role:'collaborator'}),/重试上一条邀请/);
+  await assert.rejects(f.setup().addMember({...original,username:'second_member'}),/重试上一条邀请/);
   assert.equal(preparations,2);
   assert.equal((await f.setup().addMember(original)).id,'confirmed');
 });

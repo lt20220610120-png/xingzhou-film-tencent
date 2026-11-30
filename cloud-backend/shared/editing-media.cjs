@@ -1,4 +1,4 @@
-const EDITING_ROLES=Object.freeze(['producer','collaborator','artist_collaborator']);
+const EDITING_ROLES=require('./collab-access.cjs').STORED_COLLAB_ROLES;
 const prefix='[xz-edit:';
 const editingMediaTag=(promptVersion,editVersion,entry)=>prefix+Buffer.from(JSON.stringify([promptVersion,editVersion,entry])).toString('base64url')+']';
 const isEditingMedia=note=>String(note||'').startsWith(prefix);

@@ -85,7 +85,7 @@ test('import target requires an editable project and exact shot in the chosen ve
  const request={storyboardVersionId:'edition:short',shotId:'sbv:scoped'};
  assert.equal(storyboardVideoImportTarget(data,request).shot.id,'sbv:scoped');
  assert.throws(()=>storyboardVideoImportTarget(data,{...request,shotId:'original'}),/分镜不存在/);
- for(const updates of [{myRole:'artist'},{locked:true},{is_locked:true},{deleted_at:Date.now()}]){
+ for(const updates of [{myRole:null},{locked:true},{is_locked:true},{deleted_at:Date.now()}]){
   assert.throws(()=>storyboardVideoImportTarget({...data,...updates},request),/权限/);
  }
 });

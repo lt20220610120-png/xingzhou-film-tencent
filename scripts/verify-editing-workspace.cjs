@@ -12,6 +12,8 @@ if(!process.versions.electron){
  return;
 }
 const {app,BrowserWindow,WebContentsView,session,ipcMain,protocol,webContents}=require('electron');
+const {modelsForOpenFilm}=require('../electron/editing-view.cjs');
+const {editingCatalog,editingProfile}=require('../electron/editing-model-catalog.cjs');
 const {createProjectEditing}=require('../electron/project-editing.cjs');
 const {storyboardWorkspaceProject}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
 const {createJianyingMediaProbe}=require('../electron/jianying-media-probe.cjs');
@@ -28,13 +30,14 @@ app.on('window-all-closed',()=>{});
 const clip=path.join(mediaDir,'sample.mp4');
 fs.copyFileSync(path.join(__dirname,'../electron/fixtures/preview-seek.mp4'),clip);
 let mode='local',role='producer',win,server,controller;
+const providerState={activeApiId:'http',apiProfiles:[{id:'http',model:'test-http',apiKey:'isolated-key',endpoint:'http://127.0.0.1:32121'},{id:'work',model:'test-workbuddy',requiresApiKey:false,endpoint:'http://127.0.0.1:32122'},{id:'codex',model:'test-codex',provider:'codexLocal'}]};
 let selectedInstall=null;
 const paid=[],history=[],shared=[];
 let currentRequest;
 let lastRect;
 const baseEpisode={episodeNumber:1,title:'第1集',script:'隔离对白。',storyboardPrompts:[{id:'original-0',label:'1-1-1'}],
  storyboardEditions:{'edition:test-short':{storyboardPrompts:[{id:'sbv:alternate-0',label:'1-1-1'},{id:'sbv:alternate-1',label:'1-1-2'}]}}};
-const project=()=>({id:'qa-project',myRole:role,name:'剪辑隔离项目',storageMode:mode,script:'第一集\n隔离对白。',episodes:[baseEpisode]});
+const project=()=>({id:'qa-project',myRole:role,owner_id:role==='producer'?'qa-account':'other-account',name:'剪辑隔离项目',storageMode:mode,script:'第一集\n隔离对白。',episodes:[baseEpisode,{episodeNumber:2,title:'第2集 · 用于验证空时间轴的超长集名与完整素材放入',storyboardPrompts:[]}]});
 const row=(id,shotId,storyboardVersionId)=>({id,shotId,projectId:'qa-project',referenceAccountId:'qa-account',storyboardVersionId,
  shotLabel:shotId.endsWith('alternate-1')?'1-1-2':'1-1-1',episode:1,kind:'video',status:'success',resultDomain:'storyboard',filePath:clip});
 const isStudio=contents=>contents.getURL().includes('/projects/')&&!contents.getURL().includes('wave-three-ui');
@@ -64,10 +67,12 @@ app.whenReady().then(async()=>{
    notify:value=>win.webContents.send('qa-editing-progress',value),
    chooseInstallation:async()=>selectedInstall,probe:directory=>createJianyingMediaProbe({BrowserWindow,dataDir:directory}),
    readSkill:async()=> '隔离剪辑规则',
-   text:async({text})=>{history.push(text);return '隔离模型回复';},
+   models:()=>editingCatalog(providerState),duration:async()=>1,
+   text:async({text,model})=>{history.push(text,'model:'+editingProfile(providerState,model).id);return '隔离模型回复';},
    download:()=>assert.fail('隔离媒体不需要外网下载'),
    upload:async payload=>{const record={id:'shared-'+shared.length,filename:'film.mp4',note:payload.note,kind:'video'};shared.push(record);return record;},
   });
+  ipcMain.handle('openfilm-host-models',modelsForOpenFilm);
   ipcMain.handle('qa-project-editing',(_event,request)=>{history.push(request.action);if(request.action==='open')currentRequest=request;if(request.action==='bounds')lastRect=request.rect;return controller.handle(request).catch(error=>{if(error.message==='剪辑工作区已离开')return null;throw error;});});
   const run=code=>win.webContents.executeJavaScript(code);
   const wait=async (expression,ms=12000)=>{
@@ -87,19 +92,22 @@ app.whenReady().then(async()=>{
     await click('#app-sidebar button','项目协作');
     if(!await run("!!document.querySelector('.collab-rail')"))await click('.collab-hub button','进入项目');
     await click('.collab-rail button','剪辑');
-    await has('连接 OpenFilm');
+    await has('未检测到 OpenFilm');
     assert.equal(await run("document.querySelector('.collab-rail button.active').previousElementSibling.textContent.trim()"),'视频池');
-    assert.equal(await run("!![...document.querySelectorAll('.editing-subtools button')].find(x=>x.textContent.includes('上传到云端'))"),mode==='cloud');
+    assert.equal(await run("!![...document.querySelectorAll('.editing-tools button')].find(x=>x.textContent.includes('上传到云端'))"),mode==='cloud');
     await click('.editing-tools button','全剧素材');
     await has('1-1-1');
     await run("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
-    assert.equal(await run("document.querySelector('.project-editing').scrollWidth<=document.querySelector('.project-editing').clientWidth+1"),true);
+    const layout=await run(`(()=>{const root=document.querySelector('.project-editing');return {scroll:root.scrollWidth,width:root.clientWidth,parts:[...root.querySelectorAll('.editing-tools,.editing-title,.editing-actions,.editing-layout,.editing-rail,.editing-center,.editing-assistant')].map(x=>[x.className,x.scrollWidth,x.clientWidth,x.offsetLeft])}})()`);
+    assert.ok(layout.scroll<=layout.width+1,JSON.stringify(layout));
     console.log('PASS Editing',width,mode,'read-only preview, navigation and layout');
    }
   }
   selectedInstall=process.env.XINGZHOU_OPENFILM_FIXTURE||'D:/Openfilm';
-  await click('.project-editing button','选择安装位置');
-  await wait("!!document.querySelector('.editing-studio-frame')",30000);
+  await click('.editing-fallback button','连接设置');
+  await click('[role=dialog] button','选择 OpenFilm 0.5.x');
+  await wait("!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  win.show();
   const contents=webContents.getAllWebContents().find(isStudio);
   assert.ok(contents,'real OpenFilm WebContentsView');
   const native=win.contentView.children.find(child=>child.webContents===contents);
@@ -117,7 +125,7 @@ app.whenReady().then(async()=>{
    await wait("!document.querySelector('[aria-modal=true]')");
    if(!win.isVisible())win.show();
    for(let settle=0;settle<40&&!native.getVisible();settle++)await delay(45);
-   assert.equal(native.getVisible(),true,JSON.stringify({lastRect,contents:win.getContentSize(),zoom:win.webContents.getZoomFactor(),nativeBounds:native.getBounds(),window:[win.isVisible(),win.isMinimized()],page:await run("({hidden:document.hidden,inner:[innerWidth,innerHeight],box:document.querySelector('.editing-studio-frame')?.getBoundingClientRect().toJSON()})")}));
+   assert.equal(native.getVisible(),true,JSON.stringify({lastRect,contents:win.getContentSize(),zoom:win.webContents.getZoomFactor(),nativeBounds:native.getBounds(),window:[win.isVisible(),win.isMinimized()],page:await run("({hidden:document.hidden,inner:[innerWidth,innerHeight],box:document.querySelector('.editing-studio-frame[aria-label]')?.getBoundingClientRect().toJSON()})")}));
 
    console.log('PASS embedded OpenFilm bounds and modal avoidance',width);
   }
@@ -128,14 +136,30 @@ app.whenReady().then(async()=>{
    if(!head)await delay(45);
   }
   assert.ok(head&&Number(head[0])>=0&&Number(head[1])>0,'Native timeline exposes playhead in milliseconds');
+  assert.deepEqual(await contents.executeJavaScript('window.xzEditingModels.list()'),editingCatalog(providerState));
+  assert.equal(await contents.executeJavaScript("window.xzEditingModels.list().then(rows=>JSON.stringify(rows).includes('isolated-key'))").catch(()=>false),false);
   const pid=contents.getOSProcessId();
+  const callNative=model=>contents.executeJavaScript(`fetch(location.pathname.replace('/projects/','/api/projects/')+'/agent-write',{
+   method:'POST',headers:{'content-type':'application/json'},body:${JSON.stringify(JSON.stringify({prompt:'隔离原生写作',...(model?{model}:{} )}))}
+  }).then(async response=>({status:response.status,body:await response.json()}))`);
+  for(const [index,profile] of providerState.apiProfiles.entries()){
+   const option=editingCatalog(providerState)[index];
+   const result=await callNative({agent:'xingzhou',options:{profileId:option.id}});
+   assert.equal(result.status,200,JSON.stringify(result));
+   assert.equal(history.at(-1),'model:'+profile.id);
+  }
+  providerState.activeApiId='codex';
+  assert.equal((await callNative()).status,200);
+  assert.equal(history.at(-1),'model:codex');
+
   await click('.editing-tools button','独立窗口');
   assert.ok(BrowserWindow.getAllWindows().some(other=>other!==win&&other.getTitle().includes('剪辑')));
   for(const other of BrowserWindow.getAllWindows())if(other!==win&&other.getTitle().includes('剪辑'))other.close();
-  await click('.editing-tools button','剪辑助手');
   await run("(()=>{const input=document.querySelector('.editing-assistant textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'请推荐剪辑');input.dispatchEvent(new Event('input',{bubbles:true}));})()");
+  providerState.activeApiId='work';
   await click('.editing-assistant button','发送');
   await has('隔离模型回复');
+  assert.ok(history.includes('model:work'));
   assert.ok(history.some(text=>typeof text==='string'&&/"playheadMs":\d+/.test(text)), 'Host assistant received the native playhead position');
   assert.ok(currentRequest?.entryId);
   const exported=await controller.handle({...currentRequest,action:'export',formats:['mp4'],skill:'company'});
@@ -166,13 +190,50 @@ app.whenReady().then(async()=>{
   assert.match(highlight,/^entry:/);
   const custom=await controller.handle({...currentRequest,action:'add-version',kind:'custom',title:'精剪'});
   assert.match(custom,/^custom:/);
+  await click('.editing-tabs button','剧集');
+  await wait("!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  await click('.editing-entries button','第2集 · 用于验证空时间轴的超长集名与完整素材放入0/0 镜头');
+  await wait("document.querySelector('.editing-title strong').textContent.startsWith('第2集')&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  const emptyRequest=currentRequest;
+  const lib=await controller.handle({...emptyRequest,action:'load'});
+  await controller.handle({...emptyRequest,action:'place',materialId:lib.materials.find(row=>row.kind==='video').id});
+  await click('.editing-entries button','第1集2/2 镜头');
+  await wait("document.querySelector('.editing-title strong').textContent==='第1集'&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  await click('.editing-entries button','第2集 · 用于验证空时间轴的超长集名与完整素材放入0/0 镜头');
+  await wait("document.querySelector('.editing-title strong').textContent.startsWith('第2集')&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  const restored=webContents.getAllWebContents().filter(item=>isStudio(item)).at(-1);
+  assert.ok(restored);
+  let seconds=0;
+  for(let i=0;i<160&&!seconds;i++){
+   seconds=Number(await restored.executeJavaScript("document.querySelector('[data-timeline] [data-zoom-layer=content][role=slider]')?.getAttribute('aria-valuemax')"));
+   if(!seconds)await delay(70);
+  }
+  if(seconds<1000){
+   const entries=fs.readdirSync(dataDir,{recursive:true}).map(String).filter(name=>name.toLowerCase().endsWith('film.html'));
+   const edited=entries.filter(name=>fs.readFileSync(path.join(dataDir,name),'utf8').includes('asset-'));
+   const view=win.contentView.children.find(item=>item.webContents===restored);
+   const status=await restored.executeJavaScript("({text:document.body.innerText.slice(0,550),hidden:document.hidden,media:[...document.querySelectorAll('iframe')].length})").catch(()=>null);
+   throw Error(JSON.stringify({seconds,edited:edited.length,view:view?.getBounds(),visible:view?.getVisible(),win:win.isVisible(),status}));
+  }
+  console.log('PASS empty episode opened, one project video placed and re-opened');
+  await click('.editing-entries button','第1集2/2 镜头');
+  await wait("document.querySelector('.editing-title strong').textContent==='第1集'&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
   await wait("!!document.querySelector('select[aria-label=\"项目提示词版本\"]')");
   await run("(()=>{const el=document.querySelector('select[aria-label=\"项目提示词版本\"]');const o=[...el.options].find(x=>x.value!==el.value);el.value=o.value;el.dispatchEvent(new Event('change',{bubbles:true}));})()");
   await wait("![...document.querySelectorAll('.editing-tabs button')].some(x=>x.textContent.includes('30 秒分集'))");
+  await wait("!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  const revokedView=webContents.getAllWebContents().filter(isStudio).at(-1);
+  role=null;
+  await has('项目不存在或无权访问');
+  assert.equal(revokedView.isDestroyed(),true);
+  role='producer';
   await click('.collab-rail button','视频池');
   assert.equal(await run("!!document.querySelector('.project-editing')"),false);
   role='artist';
-  await assert.rejects(()=>controller.handle({action:'load',projectId:'qa-project',clientId:'artist',storyboardVersionId:'legacy'}),/没有此项目/);
+  await controller.handle({action:'load',projectId:'qa-project',clientId:'artist',storyboardVersionId:'legacy'});
+  await controller.revoke();
+  role=null;
+  await assert.rejects(()=>controller.handle({action:'load',projectId:'qa-project',clientId:'removed',storyboardVersionId:'legacy'}),{status:403});
   assert.equal(paid.length,0);
   assert.deepEqual(await run('waveThree.attemptedPaid'),[]);
   assert.equal(shared.length,1);

@@ -870,7 +870,7 @@ ipcMain.handle('media-export-file',async(_,input)=>{
 
 const projectEditing=require('./project-editing.cjs').createProjectEditing({
  account:()=>String(readCloudSession()?.account?.id||''),directory:getDataDir,mediaDir,storageLocked:()=>directoryMigration,
- getProject:projectId=>collabService.getProject({projectId}),projectVersion:storyboardWorkspaceProject,
+ getProject:(projectId,options)=>collabService.getProject({projectId,...options}),projectVersion:storyboardWorkspaceProject,
  listAssets:projectId=>collabService.listAssets({projectId}),listMedia:projectId=>collabService.listMedia({projectId}),
  jobs:()=>accountGenerationJobs(true,'storyboard'),ledger:ctx=>artReviewStore().load({projectId:ctx.projectId,accountId:ctx.owner}),
  download:require('./media-service.cjs').downloadToFile,isLocal:projectId=>collabService.isLocal(projectId),
@@ -911,12 +911,11 @@ const projectEditing=require('./project-editing.cjs').createProjectEditing({
   return exportMediaFile({url:asset.url,kind:'video',filename:asset.filename},{showSaveDialog:options=>dialog.showSaveDialog(mainWindow,options),
    downloadToFile:require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
  },
- async text({profileId,text,images,signal}){
+ models:async()=>require('./editing-model-catalog.cjs').editingCatalog(await providerSettings()),
+ async text({model,text,images,signal}){
   if(!readCloudSession()?.account?.id)throw Error('请先登录行舟影视');
   await licenseClient.requireActive();
-  const state=await providerSettings(),profiles=state.apiProfiles||[];
-  const profile=profiles.find(row=>row.id===(profileId||state.activeApiId));
-  if(!profile)throw Error('请在行舟 API 接口中配置并选择一个文本模型');
+  const profile=require('./editing-model-catalog.cjs').editingProfile(await providerSettings(),model);
   const {codexImages,...request}=require('./editing-model.cjs').editingModelRequest(profile,{text,images,signal});
   signal?.throwIfAborted();
   return requestText(request,{geminiRun,chatgptRun,
@@ -924,6 +923,7 @@ const projectEditing=require('./project-editing.cjs').createProjectEditing({
   });
  },
 });
+rawIpcMain.handle('openfilm-host-models',require('./editing-view.cjs').modelsForOpenFilm);
 ipcMain.handle('project-editing',(_,payload)=>projectEditing.handle(payload||{}));
 
 ipcMain.handle('project-video-import',async(event,p)=>{

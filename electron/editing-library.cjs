@@ -3,7 +3,13 @@ const {verifiedDataFile}=require('./workspace-file.cjs');
 const {videoDownloadExtension}=require('./local-media.cjs');
 
 const {EDITING_ROLES,editingMediaTag,editingMediaIdentity}=require('../cloud-backend/shared/editing-media.cjs');
-function canUseEditing(project){return !!project&&!project.deleted_at&&EDITING_ROLES.includes(project.myRole);}
+function assertEditingAccess(project,account,{write=false}={}){
+ const error=(status,message)=>Object.assign(Error(message),{status});
+ if(!project||!(String(project.owner_id||'')===account&&account||EDITING_ROLES.includes(project.myRole)))throw error(403,'项目不存在或无权访问');
+ if(project.deleted_at||String(project.genre||'').includes('[RECYCLE_UNTIL:'))throw error(410,'项目已删除，请先在回收站恢复');
+ if(write&&(project.locked||project.is_locked))throw error(423,'项目已锁定，暂不可编辑');
+ return project;
+}
 
 async function editingLibrary(project,jobs,media,assets,ledger){
  const {projectVideoRows,groupProjectVideos}=await import('../core/projectVideoPool.js');
@@ -57,4 +63,4 @@ function editingContext(library,{pages,duration,playhead}={}){
   materials:library.materials.map(row=>({id:row.identity,label:row.label,episode:row.episode,kind:row.kind,category:row.category,shotId:row.shotId}))};
 }
 
-module.exports={editingMediaTag,editingMediaIdentity,canUseEditing,editingLibrary,viewOfMaterial,materializeEditingAsset,editingContext};
+module.exports={editingMediaTag,editingMediaIdentity,assertEditingAccess,editingLibrary,viewOfMaterial,materializeEditingAsset,editingContext};

@@ -110,10 +110,10 @@ test('repair repository rechecks actual producer membership, lock, recycle and d
  }
 });
 test('identity action authorizes project role rather than global producer and returns conflict without overwrite',async()=>{
- for(const role of ['producer','collaborator','artist']){
+ for(const role of ['producer','collaborator','artist',null]){
   let called=0;const row=project(),repo={getProject:async()=>row,findMembership:async()=>({role}),listMembers:async()=>[{user_id:'member',role}],isProjectLocked:async()=>false,resolveEpisodeIdentity:async(_id,p,uid)=>{called++;assert.equal(uid,'member');throw Object.assign(new Error('stale'),{status:409,code:'EPISODE_IDENTITY_STALE'});}};
   const result=await handleAction('episode-identity-resolve',{projectId:'project',baseEpisodes:row.episodes,operation:'remove',index:1},{id:'member',is_producer:true},repo);
-  assert.equal(result.status,role==='producer'?409:403);assert.equal(called,role==='producer'?1:0);
+  assert.equal(result.status,role?409:403);assert.equal(called,role?1:0);
  }
 });
 test('automatic refresh returns unchanged readable project and transient warning for numbered conflicts',async()=>{

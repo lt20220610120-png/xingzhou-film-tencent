@@ -14,9 +14,9 @@ test('制片人角色可见全部协作功能区', async () => {
   assert.ok(sections.length >= 7);
 });
 
-test('缺少 myRole 会退化为只有项目群（说明后端必须提供该字段）', async () => {
+test('缺少有效身份时没有业务导航', async () => {
   const store = await import('../core/collabStore.js');
-  assert.deepEqual(store.sectionsForRole(undefined), ['group']);
+  assert.deepEqual(store.sectionsForRole(undefined), []);
 });
 
 test('后端 project-get / project-list / project-create 都注入 myRole', () => {

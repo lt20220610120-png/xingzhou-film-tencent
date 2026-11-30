@@ -18,7 +18,8 @@ test('two accounts share decisions and storyboard images before either clicks ge
  let value=storyboardPromptValue(fresh,shot,{prompt:shot.content,references:[]},'guest');assert.equal(value.references.length,3);const references=value.references;
  f.assets[0].images.push({id:'adopted-new',url:'https://example.test/new.png'});f.assets[0].adoptedImageId='adopted-new';
  fresh=await loadFreshBinding({api,projectId:pid,accountId:'guest'});value=storyboardPromptValue(fresh,shot,value,'guest');assert.deepEqual(value.references,references);assert.ok(value.references.every(r=>r.assetImageSlot&&!r.imageId));assert.equal(f.calls,0);
- await assert.rejects(guest.save({projectId:pid,accountId:'guest',baseRevision:1,data:fresh.saved}),/没有关联编辑权限/);
+ const saved=await guest.save({projectId:pid,accountId:'guest',baseRevision:1,writeId:'guest-save',data:fresh.saved});
+ assert.ok(saved.revision>=1);
 });
 test('unpublished shared inventory is readable on a second machine and refreshes without replacing local edits',async()=>{
  const f=await fixture();delete f.project.analysis_progress[1];const r=f.ledger.episodes[1];r.version=0;r.published={};await f.owner.load({projectId:f.project.id,accountId:'owner'});

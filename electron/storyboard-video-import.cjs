@@ -17,7 +17,7 @@ const isManagedStoryboardVideo=(dataDir,file)=>managedOwner(dataDir,file)!==null
 const ownsManagedStoryboardVideo=(dataDir,file,accountId)=>Boolean(accountId)&&managedOwner(dataDir,file)===digest(String(accountId));
 
 function storyboardVideoImportTarget(raw,request){
- if(!['producer','collaborator','artist_collaborator'].includes(raw?.myRole)||raw.locked||raw.is_locked||raw.deleted_at)throw Error('项目已锁定或没有导入权限');
+ if(!['producer','artist','collaborator','artist_collaborator'].includes(raw?.myRole)||raw.locked||raw.is_locked||raw.deleted_at)throw Error('项目已锁定或没有导入权限');
  const project=storyboardWorkspaceProject(raw,request.storyboardVersionId);
  const shot=project.episodes.flatMap(episode=>episode.storyboardPrompts||episode.prompts||[]).find(row=>row.id===request.shotId);
  if(!shot||!/^\d+-\d+-\d+$/.test(shot.label))throw Error('分镜不存在，请刷新项目');
