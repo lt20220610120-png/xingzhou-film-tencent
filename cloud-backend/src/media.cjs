@@ -1,3 +1,4 @@
+const {EDITING_ROLES,isEditingMedia,editingMediaIdentity}=require('../shared/editing-media.cjs');
 const { buildObjectKey } = require('./cos.cjs');
 const {MEDIA_KINDS,SHARE_ROLES,ART_ROLES,denied,isPendingLocalShare,projectWriteError,validProjectObject}=require('./project-media-policy.cjs');
 
@@ -15,6 +16,9 @@ async function handleMediaAction(action, payload, user, repo, signer) {
   if (!signer) return NO_STORAGE;
   const projectId = String(payload?.projectId || '');
   const kind = String(payload?.kind || 'file');
+  const editingWrite = payload?.purpose === 'editing-result' || isEditingMedia(payload?.note);
+  const roleFor = async (project,id) => project?.owner_id===user.id?'producer':
+    project?.viewer_role || (await repo.findMembership(id,user.id))?.role;
   const issueUpload = id => {
     const objectKey = buildObjectKey({projectId:id, kind, filename:payload?.filename});
     const signed = signer.signUpload({objectKey, contentType:payload?.mime});
@@ -22,7 +26,7 @@ async function handleMediaAction(action, payload, user, repo, signer) {
   };
 
   if (action === 'media-upload-url' && payload.localShareRequestId !== undefined) {
-    if (!MEDIA_KINDS.includes(kind) || payload.assetId || payload.objectKey) return {status:400,body:{error:'首次共享素材参数无效'}};
+    if (editingWrite || !MEDIA_KINDS.includes(kind) || payload.assetId || payload.objectKey) return {status:400,body:{error:'首次共享素材参数无效'}};
     if (!repo.signLocalProjectShareUpload) return NO_STORAGE;
     try { return await repo.signLocalProjectShareUpload(payload, user, issueUpload); }
     catch (error) {
@@ -35,8 +39,11 @@ async function handleMediaAction(action, payload, user, repo, signer) {
     const project = projectId && await (repo.getProjectAccess || repo.getProject).call(repo,projectId,user.id);
     const state = projectWriteError(project);
     if (state) return state;
-    const roles = payload?.purpose === 'asset-image' || payload?.assetId ? ART_ROLES : SHARE_ROLES;
-    const role = project.owner_id === user.id ? 'producer' : project.viewer_role || (await repo.findMembership(projectId,user.id))?.role;
+    if(editingWrite&&(kind!=='video'||payload.assetId||payload.purpose!=='editing-result'||
+      action!=='media-upload-url'&&(!editingMediaIdentity(payload?.note)||!/[a-f0-9]{64}$/i.test(String(payload.note)))))
+      return { status: 400, body: { error: '剪辑成片的归属无效' } };
+    const roles = editingWrite ? EDITING_ROLES : payload?.purpose === 'asset-image' || payload?.assetId ? ART_ROLES : SHARE_ROLES;
+    const role = await roleFor(project,projectId);
     if (!roles.includes(role)) return denied;
   }
 
@@ -62,8 +69,10 @@ async function handleMediaAction(action, payload, user, repo, signer) {
     const project = projectId && await (repo.getProjectAccess || repo.getProject).call(repo,projectId,user.id);
     if (!project || isPendingLocalShare(project)) return denied;
     const rows = await repo.listMedia(projectId, user.id);
+    const scoped = !rows.some(row=>isEditingMedia(row.note))||EDITING_ROLES.includes(await roleFor(project,projectId)) ?
+      rows : rows.filter(row=>!isEditingMedia(row.note));
     // 每条记录附带短时签名地址，界面可直接显示图片或播放视频。
-    return { status: 200, body: rows.map((row) => ({
+    return { status: 200, body: scoped.map((row) => ({
       ...publicMedia(row), url: validProjectObject(row.object_path,projectId) ? signer.signDownload({ objectKey: row.object_path }).url : '',
     })) };
   }
@@ -71,6 +80,10 @@ async function handleMediaAction(action, payload, user, repo, signer) {
   if (action === 'media-download-url') {
     const found = await repo.findMedia(String(payload?.mediaId || ''), user.id);
     if (!found || !validProjectObject(found.object_path,found.project_id)) return { status: 404, body: { error: '媒体不存在或无权访问' } };
+    if(isEditingMedia(found.note)){
+      const project=await (repo.getProjectAccess||repo.getProject).call(repo,found.project_id,user.id);
+      if(!project||isPendingLocalShare(project)||!EDITING_ROLES.includes(await roleFor(project,found.project_id)))return denied;
+    }
     const signed = signer.signDownload({ objectKey: found.object_path });
     return { status: 200, body: { url: signed.url, expiresAt: signed.expiresAt, filename: found.filename, mime: found.mime } };
   }
@@ -100,7 +113,8 @@ async function handleMediaAction(action, payload, user, repo, signer) {
         const project = await (repo.getProjectAccess || repo.getProject).call(repo,found.project_id,user.id);
         const state = projectWriteError(project);
         if (state) return state;
-        if (validProjectObject(found.object_path,found.project_id,[found.kind]) && !found.asset_id && !found.adoptedVoice) {
+        if (validProjectObject(found.object_path,found.project_id,[found.kind]) && !found.asset_id && !found.adoptedVoice &&
+            (!isEditingMedia(found.note)||EDITING_ROLES.includes(await roleFor(project,found.project_id)))) {
           removed = await repo.deleteMedia(found.id,user.id,found.project_id);
         }
       }

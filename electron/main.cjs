@@ -74,7 +74,7 @@ function stopIdentityWork(){
  videoMonitor?.cancel();clearCloudReadCaches();collabService?.clearLocalPresence();
  activeImageCacheDir=undefined;activeImageCache=undefined;
  const previousBatch=storyboardBatchHost;
- const stopping=closeDesktopResources({libtv:()=>libtvService?.close(),gemini:()=>geminiWebService?.close(),chatgpt:()=>chatgptWebService?.close(),winAI:()=>winAiPanel?.revoke(),storyboard:async()=>{
+ const stopping=closeDesktopResources({editing:()=>projectEditing.revoke(true),libtv:()=>libtvService?.close(),gemini:()=>geminiWebService?.close(),chatgpt:()=>chatgptWebService?.close(),winAI:()=>winAiPanel?.revoke(),storyboard:async()=>{
   if(!previousBatch)return;
   previousBatch.stopAll();await previousBatch.idle();
   if(storyboardBatchHost===previousBatch&&!previousBatch.hasActive())storyboardBatchHost=null;
@@ -83,7 +83,7 @@ function stopIdentityWork(){
  const pending=identityCleanup;
  void pending.finally(()=>{if(identityCleanup===pending)identityCleanup=null;});
 }
-const ipcMain=createSecureIpc({ipcMain:rawIpcMain,getWindow:()=>mainWindow,entryFile:path.join(__dirname,'../dist/index.html'),isDev:isDev&&!isPackagedSmoke,getAccessService:()=>accessService,getLicenseClient:()=>licenseClient,getLocalAccount:localIpcAccount,isStorageLocked:()=>directoryMigration,onIdentityChange:stopIdentityWork,onFailure:reportIpcIncident,structuredErrors:channel=>/^(?:collab-|prompt-art-|storyboard-batch-)/.test(channel)||['generation-submit','generation-refresh','media-generate-image','media-generate-video','media-retry-image-download'].includes(channel)});
+const ipcMain=createSecureIpc({ipcMain:rawIpcMain,getWindow:()=>mainWindow,entryFile:path.join(__dirname,'../dist/index.html'),isDev:isDev&&!isPackagedSmoke,getAccessService:()=>accessService,getLicenseClient:()=>licenseClient,getLocalAccount:localIpcAccount,isStorageLocked:()=>directoryMigration,onIdentityChange:stopIdentityWork,onFailure:reportIpcIncident,structuredErrors:channel=>/^(?:collab-|prompt-art-|storyboard-batch-)/.test(channel)||['generation-submit','generation-refresh','media-generate-image','media-generate-video','media-retry-image-download','project-editing'].includes(channel)});
 ipcMain.handle('renderer-runtime-incident',(_,{operation,mode}={})=>{
  if(['uncaught','unhandled-rejection','render-error'].includes(operation))reportRuntime('renderer',operation,{mode});
 });
@@ -189,7 +189,7 @@ app.on('render-process-gone',(_event,contents,details)=>{
 const applyAccessStage=require('./access-window.cjs').createAccessWindowController();
 ipcMain.handle('app-access-stage',(_,stage)=>applyAccessStage(mainWindow,stage));
 ipcMain.handle('app-access-close',()=>mainWindow?.close());
-function createWindow(){ const win=new BrowserWindow({show:!isPackagedSmoke,width:520,height:450,minWidth:480,minHeight:420,resizable:false,backgroundColor:'#f4f1ea',title:'行舟影视',icon:path.join(__dirname,'../build/icon.ico'),webPreferences:{preload:path.join(__dirname,'preload.cjs'),backgroundThrottling:false,contextIsolation:true,nodeIntegration:false,sandbox:true,devTools:isDev&&!isPackagedSmoke}});mainWindow=win;secureMainWindow(win);win.on('close',event=>{if(!quitHandler.canClose()){event.preventDefault();app.quit();}});win.on('closed',()=>{if(mainWindow===win){mainWindow=null;workBuddyPanel?.revoke();winAiPanel?.revoke();}});win.webContents.on('did-start-navigation',(_event,_url,_inPlace,isMainFrame)=>{if(isMainFrame){workBuddyPanel?.revoke();winAiPanel?.revoke();}});let recovered=false;win.webContents.on('did-fail-load',(_,code,description,url,isMainFrame)=>{if(!isMainFrame)return;appendStartupLog(`did-fail-load ${code} ${description} ${url}`);if(!recovered){recovered=true;setTimeout(()=>win.reload(),300)}});win.webContents.on('render-process-gone',(_,details)=>{appendStartupLog(`render-process-gone ${details.reason} ${details.exitCode}`);if(!recovered&&!win.isDestroyed()){recovered=true;setTimeout(()=>win.reload(),300)}});if(isDev&&!isPackagedSmoke)win.loadURL('http://127.0.0.1:5173');else win.loadFile(path.join(__dirname,'../dist/index.html')).catch(error=>appendStartupLog(`loadFile ${error.message}`)); }
+function createWindow(){ const win=new BrowserWindow({show:!isPackagedSmoke,width:520,height:450,minWidth:480,minHeight:420,resizable:false,backgroundColor:'#f4f1ea',title:'行舟影视',icon:path.join(__dirname,'../build/icon.ico'),webPreferences:{preload:path.join(__dirname,'preload.cjs'),backgroundThrottling:false,contextIsolation:true,nodeIntegration:false,sandbox:true,devTools:isDev&&!isPackagedSmoke}});mainWindow=win;secureMainWindow(win);win.on('close',event=>{if(!quitHandler.canClose()){event.preventDefault();app.quit();}});win.on('closed',()=>{if(mainWindow===win){mainWindow=null;workBuddyPanel?.revoke();winAiPanel?.revoke();}});win.webContents.on('did-start-navigation',(_event,_url,_inPlace,isMainFrame)=>{if(isMainFrame){void projectEditing.revoke();workBuddyPanel?.revoke();winAiPanel?.revoke();}});let recovered=false;win.webContents.on('did-fail-load',(_,code,description,url,isMainFrame)=>{if(!isMainFrame)return;appendStartupLog(`did-fail-load ${code} ${description} ${url}`);if(!recovered){recovered=true;setTimeout(()=>win.reload(),300)}});win.webContents.on('render-process-gone',(_,details)=>{appendStartupLog(`render-process-gone ${details.reason} ${details.exitCode}`);if(!recovered&&!win.isDestroyed()){recovered=true;setTimeout(()=>win.reload(),300)}});if(isDev&&!isPackagedSmoke)win.loadURL('http://127.0.0.1:5173');else win.loadFile(path.join(__dirname,'../dist/index.html')).catch(error=>appendStartupLog(`loadFile ${error.message}`)); }
 ipcMain.handle('save-txt',async(_,{name,content})=>{const r=await dialog.showSaveDialog({defaultPath:`${name}.txt`,filters:[{name:'TXT 剧本文档',extensions:['txt']}]});if(r.canceled)return null;fs.writeFileSync(r.filePath,'\ufeff'+content,'utf8');return r.filePath});
 ipcMain.handle('save-creator-document', (_, payload) => saveCreatorDocument(payload, { dialog, window: mainWindow }));
 ipcMain.handle('import-creator-video', () => importCreatorVideo({ dialog, window: mainWindow }));
@@ -269,6 +269,7 @@ async function applyDataDirectory(currentState){
  const next=ensureDir(selectedDataDirectory);selectedDataDirectory=null;
  directoryMigration=true;
  try{
+ await projectEditing.revoke(true);
  await require('./state-writer.cjs').flushStateWrites();
  const migration=await require('./data-directory-migration.cjs').prepareDataDirectory(getDataDir(),next,currentState,{deferCommit:true});
  preparedDirectory={id:require('node:crypto').randomUUID(),next,currentState,migration};
@@ -866,6 +867,65 @@ ipcMain.handle('media-export-file',async(_,input)=>{
  await guardManagedExport();
  return exportMediaFile(input,{showSaveDialog:async options=>{const selected=await dialog.showSaveDialog(options);await guardManagedExport();return selected;},downloadToFile:require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
 });
+
+const projectEditing=require('./project-editing.cjs').createProjectEditing({
+ account:()=>String(readCloudSession()?.account?.id||''),directory:getDataDir,mediaDir,storageLocked:()=>directoryMigration,
+ getProject:projectId=>collabService.getProject({projectId}),projectVersion:storyboardWorkspaceProject,
+ listAssets:projectId=>collabService.listAssets({projectId}),listMedia:projectId=>collabService.listMedia({projectId}),
+ jobs:()=>accountGenerationJobs(true,'storyboard'),ledger:ctx=>artReviewStore().load({projectId:ctx.projectId,accountId:ctx.owner}),
+ download:require('./media-service.cjs').downloadToFile,isLocal:projectId=>collabService.isLocal(projectId),
+ async upload(payload,guard,signal){
+  const token=readCloudSession()?.token;
+  await guard();
+  const purpose='editing-result';
+  const media=await require('./collab-service.cjs').uploadToBucket(payload.projectId,payload.filePath,'video',token,null,{purpose,signal});
+  await guard();
+  return cloudGateway('media-record',{projectId:payload.projectId,note:payload.note,...media,purpose},token);
+ },
+ viewOptions:()=>({BrowserWindow,WebContentsView,session,window:mainWindow}),
+ notify:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('project-editing-progress',value);},
+ probe:dataDir=>require('./jianying-media-probe.cjs').createJianyingMediaProbe({BrowserWindow,dataDir}),
+ duration:async(dataDir,file,kind)=>{
+  const probe=await require('./jianying-media-probe.cjs').createJianyingMediaProbe({BrowserWindow,dataDir});
+  try{const metadata=await probe.read(file,kind);if(!metadata?.duration)throw Error('无法读取素材时长');return metadata.duration/1000000;}finally{probe.close();}
+ },
+ async chooseInstallation(){
+  const selection=await dialog.showOpenDialog(mainWindow,{title:'选择本机 OpenFilm.exe',properties:['openFile'],filters:[{name:'OpenFilm',extensions:['exe','mjs']}]});
+  return selection.canceled?null:selection.filePaths[0];
+ },
+ async chooseAudio(){
+  const selection=await dialog.showOpenDialog(mainWindow,{title:'导入剪辑音频',properties:['openFile','multiSelections'],
+   filters:[{name:'音频文件',extensions:['wav','mp3','m4a','aac','ogg','flac']}]});
+  return selection.canceled?[]:selection.filePaths;
+ },
+ openDirectory:target=>shell.openPath(target),
+ async chooseSkill(){
+  const selection=await dialog.showOpenDialog(mainWindow,{title:'导入剪辑 Skill',properties:['openFile'],filters:[{name:'剪辑 Skill',extensions:['md','txt']}]});
+  if(selection.canceled||!selection.filePaths[0])return null;
+  const file=selection.filePaths[0];
+  if((await fs.promises.stat(file)).size>300000)throw Error('剪辑 Skill 文档过大');
+  return {name:path.basename(file,path.extname(file)),content:await fs.promises.readFile(file,'utf8')};
+ },
+ readSkill:id=>fs.promises.readFile(path.join(__dirname,'editing-skills',id+'.md'),'utf8'),
+ async saveShared(asset){
+  return exportMediaFile({url:asset.url,kind:'video',filename:asset.filename},{showSaveDialog:options=>dialog.showSaveDialog(mainWindow,options),
+   downloadToFile:require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
+ },
+ async text({profileId,text,images,signal}){
+  if(!readCloudSession()?.account?.id)throw Error('请先登录行舟影视');
+  await licenseClient.requireActive();
+  const state=await providerSettings(),profiles=state.apiProfiles||[];
+  const profile=profiles.find(row=>row.id===(profileId||state.activeApiId));
+  if(!profile)throw Error('请在行舟 API 接口中配置并选择一个文本模型');
+  const {codexImages,...request}=require('./editing-model.cjs').editingModelRequest(profile,{text,images,signal});
+  signal?.throwIfAborted();
+  return requestText(request,{geminiRun,chatgptRun,
+   codexRun:(config,options)=>require('./codex-local.cjs').runCodexText(config,{...options,editingImages:codexImages}),
+  });
+ },
+});
+ipcMain.handle('project-editing',(_,payload)=>projectEditing.handle(payload||{}));
+
 ipcMain.handle('project-video-import',async(event,p)=>{
  if(typeof p.projectId!=='string'||!p.projectId||typeof p.shotId!=='string'||!p.shotId)throw Error('请选择要导入视频的分镜');
  const owner=imageCacheAccount(),token=readCloudSession()?.token,dataDir=getDataDir();
@@ -993,7 +1053,7 @@ const quitHandler=createGeminiQuitHandler({
   chatgpt:()=>chatgptWebService?.close(),winAI:()=>winAiPanel?.close(),workBuddy:()=>workBuddyPanel?.close(),
   storyboard:()=>storyboardBatchHost?.stopAll(),
  },name=>appendStartupLog('退出清理失败：'+name))}),
- finishCriticalCleanup:()=>closeDesktopResources({libtv:()=>libtvService?.close()},name=>appendStartupLog('退出清理失败：'+name)),
+ finishCriticalCleanup:()=>closeDesktopResources({editing:()=>projectEditing.revoke(true),libtv:()=>libtvService?.close()},name=>appendStartupLog('退出清理失败：'+name)),
  timeoutMs:2000,isUpdating:()=>!!workBuddyPanel?.isUpdating(),quit:()=>app.quit(),
 });
 app.on('before-quit',quitHandler);

@@ -169,6 +169,13 @@ module.exports = function configurePackagedSmoke(app) {
           anonymousDenied:await win.webContents.executeJavaScript("(async()=>{try{await window.xingzhou.projectVideoImport({projectId:'fixture',shotId:'fixture'});return false;}catch{return true;}})()"),
         };
         if(!Object.values(report.storyboardVideoImport).every(Boolean))throw Error('Storyboard video import authorization or bridge failed');
+        report.editing={
+           module:typeof require('./project-editing.cjs').createProjectEditing==='function',
+           bridge:await win.webContents.executeJavaScript("typeof window.xingzhou?.projectEditing==='function'"),
+           anonymousDenied:await win.webContents.executeJavaScript("(async()=>{try{const value=await window.xingzhou.projectEditing({action:'load',clientId:'smoke',projectId:'sample',storyboardVersionId:'legacy'});return value?.__xingzhouIpcFailure===true;}catch{return true;}})()"),
+           skill:require('fs').existsSync(require('path').join(__dirname,'editing-skills','company.md')),
+        };
+        if(!Object.values(report.editing).every(Boolean))throw Error('Project editing runtime or authorization failed');
         report.jianyingDraft={module:typeof require('./jianying-draft.cjs').exportJianyingDraft==='function',bridge:await win.webContents.executeJavaScript("typeof window.xingzhou.projectJianyingDraft==='function'")};
         if(!report.jianyingDraft.module||!report.jianyingDraft.bridge)throw Error('Jianying draft export is missing');
         report.workBuddy.statusCall=await win.webContents.executeJavaScript(`(async()=>{try{const status=await window.xingzhou.workBuddyStatus();return{initialized:!!status&&typeof status==='object'};}catch(error){const message=String(error?.message||error);return{initialized:/管理员账号登录|授权|登录已失效/.test(message)&&!/尚未初始化|undefined|Cannot find module/.test(message),message};}})()`);

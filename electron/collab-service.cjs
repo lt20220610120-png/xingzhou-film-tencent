@@ -7,7 +7,7 @@ const { gateway: sharedGateway } = require('./cloud-access-service.cjs');
 const gateway = (action, payload = {}, token = '') => sharedGateway(action, payload, token);
 // 通过服务端签名直传腾讯云 COS：大文件不再经过 JSON base64，避免内存暴涨与请求体超限。
 async function uploadToBucket(projectId, filePath, kindHint, token, onUploaded, {
-  requestSignature=gateway, putObject=require('./win-ai-api-fetch.cjs').winAIFetch, localShareRequestId,
+  requestSignature=gateway, putObject=require('./win-ai-api-fetch.cjs').winAIFetch, localShareRequestId,purpose,signal,
 }={}) {
   if (!filePath || !path.isAbsolute(filePath) || !(await fs.promises.stat(filePath).catch(()=>null))?.isFile()) throw new Error('素材文件不存在');
   const ext = (path.extname(filePath) || '.bin').toLowerCase();
@@ -16,13 +16,14 @@ async function uploadToBucket(projectId, filePath, kindHint, token, onUploaded, 
   const kind = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'doc';
   const body = kind==='image'||kind==='audio'?await fs.promises.readFile(filePath):await fs.openAsBlob(filePath,{type:mime});
   const signed = await requestSignature('media-upload-url', { projectId, filename, kind, mime,
-    ...(kindHint==='asset'?{purpose:'asset-image'}:{}), ...(localShareRequestId?{localShareRequestId}:{}) }, token);
+    ...(kindHint==='asset'?{purpose:'asset-image'}:purpose?{purpose}:{}), ...(localShareRequestId?{localShareRequestId}:{}) }, token);
   // PUT to this exact signed object is idempotent. A retry cannot create another photo.
   for (let attempt = 0; attempt < 3; attempt++) {
+    signal?.throwIfAborted();
     try {
       const put = await putObject(signed.url, {
         method: 'PUT', headers: { Authorization: signed.authorization, 'Content-Type': signed.contentType || mime, 'Content-Length': String(body.length??body.size) },
-        body, redirect:'error', signal: AbortSignal.timeout(120000),
+        body, redirect:'error', signal: signal?AbortSignal.any([signal,AbortSignal.timeout(120000)]):AbortSignal.timeout(120000),
       });
       await put.body?.cancel?.();
       if (!put.ok) throw Object.assign(new Error(`素材上传失败（${put.status}）`), {retryable:[408,429,500,502,503,504].includes(put.status)});

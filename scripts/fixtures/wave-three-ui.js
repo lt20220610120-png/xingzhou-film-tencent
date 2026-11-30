@@ -292,6 +292,7 @@ if(fixture.has('storyboard-duration209')){
     storyboardBatchStart:p=>bridge.call('start',p),storyboardBatchList:p=>bridge.call('list',p),
   });
 }
+if(fixture.has('editing-workspace'))answers.projectEditing=request=>window.editingFixture.call(request);
 const enumerableBridge = Object.fromEntries([
   ...Object.keys(answers),
   'saveState', 'saveDirectorProjects', 'licenseRoute', 'licenseHeartbeat', 'onGenerationJobs',
@@ -302,6 +303,7 @@ const enumerableBridge = Object.fromEntries([
 window.xingzhou = new Proxy(enumerableBridge, { get(_, key) {
   if (typeof key !== 'string' || key === 'then') return undefined;
   if (key === 'onLicenseState') return callback => {qa.licenseChanged=callback;return ()=>{qa.licenseChanged=null;};};
+  if(key==='onProjectEditing'&&fixture.has('editing-workspace'))return window.editingFixture.onProgress;
   if (key.startsWith('on')) return () => () => {};
   return async (...args) => {
     qa.counts[key] = (qa.counts[key] || 0) + 1;

@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('xingzhou',{
  generationReferenceList:()=>ipcRenderer.invoke('generation-reference-list'),generationReferenceCleanup:p=>ipcRenderer.invoke('generation-reference-cleanup',p),
  storyboardBatchStart:p=>ipcRenderer.invoke('storyboard-batch-start',p),storyboardBatchList:p=>ipcRenderer.invoke('storyboard-batch-list',p),storyboardBatchStop:p=>ipcRenderer.invoke('storyboard-batch-stop',p),storyboardBatchResume:p=>ipcRenderer.invoke('storyboard-batch-resume',p),
  generationList:p=>ipcRenderer.invoke('generation-list',p),generationSubmit:p=>mediaInvoke('generation-submit',p),generationRefresh:p=>libtvInvoke('generation-refresh',p,'读取生成结果失败，请重试'),generationRecorded:p=>ipcRenderer.invoke('generation-recorded',p),
+ projectEditing:p=>ipcRenderer.invoke('project-editing',p),onProjectEditing:listener=>{const fn=(_,value)=>listener(value);ipcRenderer.on('project-editing-progress',fn);return()=>ipcRenderer.removeListener('project-editing-progress',fn);},
  projectVideoImport:p=>ipcRenderer.invoke('project-video-import',p),
  projectVideoExport:p=>ipcRenderer.invoke('project-video-export',p),
  projectJianyingDraft:p=>ipcRenderer.invoke('project-jianying-draft',p).catch(error=>{

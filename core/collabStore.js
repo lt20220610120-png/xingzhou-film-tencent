@@ -19,16 +19,17 @@ export const COLLAB_SECTIONS = [
   ['voices', '音色'],
   ['storyboard', '分镜'],
   ['video-pool', '视频池'],
+  ['editing', '剪辑'],
   ['invite', '邀请协作'],
   ['stats', '数据'],
   ['group', '项目群'],
 ];
 
 const ROLE_SECTIONS = {
-  producer: ['info', 'art-review', 'art', 'assets', 'voices', 'storyboard', 'video-pool', 'invite', 'stats', 'group'],
+  producer: ['info', 'art-review', 'art', 'assets', 'voices', 'storyboard', 'video-pool', 'editing', 'invite', 'stats', 'group'],
   artist: ['info', 'art-review', 'art', 'assets', 'voices', 'group'],
-  collaborator: ['voices', 'storyboard', 'video-pool', 'group'],
-  artist_collaborator: ['info', 'art-review', 'art', 'assets', 'voices', 'storyboard', 'video-pool', 'group'],
+  collaborator: ['voices', 'storyboard', 'video-pool', 'editing', 'group'],
+  artist_collaborator: ['info', 'art-review', 'art', 'assets', 'voices', 'storyboard', 'video-pool', 'editing', 'group'],
 };
 
 export const sectionsForRole = (role) => ROLE_SECTIONS[role] || ['group'];

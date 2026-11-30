@@ -98,6 +98,15 @@ async function runCodexText(config, options = {}) {
   const outputFile = path.join(workDir, 'answer.txt');
   try {
     const args = buildCodexArgs(config, outputFile, workDir);
+    // This host-only option provides approved media from the editing workspace.
+    const images=Array.isArray(options.editingImages)?options.editingImages.slice(0,6):[];
+    for(const [index,image] of images.entries()){
+      const ext={'image/png':'.png','image/jpeg':'.jpg','image/webp':'.webp'}[image?.mimeType];
+      if(!ext||typeof image.data!=='string'||image.data.length>3000000)continue;
+      const name=path.join(workDir,'attachment-'+index+ext);
+      fs.writeFileSync(name,Buffer.from(image.data,'base64'),{flag:'wx'});
+      args.push('--image',name);
+    }
     options.onProgress?.({ phase: 'waiting', receivedBytes: 0 });
     const result = await runProcess(command, args, { input: prompt, signal, timeout, env: options.env, onProgress: options.onProgress });
     if (result.code !== 0) throw new Error(`本机 Codex 处理失败（退出码 ${result.code}）。请检查模型是否可用、额度是否充足及 Codex 登录状态`);
