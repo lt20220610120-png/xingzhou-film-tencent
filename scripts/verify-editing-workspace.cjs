@@ -121,6 +121,13 @@ app.whenReady().then(async()=>{
 
    console.log('PASS embedded OpenFilm bounds and modal avoidance',width);
   }
+  const ruler="[data-timeline] [data-zoom-layer=content][role=slider]";
+  let head;
+  for(let i=0;i<120&&!head;i++){
+   head=await contents.executeJavaScript(`(()=>{const node=document.querySelector(${JSON.stringify(ruler)});return node&&[node.getAttribute('aria-valuenow'),node.getAttribute('aria-valuemax')];})()`);
+   if(!head)await delay(45);
+  }
+  assert.ok(head&&Number(head[0])>=0&&Number(head[1])>0,'Native timeline exposes playhead in milliseconds');
   const pid=contents.getOSProcessId();
   await click('.editing-tools button','独立窗口');
   assert.ok(BrowserWindow.getAllWindows().some(other=>other!==win&&other.getTitle().includes('剪辑')));
@@ -129,6 +136,7 @@ app.whenReady().then(async()=>{
   await run("(()=>{const input=document.querySelector('.editing-assistant textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'请推荐剪辑');input.dispatchEvent(new Event('input',{bubbles:true}));})()");
   await click('.editing-assistant button','发送');
   await has('隔离模型回复');
+  assert.ok(history.some(text=>typeof text==='string'&&/"playheadMs":\d+/.test(text)), 'Host assistant received the native playhead position');
   assert.ok(currentRequest?.entryId);
   const exported=await controller.handle({...currentRequest,action:'export',formats:['mp4'],skill:'company'});
   assert.deepEqual(exported.errors,[]);
