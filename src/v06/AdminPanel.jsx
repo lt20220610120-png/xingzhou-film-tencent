@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, Ban, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, Undo2, Clapperboard, PanelsTopLeft } from 'lucide-react';
+import { Activity, Ban, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, Undo2, PanelsTopLeft } from 'lucide-react';
 import { DeleteConfirm } from './DeleteConfirm.jsx';
-import {useProductionProjectWindows} from './ProductionProjectWindows.jsx';
-import {ProductionConsole} from './ProductionConsole.jsx';
 import {SoftwareLicenseAdmin} from './SoftwareLicense.jsx';
 import { WorkBuddyPanel } from './WorkBuddyPanel.jsx';
 import { RuntimeIncidentPanel } from './RuntimeIncidentPanel.jsx';
@@ -19,13 +17,12 @@ function fmtTime(value) {
 
 const adminTabKey = (accountId) => `xz-admin-tab:${encodeURIComponent(String(accountId || ''))}`;
 const readAdminTab = (accountId) => {
-  try { const saved=localStorage.getItem(adminTabKey(accountId));return ['workbuddy','workflow','license','incidents'].includes(saved)?saved:'users'; }
+  try { const saved=localStorage.getItem(adminTabKey(accountId));return ['workbuddy','license','incidents'].includes(saved)?saved:'users'; }
   catch { return 'users'; }
 };
 
-export function AdminPanel({ account, active = true, state={}, setState, onNavigate,production }) {
+export function AdminPanel({ account, active = true }) {
   const api = window.xingzhou;
-  const projectWindows=useProductionProjectWindows({account,state,setState,production,api});
   const [tab, setTab] = useState(() => readAdminTab(account?.id));
   const [workBuddyVisited, setWorkBuddyVisited] = useState(() => readAdminTab(account?.id) === 'workbuddy');
   const [users, setUsers] = useState([]);
@@ -106,7 +103,6 @@ export function AdminPanel({ account, active = true, state={}, setState, onNavig
     <div className="admin-panel">
       <header className="admin-head admin-command-head"><h1><ShieldCheck size={21}/>管理后台</h1>
       <div className="admin-workspace-tabs" role="tablist" aria-label="管理功能">
-        <button role="tab" id="admin-workflow-tab" aria-selected={tab==='workflow'} aria-controls="admin-workflow-panel" className={tab==='workflow'?'active':''} onClick={()=>setTab('workflow')}><Clapperboard size={17}/>制作工作流总控</button>
         <button role="tab" aria-selected={tab==='license'} className={tab==='license'?'active':''} onClick={()=>setTab('license')}><KeyRound size={17}/>软件授权卡密</button>
         <button role="tab" id="admin-users-tab" aria-selected={tab === 'users'} aria-controls="admin-users-panel" className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}><UserRound size={17} /> 用户与邀请</button>
         <button role="tab" id="admin-workbuddy-tab" aria-selected={tab === 'workbuddy'} aria-controls="admin-workbuddy-panel" className={tab === 'workbuddy' ? 'active' : ''} onClick={() => setTab('workbuddy')}><PanelsTopLeft size={17} /> WorkBuddy 号池</button>
@@ -116,8 +112,6 @@ export function AdminPanel({ account, active = true, state={}, setState, onNavig
       </header>
       {tab==='license'&&<SoftwareLicenseAdmin api={api}/>}
       {tab==='incidents'&&account?.isAdmin&&<RuntimeIncidentPanel api={api}/>}
-      {projectWindows.views}
-      {tab==='workflow'&&<div id="admin-workflow-panel" role="tabpanel" aria-labelledby="admin-workflow-tab"><ProductionConsole account={account} state={state} setState={setState} api={api} production={production} onNavigate={onNavigate} onOpenProject={projectWindows.openProject}/></div>}
       {(workBuddyVisited || tab === 'workbuddy') && <div id="admin-workbuddy-panel" role="tabpanel" aria-labelledby="admin-workbuddy-tab" hidden={tab !== 'workbuddy'}><WorkBuddyPanel account={account} active={active && tab === 'workbuddy'} /></div>}
       <div id="admin-users-panel" role="tabpanel" aria-labelledby="admin-users-tab" hidden={tab !== 'users'}>
       <p className="admin-data-note">用户与邀请码保存在云端。删除或停用账号后，对方将失去软件使用权限。</p>

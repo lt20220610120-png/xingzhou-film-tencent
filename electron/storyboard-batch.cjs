@@ -1,6 +1,8 @@
+const {storyboardVersionKey}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
 const path=require('node:path'),crypto=require('node:crypto');
 const {atomic,readHistoryJson}=require('./generation-job-storage.cjs');
 const {matchesMediaReference}=require('./reference-upload-guard.cjs');
+const runVersion=run=>storyboardVersionKey(run.storyboardVersionId);
 const ACTIVE=['pending','preparing'];
 const canUseMedia=item=>ACTIVE.includes(item.status)||item.status==='stopped'||item.status==='failed'&&item.canRetry===true;
 const existingTask=(jobs,projectId,shotId)=>jobs.some(j=>j.projectId===projectId&&j.shotId===shotId&&j.kind==='video'&&!j.projectVideoDeleted&&['success','submitting','submitted','downloading','uncertain'].includes(j.status));
@@ -31,13 +33,13 @@ function createStoryboardBatchQueue({directory,owner,loadJobs,guard,submit,compl
   runs=runs.filter(run=>{
    if(run.running||workers.has(run.id))return true;
    if(!reconcile(run,index).items.every(item=>['success','failed','skipped'].includes(item.status)))return true;
-   const key=run.accountId+':'+run.projectId,count=(counts.get(key)||0)+1;
+   const key=JSON.stringify([run.accountId,run.projectId,runVersion(run)]),count=(counts.get(key)||0)+1;
    counts.set(key,count);
    return count<=completedLimit;
   });
  }
  function view(run,index){reconcile(run,index);const counts={};for(const i of run.items)counts[i.status]=(counts[i.status]||0)+1;const total=run.items.length,done=(counts.success||0)+(counts.failed||0)+(counts.skipped||0),sent=run.items.filter(i=>i.sent).length;
-  return {id:run.id,projectId:run.projectId,scope:run.scope,createdAt:run.createdAt,running:run.running,total,counts,sent,retryable:run.items.filter(item=>item.canRetry===true).length,sentPercent:total?Math.round((sent+(counts.skipped||0))/total*100):0,percent:total?Math.round(done/total*100):0,items:run.items.map(({id,shotId,label,status,error,jobId})=>({id,shotId,label,status,error,jobId}))};}
+  return {id:run.id,projectId:run.projectId,storyboardVersionId:runVersion(run),scope:run.scope,createdAt:run.createdAt,running:run.running,total,counts,sent,retryable:run.items.filter(item=>item.canRetry===true).length,sentPercent:total?Math.round((sent+(counts.skipped||0))/total*100):0,percent:total?Math.round(done/total*100):0,items:run.items.map(({id,shotId,label,status,error,jobId})=>({id,shotId,label,status,error,jobId}))};}
  function stopRun(run){run.running=false;controllers.get(run.id)?.abort();for(const i of run.items)if(i.status==='pending')i.status='stopped';persist();}
  function launch(run){
   const controller=new AbortController();controllers.set(run.id,controller);
@@ -46,18 +48,18 @@ function createStoryboardBatchQueue({directory,owner,loadJobs,guard,submit,compl
  }
  async function pump(run,signal){try{for(const item of run.items){if(!run.running)break;if(item.status!=='pending')continue;
    try{assertOwner(run.accountId);await guard(run);assertOwner(run.accountId);}catch{stopRun(run);break;}
-   if(!run.running)break;if(existingTask(loadJobs(),run.projectId,item.shotId)){item.status='skipped';persist();continue;}
+   if(!run.running)break;if(existingTask(loadJobs().filter(job=>storyboardVersionKey(job.storyboardVersionId)===runVersion(run)),run.projectId,item.shotId)){item.status='skipped';persist();continue;}
    item.status='preparing';persist();
    try{const job=await submit(item,run,signal);item.jobId=job.id;item.status=stage(job);item.sent=true;item.error=job.error||job.warning||'';}
    catch(error){reconcile(run);if(!item.jobId){item.status=run.running?'failed':'stopped';item.error=error.message;item.canRetry=error.beforeSubmission===true;}else if(item.status==='preparing'){item.status='uncertain';item.error='提交未确认，请核对原任务，未自动重发';}}
    persist();
   }}finally{run.running=false;pruneCompleted();persist();}}
  const api={
-  list({accountId,projectId}){if(String(owner())!==String(accountId))return [];const index=jobIndex();return runs.filter(r=>r.accountId===accountId&&r.projectId===projectId).slice(0,10).map(run=>view(run,index));},
-  start({accountId,projectId,items,scope,settings}){assertOwner(accountId);if(!projectId||!Array.isArray(items)||!items.length||items.length>20000||new Set(items.map(i=>i.shotId)).size!==items.length)throw Error('批量范围无效');if(runs.some(r=>r.accountId===accountId&&r.projectId===projectId&&r.running))throw Error('当前项目已有发送队列');
-   const run={id:crypto.randomUUID(),accountId,projectId,scope,settings,createdAt:new Date().toISOString(),running:true,items:items.map(({skipReason,...i})=>({...i,id:crypto.randomUUID(),status:i.skip?'skipped':'pending',error:skipReason||''}))};runs.unshift(run);pruneCompleted();persist();launch(run);return view(run);},
-  stop({id,accountId}){assertOwner(accountId);const r=runs.find(r=>r.id===id&&r.accountId===accountId);if(!r)throw Error('批量队列不存在');stopRun(r);return view(r);},
-  resume({id,accountId}){assertOwner(accountId);const r=runs.find(r=>r.id===id&&r.accountId===accountId);if(!r||r.running||workers.has(id)||runs.some(row=>row.projectId===r.projectId&&row.running))throw Error('队列正在发送或不存在');reconcile(r);for(const i of r.items){
+  list({accountId,projectId,storyboardVersionId}){if(String(owner())!==String(accountId))return [];const index=jobIndex();return runs.filter(r=>r.accountId===accountId&&r.projectId===projectId&&runVersion(r)===storyboardVersionKey(storyboardVersionId)).slice(0,10).map(run=>view(run,index));},
+  start({accountId,projectId,items,scope,settings,storyboardVersionId}){assertOwner(accountId);if(!projectId||!Array.isArray(items)||!items.length||items.length>20000||new Set(items.map(i=>i.shotId)).size!==items.length)throw Error('批量范围无效');if(runs.some(r=>r.accountId===accountId&&r.projectId===projectId&&runVersion(r)===storyboardVersionKey(storyboardVersionId)&&r.running))throw Error('当前项目已有发送队列');
+   const run={id:crypto.randomUUID(),accountId,projectId,scope,settings,storyboardVersionId:storyboardVersionKey(storyboardVersionId),createdAt:new Date().toISOString(),running:true,items:items.map(({skipReason,...i})=>({...i,id:crypto.randomUUID(),status:i.skip?'skipped':'pending',error:skipReason||''}))};runs.unshift(run);pruneCompleted();persist();launch(run);return view(run);},
+  stop({id,accountId,projectId,storyboardVersionId}){assertOwner(accountId);const r=runs.find(r=>r.id===id&&r.accountId===accountId&&(!projectId||r.projectId===projectId)&&runVersion(r)===storyboardVersionKey(storyboardVersionId));if(!r)throw Error('批量队列不存在');stopRun(r);return view(r);},
+  resume({id,accountId,projectId,storyboardVersionId}){assertOwner(accountId);const r=runs.find(r=>r.id===id&&r.accountId===accountId&&(!projectId||r.projectId===projectId)&&runVersion(r)===storyboardVersionKey(storyboardVersionId));if(!r||r.running||workers.has(id)||runs.some(row=>row.projectId===r.projectId&&row.accountId===r.accountId&&runVersion(row)===runVersion(r)&&row.running))throw Error('队列正在发送或不存在');reconcile(r);for(const i of r.items){
    if(i.status==='failed'&&i.canRetry===true){i.previousJobId=i.jobId;i.id=crypto.randomUUID();delete i.jobId;delete i.canRetry;i.error='';i.status='pending';}
    else if(['stopped','pending'].includes(i.status))i.status='pending';
   }r.running=true;persist();launch(r);return view(r);},

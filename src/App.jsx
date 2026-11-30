@@ -28,7 +28,6 @@ import { DirectorWorkspace } from './v06/DirectorWorkspace.jsx';
 import { PersistentChat } from './v06/PersistentChat.jsx';
 import { RegistrationScreen, LockedRoleDialog } from './v06/AccountAccess.jsx';
 import { AdminPanel } from './v06/AdminPanel.jsx';
-import {useProductionFurnace} from './v06/useProductionFurnace.js';
 import { CanvasWorkspace } from './v06/CanvasWorkspace.jsx';
 import { CollabWorkspace } from './v06/CollabWorkspace.jsx';
 import { GenerationWorkspace } from './v06/GenerationWorkspace.jsx';
@@ -326,7 +325,6 @@ function App() {
     persistence.flush().then(()=>retireDirectorReplies(migrated.retired,localStorage)).catch(()=>{/* Original recovery keys stay until a successful retry. */});
   },[initialized,account?.id,storageLoadError]);
   const quickGeneration = useDirectorQuickGeneration({ state, stateRef, setState, api, accountId:account?.id, persistence, initialized });
-  const production=useProductionFurnace({api,account,stateRef,setState,quickGeneration});
 
   useEffect(()=>{
     const beforeQuit=async()=>{
@@ -481,7 +479,7 @@ function App() {
     revokeAssetImageActivities();
     dismissWorkspaceDialogs();window.dispatchEvent(new Event('xz-auth-ending'));
     setAiOpen(false);setAiAttachment(null);setLockedRole(null);
-    const stopping=Promise.allSettled([quickGeneration.pauseAndFlush(),production?.pauseAll()]);
+    const stopping=Promise.allSettled([quickGeneration.pauseAndFlush()]);
     try{await api.authLogout();}
     finally{
       await stopping;
@@ -571,7 +569,7 @@ function App() {
         {!!role&&nav==='winai'&&<WinAIWorkspace key={account?.id} account={account}/>}
         {(visitedWorkspaces.recycle||nav==='recycle')&&<WorkspacePresence active={!!role&&nav==='recycle'}><SaveStatusOutlet store={saveStatus}>{status=><ProjectRecycleBin state={state} setState={setState} saveStatus={status} onNavigate={setNav}/>}</SaveStatusOutlet></WorkspacePresence>}
         {(visitedWorkspaces.settings||nav==='settings')&&<WorkspacePresence active={!!role&&nav==='settings'}><SettingsPage state={state} setState={setState} getState={getState} beforeSelectDataDir={quickGeneration.prepareDirectorySwitch} afterSelectDataDir={quickGeneration.finishDirectorySwitch} onDataDirectoryChange={setDataDirectory}/></WorkspacePresence>}
-        {account?.isAdmin && (visitedWorkspaces.admin || nav === 'admin') && <WorkspacePresence active={!!role&&nav==='admin'}><AdminPanel key={account.id} account={account} state={state} setState={setState} production={production} onNavigate={setNav} active={!!role&&nav==='admin'}/></WorkspacePresence>}
+        {account?.isAdmin && (visitedWorkspaces.admin || nav === 'admin') && <WorkspacePresence active={!!role&&nav==='admin'}><AdminPanel key={account.id} account={account} active={!!role&&nav==='admin'}/></WorkspacePresence>}
         {(visitedWorkspaces.generation || nav === 'generation') && <WorkspacePresence active={!!role&&nav==='generation'}><GenerationWorkspace key={account?.id} state={state} setState={setState} getState={getState} saveLocal={saveLocal} api={api} account={account} /></WorkspacePresence>}
         {(visitedWorkspaces.collab || nav === 'collab') && <WorkspacePresence active={!!role&&nav==='collab'}><CollabWorkspace key={JSON.stringify([account?.id,dataDirectory,directoryEpoch])} state={state} api={api} account={account} dataDirectory={dataDirectory} /></WorkspacePresence>}
         {(canvasVisited || nav === 'canvas') && <div className="canvas-preserved" hidden={nav !== 'canvas'}>{window.xingzhou

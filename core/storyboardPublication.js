@@ -1,3 +1,4 @@
+import {storyboardWorkspaceProject} from './storyboardWorkspaces.js';
 import {compileEntryBinding} from './promptArtBinding.js';
 import {promptTimingMetadata} from './promptDisplay.js';
 import {savedStoryboardTiming,storyboardDurationMode,storyboardDurationPolicy,storyboardDurationSelection,storyboardEstimateIssue,storyboardRecommendationLimit} from './storyboardTiming.js';
@@ -5,14 +6,15 @@ import {savedDurationEstimate} from './videoDurationMetadata.js';
 
 export const storyboardShots=episode=>episode.storyboardPrompts||episode.prompts||[];
 export function storyboardPublicationPayload(snapshot,decisions,entries){
- return {operation:'publish',episodeNumber:entries[0].episode,sceneIds:[...new Set(entries.map(e=>e.sceneId))],publicationId:crypto.randomUUID(),versionId:snapshot.versionId,
+ return {operation:'publish',episodeNumber:entries[0].episode,sceneIds:[...new Set(entries.map(e=>e.sceneId))],publicationId:crypto.randomUUID(),versionId:snapshot.versionId,workspaceVersionId:snapshot.workspaceVersionId,
   prompts:entries.map(entry=>{const compiled=compileEntryBinding(snapshot,entry,decisions[entry.id],{preview:true,storyboardSlots:true});return {id:entry.id,label:entry.label,content:entry.prompt,...promptTimingMetadata(entry),generationConfig:{...compiled,prompt:undefined,referenceBindingMode:'storyboard',bindingIssue:'',bindingSourcePrompt:entry.prompt,bindingCompiledPrompt:compiled.prompt,bindingExpectedReferences:compiled.references.map(r=>r.id),bindingAssetIds:[...new Set((decisions[entry.id]?.needs||[]).filter(n=>n.visibility==='visible').map(n=>snapshot.cards.find(c=>c.uid===n.cardUid)?.assetId).filter(Boolean))],bindingAssets:snapshot.cards.filter(c=>(decisions[entry.id]?.needs||[]).some(n=>n.visibility==='visible'&&n.cardUid===c.uid)).map(c=>({assetId:c.assetId||null,name:c.name,category:c.category})),bindingSourcePromptId:entry.id,bindingVersionId:snapshot.versionId}};})};
 }
 // This route authorizes the saved storyboard, never the changing director draft.
 // Cloud membership/lock checks and the normal generation license still apply.
 export async function validateStoryboardSubmission({getProject,value,accountId,resolveDurationPolicy}){
  if(!accountId)throw Error('请先登录');
- const project=await getProject({projectId:value.projectId});
+ const raw=await getProject({projectId:value.projectId});
+ const project=raw&&storyboardWorkspaceProject(raw,value.storyboardVersionId);
  if(!['producer','collaborator','artist_collaborator'].includes(project?.myRole)||project.locked||project.is_locked||String(project.genre||'').includes('[PROJECT_LOCKED]'))throw Error('项目已锁定或没有编辑权限');
  const episode=(project.episodes||[]).find(ep=>storyboardShots(ep).some(s=>s.id===value.shotId));
  const shot=episode&&storyboardShots(episode).find(s=>s.id===value.shotId);
@@ -31,7 +33,7 @@ export async function validateStoryboardSubmission({getProject,value,accountId,r
    const maximum=mode==='recommended'?storyboardRecommendationLimit(timing):estimate.maxDurationSeconds;
    if(!Number.isInteger(seconds)||seconds<1||seconds>maximum)throw Error(`执行时长超出 ${maximum} 秒档限制`);
   }
-  if(mode==='legacy')return {references:value.references||[]};
+  if(mode==='legacy')return {references:value.references||[],storyboardVersionId:project.storyboardVersionId};
   if(['profileId','model','resolution'].some(key=>configuration[key]&&(key!=='resolution'||configuration[key]!=='固定')&&configuration[key]!==value[key]))throw Error('已保存的模型或分辨率已变化，请刷新核对时长');
   if(mode==='uniform'&&seconds!==Number(configuration.duration))throw Error('执行时长与已保存的时长不符，请刷新分镜');
   const caps=value.modelCapabilities||{};
@@ -40,5 +42,5 @@ export async function validateStoryboardSubmission({getProject,value,accountId,r
   if(mode==='uniform'&&selection.issue)throw Error(selection.issue);
   if(mode==='recommended'&&(selection.issue||seconds!==selection.duration))throw Error('执行时长与已保存的建议和当前模型档位不符，请重新按建议时长设置');
  }
- return {references:value.references||[]};
+ return {references:value.references||[],storyboardVersionId:project.storyboardVersionId};
 }

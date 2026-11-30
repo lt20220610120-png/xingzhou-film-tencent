@@ -38,3 +38,10 @@
 /* Embedded WorkBuddy uses the measured remaining viewport, matching native view bounds. */
 .admin-panel:has(.workbuddy-panel){padding-bottom:10px}.workbuddy-toolbar{padding:12px 16px;gap:12px;border-radius:12px;box-shadow:none}.workbuddy-icon{width:36px;height:36px;border-radius:10px}.workbuddy-meta{margin-top:4px;gap:12px}.workbuddy-install-info{padding:8px 2px 0;gap:9px;min-width:0}.workbuddy-install-info>span:first-of-type{flex-shrink:0}.workbuddy-install-info>.workbuddy-root{flex:1;min-width:0;margin:0}.workbuddy-install-info button{flex-shrink:0;white-space:nowrap}.workbuddy-view-host{height:var(--workbuddy-view-height,calc(100dvh - 235px));min-height:260px;margin-top:8px}.workbuddy-empty{min-height:0}
 @media(max-width:1050px){.workbuddy-toolbar{padding:12px}.workbuddy-view-host{height:var(--workbuddy-view-height,calc(100dvh - 270px))}}@media(max-width:650px){.workbuddy-install-info{flex-wrap:wrap}.workbuddy-install-info>.workbuddy-root{order:3;flex-basis:100%}}
+
+.admin-panel .admin-command-head{align-items:center;justify-content:flex-start;gap:24px;margin:0 0 12px;padding:0 0 10px;border-bottom:1px solid var(--brand-line,#e3dfed)}
+.admin-command-head h1{display:flex;align-items:center;gap:8px;flex-shrink:0;font-size:23px;font-weight:700;line-height:1.4;margin:0;color:var(--brand-ink,#34304b)}
+.admin-command-head h1 svg{color:#8066c2}.admin-command-head .admin-workspace-tabs{display:flex;flex-wrap:wrap;margin:0;padding:0;border:0;gap:4px;min-width:0}
+.admin-command-head .admin-workspace-tabs button{padding:10px 13px;white-space:nowrap;font-size:13px}.admin-command-head .admin-refresh{margin-left:auto;flex-shrink:0}
+@media(max-width:1200px){.admin-panel .admin-command-head{gap:12px}.admin-command-head h1{font-size:21px}.admin-command-head .admin-workspace-tabs button{padding:9px;font-size:12px}}
+@media(max-width:900px){.admin-panel .admin-command-head{flex-wrap:wrap;gap:8px}.admin-command-head .admin-workspace-tabs{flex:1}.admin-command-head .admin-workspace-tabs button svg{display:none}}

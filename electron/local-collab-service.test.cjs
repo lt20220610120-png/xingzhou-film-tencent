@@ -551,3 +551,21 @@ test('two initial list callers await the same cloud index instead of flashing an
  assert.deepEqual((await second).map(row=>row.id),['remote-project']);
  assert.equal(calls,1);
 });
+
+test('local version workspaces survive restart, legacy updates and separate generation settings',async t=>{
+ const f=fixture(t),service=f.setup(),{id:projectId}=await service.createProject(source);
+ const publish=(workspaceVersionId,publicationId,count)=>service.patchStoryboard({projectId,workspaceVersionId,operation:'publish',
+  episodeNumber:1,sceneIds:['1-1'],publicationId,prompts:Array.from({length:count},(_,i)=>({id:i?'s'+(i+1):'s1',label:'1-1-'+(i+1),content:publicationId+' '+i})),
+ });
+ const original=await publish('legacy','30-second',2);
+ const edited=await publish('edition:15-second','15-second',4);
+ const alternate=edited.episodes[0].storyboardEditions['edition:15-second'].storyboardPrompts;
+ assert.equal(alternate.length,4);
+ await service.patchStoryboard({projectId,workspaceVersionId:'edition:15-second',operation:'settings',scope:'project',
+  revision:'15-second-config',settings:{profileId:'mock',model:'mock',ratio:'16:9',resolution:'720p',duration:15}});
+ await service.updateProject({projectId,scope:'storyboard',updates:{episodes:original.episodes}});
+ const restored=(await f.setup().getProject({projectId})).episodes[0];
+ assert.deepEqual(restored.storyboardPrompts,JSON.parse(JSON.stringify(original.episodes[0].storyboardPrompts)));
+ assert.equal(restored.storyboardEditions['edition:15-second'].storyboardPrompts[0].generationConfig.duration,15);
+ assert.deepEqual(f.calls,[]);
+});

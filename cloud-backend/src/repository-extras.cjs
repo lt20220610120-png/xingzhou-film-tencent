@@ -1,3 +1,4 @@
+const {preserveStoryboardWorkspaces}=require('../shared/storyboard-workspaces.cjs');
 const {threeWayMerge}=require('./three-way-merge.cjs');
 const {mergeDirectorEpisodes,patchShot}=require('./storyboard-merge.cjs');
 const {composeDirectorScript, episodeNumber, numberedEpisodes, publicGenre, collabGenre, editableCollab, ensureCollabDomain}=require('./collab-episodes.cjs');
@@ -316,7 +317,7 @@ function extendRepository(pool) {
         for (const [k, v] of Object.entries(fields || {})) {
           if (!keys.includes(k)) continue;
           if(k==='image_composition')validateImageComposition(v);
-          vals.push(k === 'episodes' ? JSON.stringify(v || []) : k === 'genre' ? collabGenre(v, row.genre) : v);
+          vals.push(k === 'episodes' ? JSON.stringify(preserveStoryboardWorkspaces(row.episodes,v)) : k === 'genre' ? collabGenre(v, row.genre) : v);
           cols.push(k + '=$' + vals.length);
         }
         if (!cols.length) {await client.query('COMMIT'); return row;}

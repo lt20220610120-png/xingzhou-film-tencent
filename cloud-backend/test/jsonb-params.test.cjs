@@ -19,5 +19,5 @@ test('写入 collab_projects.episodes（jsonb）必须序列化为 JSON 文本',
 test('更新 collab_projects.episodes（jsonb）同样必须序列化', () => {
   const extras = fs.readFileSync(path.join(__dirname, '..', 'src', 'repository-extras.cjs'), 'utf8');
   const update = extras.match(/async updateProjectFields\([\s\S]*?(?=\n    async )/)?.[0] || '';
-  assert.match(update, /k === 'episodes' \? JSON\.stringify\(v \|\| \[\]\)/);
+  assert.match(update, /k === 'episodes' \? JSON\.stringify\(preserveStoryboardWorkspaces\(row\.episodes,v\)\)/);
 });

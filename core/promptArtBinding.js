@@ -1,3 +1,4 @@
+import {migrateStoryboardWorkspaces} from './storyboardWorkspaces.js';
 import {adoptedAssetImage,bindingFollowsAdoptedImage,bindingImageId} from './adoptedAssetImage.js';
 import {projectVoiceCards} from './characterVoices.js';
 import {entryVoiceCards,VOICE_BINDING_RULE,voiceBindingData,applyVoiceBinding,compileVoiceBinding,declaredPromptSpeakers} from './voiceBinding.js';
@@ -76,7 +77,21 @@ export function bindingSnapshot(project,ledger,assets,previous={},includeEdition
   const source=row.id===editionId?snapshot:bindingSnapshot({...project,episodes:directorEditionEpisodes(project,row.id)},ledger,assets,{...previous,cards},false);
   return {editionId:row.id,editionName:row.name,...(row.legacyOriginal?{legacyOriginal:true}:{}),entries:source.entries,issues:source.issues,invalidEntries:source.invalidEntries};
  });
- snapshot.publishedAssociations=Object.fromEntries((project.episodes||[]).flatMap(ep=>(ep.storyboardPrompts||[]).filter(s=>s.storyboardPublicationId&&s.sourcePromptId&&typeof s.sourceContent==='string'&&Array.isArray(s.generationConfig?.bindingAssets)).map(s=>[s.sourcePromptId,{sourceHash:bindingHash(s.sourceContent),versionId:s.generationConfig.bindingVersionId,assets:s.generationConfig.bindingAssets}])));
+ const association=(target,shot)=>{
+  if(shot.storyboardPublicationId&&shot.sourcePromptId&&typeof shot.sourceContent==='string'&&Array.isArray(shot.generationConfig?.bindingAssets)){
+   target[shot.sourcePromptId]={sourceHash:bindingHash(shot.sourceContent),versionId:shot.generationConfig.bindingVersionId,assets:shot.generationConfig.bindingAssets};
+  }
+ };
+ snapshot.publishedAssociationsByVersion={legacy:{}};
+ for(const raw of project.episodes||[]){
+  const episode=migrateStoryboardWorkspaces(raw);
+  for(const shot of episode.storyboardPrompts||[])association(snapshot.publishedAssociationsByVersion.legacy,shot);
+  for(const [key,workspace] of Object.entries(episode.storyboardEditions||{})){
+   const target=snapshot.publishedAssociationsByVersion[key]??={};
+   for(const shot of workspace.storyboardPrompts||[])association(target,shot);
+  }
+ }
+ snapshot.publishedAssociations=snapshot.publishedAssociationsByVersion.legacy;
  snapshot.signature=bindingHash([snapshot.voiceCards.map(c=>[c.uid,c.sceneIds,c.reference.id]),snapshot.directorProjectId,cards.map(card=>[card.uid,card.category,card.name,card.description,card.detailStatus,card.sceneIds,card.publishedSceneIds,card.assetId,card.adoptedImageId,card.images.map(image=>[image.id,imageIdentity(image)]),...(card.noReferenceImage?[true]:[])]),entries,...(editionId?[editionId,snapshot.editionName,snapshot.promptEditions]:[])]);
  return snapshot;
 }
@@ -288,8 +303,11 @@ export async function loadFreshBinding({api,projectId,accountId,localSources=[],
  // Director and cloud collaboration episodes have independent database IDs.
  // Refresh content by episode number while retaining collaboration identity,
  // otherwise every card key/UID is recreated and all saved bindings go stale.
- const ids=new Map(inspectCollabEpisodes(project.episodes).episodes.map(e=>[e.episodeNumber,e.id]));
- const sourceEpisodes=source?inspectCollabEpisodes(source.episodes).episodes.map(e=>({...e,id:ids.get(e.episodeNumber)||e.id})):null;
+ const episodesByNumber=new Map(inspectCollabEpisodes(project.episodes).episodes.map(e=>[e.episodeNumber,e]));
+ const sourceEpisodes=source?inspectCollabEpisodes(source.episodes).episodes.map(e=>{
+  const existing=episodesByNumber.get(e.episodeNumber);
+  return {...e,id:existing?.id||e.id,storyboardPrompts:existing?.storyboardPrompts,storyboardEditions:existing?.storyboardEditions};
+ }):null;
  const currentSnapshot=bindingSnapshot(source?{...project,episodes:sourceEpisodes}:project,effectiveLedger,assets,saved?.snapshot);
  const selected=selectBindingVersion(currentSnapshot,saved,versionId||undefined);
  return {saved,...selected,currentSnapshot};

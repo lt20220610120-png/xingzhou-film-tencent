@@ -16,6 +16,6 @@ function publishedReferenceUses(project,row){
  // Working storyboard references are deliberately excluded so an upload can be
  // removed from the editable draft independently of the selection dialog.
  if(matches(project.analysis_progress)||matches(project.voiceProfiles))return true;
- return (Array.isArray(project.episodes)?project.episodes:[]).some(ep=>matches(ep.prompts)||matches(ep.voiceProfiles));
+ return (Array.isArray(project.episodes)?project.episodes:[]).some(ep=>matches(ep.prompts)||matches(ep.promptEditions)||matches(ep.collaborationEditions)||matches(ep.voiceProfiles));
 }
 module.exports={validReferenceObject,publishedReferenceUses};

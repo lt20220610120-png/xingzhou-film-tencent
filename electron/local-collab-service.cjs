@@ -1,3 +1,4 @@
+const {preserveStoryboardWorkspaces}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
@@ -508,7 +509,7 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
       } else {
         if (Object.hasOwn(updates, 'episodes')) numberedEpisodes(updates.episodes);
         if (Object.hasOwn(updates, 'image_composition')) validateImageComposition(updates.image_composition);
-        for (const field of fields) if (Object.hasOwn(updates, field)) project[field] = updates[field];
+        for (const field of fields) if (Object.hasOwn(updates, field)) project[field] = field==='episodes'?preserveStoryboardWorkspaces(project.episodes,updates.episodes):updates[field];
       }
       return project;
     }),

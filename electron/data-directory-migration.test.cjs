@@ -42,3 +42,16 @@ test('未提交副本取消后同目录重试会重新读取最新正文',async 
  await first.cancel();await fs.writeFile(path.join(source,'xingzhou-data.json'),JSON.stringify({note:'刚生成的新正文'}));
  const second=await load().prepareDataDirectory(source,target,{}, {deferCommit:true});await second.commit();assert.equal(JSON.parse(await fs.readFile(path.join(target,'xingzhou-data.json'),'utf8')).note,'刚生成的新正文');
 });
+
+test('retired workflow records do not prevent switching the administrator data directory',async t=>{
+ const {source,target}=await fixture(t);
+ const files=['admin-workflows/af10.json','production-runs/account/12345678-1234-4321-8765-123456789012.json'];
+ for(const name of files){await fs.mkdir(path.dirname(path.join(source,name)),{recursive:true});await fs.writeFile(path.join(source,name),'truncated fixture');}
+ await load().prepareDataDirectory(source,target,{note:'隔离迁移'});
+ for(const name of files){
+  const copies=await fs.readdir(path.dirname(path.join(target,name)));
+  assert(copies.some(copy=>copy.startsWith(path.basename(name)+'.corrupt-')&&copy.endsWith('.bak')));
+  assert.equal(await fs.readFile(path.join(source,name),'utf8'),'truncated fixture');
+ }
+ assert.equal(JSON.parse(await fs.readFile(path.join(target,'xingzhou-data.json'),'utf8')).note,'隔离迁移');
+});

@@ -73,11 +73,16 @@ function versionGroups(versions,saved){
  }
  return groups;
 }
+function workspaceId(snapshot,id,groups){
+ if(snapshot.editionId)return snapshot.editionId.startsWith('original:')?'legacy':'edition:'+snapshot.editionId;
+ const archived=groups.filter(row=>!row.snapshot.editionId).sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||''))||a.id.localeCompare(b.id));
+ return !archived.length||id===archived[0].id?'legacy':id;
+}
 const editionRows=(current,versions,saved)=>versionGroups(versions,saved).filter(row=>extendsEdition(row.snapshot,current));
 export function currentPromptVersionId(current,saved){return editionRows(current,archive(saved,current),saved)[0]?.id||promptSetId(current);}
 export function bindingVersionOptions(snapshot,saved){
  const versions=archive(saved,snapshot),groups=versionGroups(versions,saved),extensions=groups.filter(row=>extendsEdition(row.snapshot,snapshot)),id=extensions[0]?.id||promptSetId(snapshot);
- return [{id,label:versions[id]?.label||`版本 ${groups.length+1}`,count:snapshot.entries.length,current:true},...groups.filter(row=>row.id!==id).reverse().map(({id,label,snapshot})=>({id,label,count:snapshot.entries.length,current:false}))];
+ return [{id,label:versions[id]?.label||`版本 ${groups.length+1}`,count:snapshot.entries.length,workspaceVersionId:workspaceId(snapshot,id,groups),current:true},...groups.filter(row=>row.id!==id).reverse().map(({id,label,snapshot})=>({id,label,count:snapshot.entries.length,workspaceVersionId:workspaceId(snapshot,id,groups),current:false}))];
 }
 export function selectBindingVersion(current,saved,id){
  const versions=archive(saved,current),groups=versionGroups(versions,saved),extensions=groups.filter(row=>extendsEdition(row.snapshot,current)),currentId=extensions[0]?.id||promptSetId(current);
@@ -86,7 +91,7 @@ export function selectBindingVersion(current,saved,id){
  const stored=groups.find(row=>row.id===id);
  if(id!==currentId&&!stored)throw Error('提示词版本不存在，请刷新项目');
  const source=id===currentId?current:stored.snapshot;
- const snapshot={...current,editionId:source.editionId,editionName:source.editionName,entries:source.entries.map(entry=>({...entry,sceneReady:current.entries.find(row=>row.sceneId===entry.sceneId)?.sceneReady??current.cards.some(card=>card.sceneIds.includes(entry.sceneId))})),issues:source.issues||[],invalidEntries:source.invalidEntries,versionId:id};
+ const snapshot={...current,editionId:source.editionId,editionName:source.editionName,entries:source.entries.map(entry=>({...entry,sceneReady:current.entries.find(row=>row.sceneId===entry.sceneId)?.sceneReady??current.cards.some(card=>card.sceneIds.includes(entry.sceneId))})),issues:source.issues||[],invalidEntries:source.invalidEntries,versionId:id,workspaceVersionId:workspaceId(source,id,groups),publishedAssociations:current.publishedAssociationsByVersion?current.publishedAssociationsByVersion[workspaceId(source,id,groups)]||{}:current.publishedAssociations};
  snapshot.signature=bindingHash([current.signature,id,snapshot.entries]);
  const decisions={},baselines=new Map();
  // Migrate previously forked supplement versions too. The newest explicit

@@ -9,7 +9,7 @@ const director = { id: 'qa-director', name: '隔离导演剧本', masterScript: 
 const fixture = new URLSearchParams(location.search);
 if(fixture.has('non-admin'))account.isAdmin=false;
 const commercialFixture = fixture.has('commercial-polish');
-const draftFixture = fixture.has('jianying');
+const draftFixture = fixture.has('jianying'), versionFixture=fixture.has('prompt-workspaces');
 if(fixture.has('long-selects'))ep.title='第1集｜隔离测试：婚礼直播、冷链基地与投资决策的完整集名测试';
 const storyboard = fixture.has('storyboard-scroll') || commercialFixture || draftFixture ? await import('./storyboard-scroll.js') : null;
 const imageBatchFixture = fixture.has('asset-image-batch');
@@ -62,15 +62,42 @@ const answers = {
   authSession: account, licenseCheck: {status:'active', allowed:true, authenticated:true}, onLicenseState: null, appVersion:'2.8.196',
   checkUpdate: null, storageInfo: {dataDir:'isolated',dataFile:'isolated',engine:'fixture'},
   loadState: saved, loadDirectorProjects: saved.directorProjects,
-  directorCollabListProjects: [], directorQuickListRuns: [], productionList: [],
+  directorCollabListProjects: [], directorQuickListRuns: [],
   collabListProjects: [project], collabIsProducer: true, collabGetProject: project,
   collabListAssets: [], collabListMedia: storyboard?.media || [], collabListTasks: [], collabListMembers: [], collabListMessages: [],
   collabGetPromptBinding: {versions:[], assets:[], episodes:[]}, promptArtLoad: null, promptArtStatus: null,
-  adminListUsers: [], adminListInvites: [], adminWorkflowList: [],
+  adminListUsers: [], adminListInvites: [],
   licenseAdmin: {grants:[], cards:[], exemptions:[], orders:[], audit:[]},
   generationList: ({includeArchived}={})=>includeArchived?[]:jobs, generationClear: {removed:1,bytesFreed:0},
   localProjectHas: false,
 };
+if(versionFixture){
+ const original='original:qa-director',alternate='test-short';
+ const makeShots=(scope,count)=>Array.from({length:count},(_,index)=>({
+  id:scope==='legacy'?'original-'+index:'sbv:alternate-'+index,
+  sourcePromptId:'source-'+index,label:'1-1-'+(index+1),content:(scope==='legacy'?'长版':'短版')+'正文'+(index+1),
+  sourceContent:(scope==='legacy'?'长版':'短版')+'正文'+(index+1),
+  storyboardPublicationId:scope==='legacy'?'first-publication':'second-publication',
+  generationConfig:{duration:scope==='legacy'?30:15},
+ }));
+ const originalShots=makeShots('legacy',2),alternateShots=makeShots(alternate,4);
+ const source=shots=>shots.map(row=>({id:row.sourcePromptId,label:row.label,content:row.content}));
+ project.episodes=[{...ep,promptEditionId:alternate,prompts:source(alternateShots),storyboardPrompts:originalShots,storyboardWorkspacePolicy:'published',
+  promptEditions:[{id:original,name:'30 秒版',work:{prompts:source(originalShots)}},{id:alternate,name:'15 秒版'}],
+  storyboardEditions:{['edition:'+alternate]:{storyboardPrompts:alternateShots,storyboardWorkspacePolicy:'published'}}}];
+ if(fixture.has('legacy'))project.episodes=[{...ep,storyboardPrompts:originalShots}];
+ qa.versionRequests=[];
+ const record=(operation,value)=>{qa.versionRequests.push({operation,...structuredClone(value)});};
+ const video=(id,shot,scope)=>({id,shotId:shot.id,shotLabel:shot.label,storyboardVersionId:scope,projectId:project.id,kind:'video',status:'success',scene:'1-1',episode:1,url:'data:video/mp4;base64,'});
+ Object.assign(answers,{
+  collabListAssets:[prop('shared-asset','共享台灯',1,adopted)],
+  artReviewLoadLocal:{episodes:{}},promptArtStatus:{enabled:true},
+  generationList:()=>[video('old-video',originalShots[0]),video('new-video',alternateShots[0],'edition:'+alternate),video('new-video-2',alternateShots[1],'edition:'+alternate)],
+  projectVideoExport:request=>{record('download',request);return {completed:request.ids.length,errors:[]};},
+  projectJianyingDraft:request=>{record('draft',request);return null;},
+ });
+ localStorage.setItem('xz-admin-tab:'+account.id,'workflow');
+}
 if(fixture.has('runtime-incidents'))Object.assign(answers,{
   adminRuntimeIncidents:({range,operation,page})=>{
     if(!account.isAdmin)throw Error('需要管理员权限');

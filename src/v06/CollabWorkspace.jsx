@@ -1,3 +1,4 @@
+import {storyboardWorkspaceProject} from '../../core/storyboardWorkspaces.js';
 import {confirmAction} from '../components/workspace-dialog.js';
 import {mergeStoryboardSaveReceipt} from '../../core/storyboardSaveReceipt.js';
 import {adoptedAssetImage} from '../../core/adoptedAssetImage.js';
@@ -1667,6 +1668,9 @@ function StartProjectDialog({ directorProjects, onClose, onCreate, busy, error }
 /* ================================================================
  * CollabWorkspace 主组件
  * ================================================================ */
+const promptVersionSections=new Set(['art-review','storyboard','video-pool']);
+const emptyPromptProject={id:'',episodes:[]};
+const noPromptAssets=[];
 export function CollabWorkspace({ state, api, account, dataDirectory }) {
   const projectMemory=`xz-collab-last-project:${account?.id||'local'}`,sectionMemory=`xz-collab-last-section:${account?.id||'local'}`;
   const accountScope=useRef(account?.id||'local');accountScope.current=account?.id||'local';
@@ -1684,6 +1688,25 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
   currentProjectIdRef.current = project?.id || null;
   const [assets, setAssets] = useState([]);
   const [section, setSection] = useState('group');
+  const versionArea=Boolean(project&&promptVersionSections.has(section));
+  const {data:versionBinding}=useProjectPromptBinding({api,project:project||emptyPromptProject,assets:versionArea?assets:noPromptAssets,accountId:account?.id,localSources:state.directorProjects,enabled:versionArea});
+  const versionScope={accountId:account?.id,projectId:project?.id,section:'prompt-version'};
+  const [versionChoice,setVersionChoice]=useState(null);
+  const chosenVersion=versionChoice&&versionChoice.projectId===project?.id&&versionChoice?.accountId===account?.id?versionChoice.id:
+    versionArea?(readCollabNavigation(versionScope).promptVersionId||readCollabNavigation({...versionScope,section:'art-review'}).promptVersionId):'';
+  const fallbackVersionSnapshot=useMemo(()=>versionArea&&!versionBinding?.currentSnapshot?bindingSnapshot(project,{},[],versionBinding?.saved?.snapshot):null,[versionArea,project,versionBinding?.currentSnapshot,versionBinding?.saved?.snapshot]);
+  const versionOptions=useMemo(()=>{
+    const snapshot=versionBinding?.currentSnapshot||fallbackVersionSnapshot;
+    return snapshot?bindingVersionOptions(snapshot,versionBinding?.saved):[];
+  },[versionBinding?.currentSnapshot,versionBinding?.saved,fallbackVersionSnapshot]);
+  const version=versionOptions.find(row=>row.id===chosenVersion)||versionOptions[0];
+  const workspaceVersionId=version?.workspaceVersionId;
+  const storyboardProject=useMemo(()=>project&&versionArea?storyboardWorkspaceProject(project,workspaceVersionId):project,[project,versionArea,workspaceVersionId]);
+  const choosePromptVersion=id=>{
+    rememberCollabNavigation(versionScope,{promptVersionId:id});
+    setVersionChoice({...versionScope,id});
+    setStoryboardTarget(null);
+  };
   const stageRef = useRef(null);
   const [storyboardTarget, setStoryboardTarget] = useState(null);
   const clearStoryboardTarget = useCallback(target => {
@@ -2015,12 +2038,13 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
         <PromptPublicationProgress key={'publication:'+account?.id+':'+project.id} api={api} accountId={account?.id} projectId={project.id} refresh={refreshProject}/>
         <div className="collab-storage-status" role="status">{project.storageMode==='local'?<><Save size={14}/>本机保存</>:project.localPreparing?<><RefreshCw size={14}/>正在准备本机项目副本</>:<><Users size={14}/>云端协作</>}{project.localPreparationError&&<span>{project.localPreparationError}</span>}</div>
         {section === 'info' && <InfoSection project={project} assets={assets} refresh={refreshProject} api={api} state={state} canEdit={canEditArt} accountId={account?.id} onProjectChange={applyProject} onOpenReview={number=>{if(number)rememberCollabNavigation({accountId:account?.id,projectId:project.id,section:'art-review'},{episodeNumber:number});setSection('art-review');}} />}
-        {section === 'art-review' && <ReviewSection key={'review:'+account?.id+':'+project.id} project={project} assets={assets} api={api} state={state} canEdit={canEditArt} accountId={account?.id} refresh={refreshProject} onOpenArt={()=>setSection('art')} />}
+        {versionArea&&versionOptions.length>1&&<label className="art-review-version-picker collab-workspace-version"><span>提示词版本</span><select aria-label="项目提示词版本" value={version?.id||''} onChange={event=>choosePromptVersion(event.target.value)}>{versionOptions.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}</select></label>}
+        {section === 'art-review' && <ReviewSection workspacePromptVersionId={version?.id||''} key={'review:'+account?.id+':'+project.id} project={project} assets={assets} api={api} state={state} canEdit={canEditArt} accountId={account?.id} refresh={refreshProject} onOpenArt={()=>setSection('art')} />}
         {section === 'art' && <ArtSection key={'art:'+account?.id+':'+project.id} project={project} assets={assets} api={api} state={state} refresh={refreshProject} canEdit={canEditArt} draftStore={draftStore} onProjectChange={applyProject} accountId={account?.id} onOpenReview={()=>setSection('art-review')} onReferencePreferenceChange={applyReferencePreference} onImageAttached={applyAssetImage} />}
         {section === 'voices' && <ProjectVoices project={project} assets={assets} api={api} state={state} accountId={account?.id} canEdit={canEditArt}/> }
         {section === 'assets' && <AssetsSection key={project.id} project={project} assets={assets} api={api} state={state} refresh={refreshProject} canEdit={canEditArt} draftStore={draftStore} accountId={account?.id} onProjectChange={applyProject} onReferencePreferenceChange={applyReferencePreference} onImageAttached={applyAssetImage} />}
-        {section === 'storyboard' && <StoryboardSection key={JSON.stringify([account?.id,project.id])} stageRef={stageRef} navigationTarget={scopedStoryboardTarget} onNavigationHandled={clearStoryboardTarget} onOpenReview={sectionsForRole(myRole).includes('art-review')?entry=>{const navScope={accountId:account?.id,projectId:project.id,section:'art-review'},nav=readCollabNavigation(navScope);rememberCollabNavigation(navScope,{episodeNumber:entry.episode,scenes:{...nav.scenes,[entry.episode]:entry.sceneId},promptId:entry.id});setStoryboardTarget(null);setSection('art-review');}:undefined} project={project} assets={assets} api={api} state={state} accountId={account?.id} refresh={refreshProject} canEdit={canEditBoard} onProjectChange={applyProject} isProducer={myRole === 'producer'} />}
-        {section === 'video-pool' && <ProjectVideoPool project={project} api={api} state={state} canDelete={canEditBoard} accountId={account?.id} onOpenStoryboard={openStoryboard} />}
+        {section === 'storyboard' && <StoryboardSection key={JSON.stringify([account?.id,project.id,workspaceVersionId])} stageRef={stageRef} navigationTarget={scopedStoryboardTarget} onNavigationHandled={clearStoryboardTarget} onOpenReview={sectionsForRole(myRole).includes('art-review')?entry=>{const navScope={accountId:account?.id,projectId:project.id,section:'art-review'},nav=readCollabNavigation(navScope);rememberCollabNavigation(navScope,{episodeNumber:entry.episode,scenes:{...nav.scenes,[entry.episode]:entry.sceneId},promptId:entry.id});setStoryboardTarget(null);setSection('art-review');}:undefined} project={storyboardProject} assets={assets} api={api} state={state} accountId={account?.id} refresh={refreshProject} canEdit={canEditBoard} onProjectChange={applyProject} isProducer={myRole === 'producer'} />}
+        {section === 'video-pool' && <ProjectVideoPool key={JSON.stringify([account?.id,project.id,workspaceVersionId])} project={storyboardProject} api={api} state={state} canDelete={canEditBoard} accountId={account?.id} onOpenStoryboard={openStoryboard} />}
         {section === 'invite' && myRole === 'producer' && <InviteSection project={project} api={api} refresh={refreshProject}
           directorCloudProjectId={state.directorProjects?.find(source => source.id === project.director_project_id)?.cloudProjectId} />}
         {section === 'stats' && myRole === 'producer' && <StatsSection project={project} api={api} />}

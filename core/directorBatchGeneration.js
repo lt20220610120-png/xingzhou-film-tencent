@@ -1,6 +1,6 @@
 import {directorEditionKey,sameDirectorEdition} from './directorPromptEditions.js';
 import {directorRunEntries} from './directorRunView.js';
-import {productionCoverage} from './productionFurnace.js';
+import {directorPromptCoverage} from './directorPromptCoverage.js';
 import {parseDirectorScenes} from './scriptImport.js';
 import {createSceneSnapshot,directorSceneInput} from './directorQuickStore.js';
 import {manualSceneTasks} from './directorManualGeneration.js';
@@ -28,7 +28,7 @@ export async function createDirectorBatchPlan({accountId,project,skill,profile,m
  // Director generates using project positions, while imported prompts can
  // carry original episode numbers. Compare within the same episode and scene.
  const completeScenes=new Set();
- if(existingPolicy==='incomplete-only')for(const coverage of [productionCoverage(project),productionCoverage(project,{positionNumbers:true})]){
+ if(existingPolicy==='incomplete-only')for(const coverage of [directorPromptCoverage(project),directorPromptCoverage(project,{positionNumbers:true})]){
   for(const episode of coverage)episode.scenes.forEach((scene,index)=>{if(scene.complete)completeScenes.add(JSON.stringify([episode.id,index]));});
  }
  const episodes=(project.episodes||[]).filter(e=>e.kind!=='setting'&&e.title!=='设定和小传');

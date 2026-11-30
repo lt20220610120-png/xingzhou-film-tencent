@@ -1,3 +1,5 @@
+const {workspaceForPayload}=require('./storyboard-merge.cjs');
+const {storyboardWorkspaceEpisode}=require('../shared/storyboard-workspaces.cjs');
 const {sourceProtection,referencesDirector}=require('./cloud-recycle.cjs');
 const {validateImageComposition}=require('./image-composition.cjs');
 const {ART_ROLES,isPendingLocalShare,assetImageObject,objectFromLink}=require('./project-media-policy.cjs');
@@ -73,10 +75,11 @@ async function attachRole(row, user, repo) {
 }
 
 function storyboardReceipt(row,payload) {
-  const episode=(row.episodes||[]).find(value=>value.id===payload.episodeId);
+  const raw=(row.episodes||[]).find(value=>value.id===payload.episodeId);
+  const workspaceVersionId=workspaceForPayload(payload),episode=raw&&storyboardWorkspaceEpisode(raw,workspaceVersionId);
   const shot=(episode?.storyboardPrompts||episode?.prompts||[]).find(value=>value.id===payload.shotId);
   if(!shot)return null;
-  return {id:row.id,storyboardReceipt:{episodeId:episode.id,shot,publicationId:shot.storyboardPublicationId||'',separate:Boolean(episode.storyboardPrompts)}};
+  return {id:row.id,storyboardReceipt:{episodeId:episode.id,shot,...(payload.workspaceVersionId?{workspaceVersionId}:{}),publicationId:shot.storyboardPublicationId||'',separate:Boolean(episode.storyboardPrompts)}};
 }
 
 async function handleAction(action, payload, user, repo, signer = null, imagePreview = null, {readOnly=false} = {}) {

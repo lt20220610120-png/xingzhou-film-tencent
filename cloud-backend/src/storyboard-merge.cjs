@@ -1,6 +1,9 @@
 const {normalizeStoryboardEpisodes}=require('./storyboard-identity.cjs');
 const {episodeNumber,unitHeaders,sceneHeadingPattern}=require('./collab-episodes.cjs');
 const {isDeepStrictEqual}=require('node:util');
+const {createHash}=require('node:crypto');
+const {originalStoryboardVersion,storyboardVersionKey,storyboardWorkspaceFields,migrateStoryboardWorkspaces,originalStoryboardSources,storyboardWorkspaceEpisode}=require('../shared/storyboard-workspaces.cjs');
+const workspaceForPayload=payload=>storyboardVersionKey(payload.workspaceVersionId??(payload.operation==='publish'&&String(payload.versionId||'').startsWith('edition:')?payload.versionId:null));
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const {applySettings,settingsFor,generationDefaults}=require('./storyboard-settings.cjs');
 const {recommendedStoryboardTiming,promptTimingMetadata,validatedDurationEstimate,markStoryboardTimingStale}=require('./prompt-duration.cjs');
@@ -54,8 +57,10 @@ function mergeDirectorEpisodes(current=[],incoming=[]) {
   if(!old.storyboardDefaultSettings&&projectDefaults)old={...old,storyboardDefaultSettings:{global:projectDefaults,scenes:{}}};
   // Director drafts remain available to the review page. The storyboard has
   // its own published working copy, initialized once for older projects.
-  const existingStoryboard=old.storyboardPrompts||((old.prompts||[]).length?structuredClone(old.prompts):null);
-  const timingSources=[...(ep.prompts||[]),...(old.prompts||[])];
+  old=migrateStoryboardWorkspaces(old);
+  const oldSources=originalStoryboardSources(old),nextSources=originalStoryboardSources(ep);
+  const existingStoryboard=old.storyboardPrompts||(oldSources.length?structuredClone(oldSources):null);
+  const timingSources=[...nextSources,...oldSources];
   const storyboardPrompts=existingStoryboard?.map(shot=>restoreShotTiming(shot,timingSources));
   const editions=[...(old.collaborationEditions||[])],legacy=(ep.promptEditions||[]).find(row=>String(row.id).startsWith('original:'))?.id||'legacy';
   const oldEdition=old.promptEditionId||legacy,nextEdition=ep.promptEditionId||legacy;
@@ -87,7 +92,12 @@ function mergeDirectorEpisodes(current=[],incoming=[]) {
     }
     prompts.push(kept);
   }
-  return {...old,...ep,...(editions.length?{collaborationEditions:editions.filter(row=>row.id!==nextEdition)}:{}),...(old.collabOnly?{title:old.title,content:old.content,episodeNumber:old.episodeNumber,number:old.number,collabOnly:true,origin:old.origin}:{}),id:old.id||ep.id,prompts,storyboardPrompts:storyboardPrompts||structuredClone(prompts),deletedPromptIds:[...deleted],shotCounters:{...ep.shotCounters,...old.shotCounters}};
+  const combined={...old,...ep,prompts,collaborationEditions:editions.filter(row=>row.id!==nextEdition)};
+  const storyboardEditions=Object.fromEntries(Object.entries(old.storyboardEditions||{}).map(([key,workspace])=>{
+   const source=storyboardWorkspaceEpisode(combined,key).prompts;
+   return [key,{...workspace,storyboardPrompts:(workspace.storyboardPrompts||[]).map(shot=>restoreShotTiming(shot,source))}];
+  }));
+  return {...old,...ep,...(old.storyboardEditions||Object.hasOwn(ep,'storyboardEditions')?{storyboardEditions}:{}),...(editions.length?{collaborationEditions:editions.filter(row=>row.id!==nextEdition)}:{}),...(old.collabOnly?{title:old.title,content:old.content,episodeNumber:old.episodeNumber,number:old.number,collabOnly:true,origin:old.origin}:{}),id:old.id||ep.id,prompts,storyboardPrompts:storyboardPrompts||structuredClone(ep.promptEditionId&&!ep.promptEditionId.startsWith('original:')?nextSources:prompts),deletedPromptIds:[...deleted],shotCounters:{...ep.shotCounters,...old.shotCounters}};
  });
  for(const ep of current)if(!usedEpisodes.has(ep)){
   const before=ep.collabOnly?merged.findIndex(item=>episodeNumber(item)>episodeNumber(ep)):-1;
@@ -96,7 +106,26 @@ function mergeDirectorEpisodes(current=[],incoming=[]) {
  return merged;
 }
 function patchShot(episodes,payload) {
- const next=normalizeStoryboardEpisodes(structuredClone(episodes||[]));
+ const version=workspaceForPayload(payload);
+ const original=normalizeStoryboardEpisodes(episodes).map(migrateStoryboardWorkspaces);
+ if(version===originalStoryboardVersion){
+  if(!payload.workspaceVersionId)return patchShotInWorkspace(original,payload,version);
+  const legacy=original.map(ep=>storyboardWorkspaceEpisode(ep,version));
+  const next=patchShotInWorkspace(legacy,payload,version);
+  return next.map((result,index)=>({...result,prompts:original[index].prompts}));
+ }
+ const views=original.map(ep=>storyboardWorkspaceEpisode(ep,version));
+ const next=patchShotInWorkspace(views,{...payload,...(payload.operation==='publish'||payload.operation==='settings'?{}:{editPolicy:'direct'})},version);
+ return original.map((ep,index)=>{
+  const view=views[index],result=next[index];
+  if(storyboardWorkspaceFields.every(field=>isDeepStrictEqual(view[field],result[field])))return ep;
+  const workspace=Object.fromEntries(storyboardWorkspaceFields.filter(field=>Object.hasOwn(result,field)).map(field=>[field,result[field]]));
+  return {...ep,storyboardEditions:{...ep.storyboardEditions,[version]:workspace}};
+ });
+}
+
+function patchShotInWorkspace(episodes,payload,version) {
+ const next=structuredClone(episodes);
  if(payload.operation==='settings')return applySettings(next,payload);
  const ep=next.find(e=>payload.operation==='publish'?episodeNumber(e)===Number(payload.episodeNumber):e.id===String(payload.episodeId));
  if(!ep)throw Object.assign(new Error('分集已变更，请刷新后重试'),{status:409});
@@ -106,7 +135,9 @@ function patchShot(episodes,payload) {
   const previous=ep.storyboardPrompts||ep.prompts||[];
   if(prompts.every(p=>previous.some(s=>s.sourcePromptId===p.id&&s.storyboardPublicationId===payload.publicationId&&s.sourceContent===p.content)))return next;
   const retained=previous.filter(p=>!scenes.includes(String(p.label).split('-').slice(0,2).join('-')));
-  const rows=prompts.map(p=>{const old=previous.find(s=>s.id===p.id)||previous.find(s=>s.label===p.label),defaults=settingsFor(ep,p.label,old?.id||p.id),timed=restoreShotTiming({...p,sourcePromptId:p.id,sourceContent:p.content},ep.prompts);return {id:old?.id||p.id,sourcePromptId:p.id,label:p.label,content:p.generationConfig?.bindingCompiledPrompt||p.content,sourceContent:p.content,...promptTimingMetadata(timed),storyboardPublicationId:payload.publicationId,generationConfig:{...defaults?.settings,...(defaults?{storyboardDefaultsRevision:defaults.revision}:{}),...old?.generationConfig,...p.generationConfig,autoReferenceExclusions:[],autoReferenceSignature:null,storyboardRemovedReferences:[],storyboardReferenceBaseline:undefined,referenceBindingMode:'storyboard',bindingIssue:'',storyboardPublicationId:payload.publicationId},manual:false};});
+  const rows=prompts.map(p=>{const old=previous.find(s=>s.sourcePromptId===p.id||s.id===p.id)||previous.find(s=>s.label===p.label);
+   const id=old?.id||(version===originalStoryboardVersion?p.id:'sbv:'+createHash('sha256').update(JSON.stringify([version,ep.id,p.id])).digest('hex'));
+   const defaults=settingsFor(ep,p.label,id),timed=restoreShotTiming({...p,sourcePromptId:p.id,sourceContent:p.content},version===originalStoryboardVersion?originalStoryboardSources(ep):ep.prompts);return {id,...(version!==originalStoryboardVersion||payload.workspaceVersionId?{storyboardVersionId:version}:{}),sourcePromptId:p.id,label:p.label,content:p.generationConfig?.bindingCompiledPrompt||p.content,sourceContent:p.content,...promptTimingMetadata(timed),storyboardPublicationId:payload.publicationId,generationConfig:{...defaults?.settings,...(defaults?{storyboardDefaultsRevision:defaults.revision}:{}),...old?.generationConfig,...p.generationConfig,autoReferenceExclusions:[],autoReferenceSignature:null,storyboardRemovedReferences:[],storyboardReferenceBaseline:undefined,referenceBindingMode:'storyboard',bindingIssue:'',storyboardPublicationId:payload.publicationId},manual:false};});
   if(rows.some(p=>retained.some(s=>s.id===p.id)))throw Object.assign(Error('发布的分镜编号重复'),{status:400});
   ep.storyboardPrompts=[...retained,...rows].sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
   ep.storyboardWorkspacePolicy='published';
@@ -177,4 +208,4 @@ function patchShot(episodes,payload) {
  }
  return finish();
 }
-module.exports={mergeDirectorEpisodes,patchShot};
+module.exports={mergeDirectorEpisodes,patchShot,workspaceForPayload};

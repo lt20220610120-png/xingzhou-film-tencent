@@ -1,4 +1,4 @@
-const {contextBridge,ipcRenderer,webUtils}=require('electron');
+const {contextBridge,ipcRenderer}=require('electron');
 function libtvInvoke(channel,payload,fallback='LibTV 操作未完成，请重试'){
  return ipcRenderer.invoke(channel,payload).catch(error=>{
   const message=String(error?.message||'').replace(/^(?:(?:Error invoking remote method '[^']+':|Error:)\s*)+/,'').trim();
@@ -18,7 +18,6 @@ contextBridge.exposeInMainWorld('xingzhou',{
  licenseAdmin:p=>ipcRenderer.invoke('license-admin',p),
  onLicenseState:callback=>{const listener=(_,value)=>callback(value);ipcRenderer.on('license-state',listener);return()=>ipcRenderer.removeListener('license-state',listener);},
  likeStatus:()=>ipcRenderer.invoke('like-status'),likePairing:()=>ipcRenderer.invoke('like-pairing'),likeBind:p=>ipcRenderer.invoke('like-bind',p),likeOpenProject:p=>ipcRenderer.invoke('like-open-project',p),likeExtensionFolder:()=>ipcRenderer.invoke('like-extension-folder'),
- adminWorkflowList:()=>ipcRenderer.invoke('admin-workflow-list'),adminWorkflowFolder:()=>ipcRenderer.invoke('admin-workflow-folder'),adminWorkflowCreate:p=>ipcRenderer.invoke('admin-workflow-create',p),adminWorkflowAction:p=>ipcRenderer.invoke('admin-workflow-action',p),adminWorkflowOpen:p=>ipcRenderer.invoke('admin-workflow-open',p),
  promptArtStatus:p=>ipcRenderer.invoke('prompt-art-status',p),promptArtLoad:p=>ipcRenderer.invoke('prompt-art-load',p),promptArtSave:p=>ipcRenderer.invoke('prompt-art-save',p),promptArtList:p=>ipcRenderer.invoke('prompt-art-list',p),promptArtImageInputs:p=>ipcRenderer.invoke('prompt-art-image-inputs',p),
  winAiOpen:p=>ipcRenderer.invoke('win-ai-open',p),winAiBounds:p=>ipcRenderer.invoke('win-ai-bounds',p),winAiClose:()=>ipcRenderer.invoke('win-ai-close'),winAiHide:()=>ipcRenderer.invoke('win-ai-hide'),
  onWinAiState:callback=>{const handler=(_event,value)=>callback(value);ipcRenderer.on('win-ai-state',handler);return()=>ipcRenderer.removeListener('win-ai-state',handler);},
@@ -67,9 +66,6 @@ contextBridge.exposeInMainWorld('xingzhou',{
  }),
  projectVideoDelete:p=>ipcRenderer.invoke('project-video-delete',p),
  projectVideoShare:p=>ipcRenderer.invoke('project-video-share',p),
- onProductionAgentTool:handler=>{const listener=(_,request)=>handler(request);ipcRenderer.on('production-agent-tool',listener);return()=>ipcRenderer.removeListener('production-agent-tool',listener);},onProductionChatDelta:handler=>{const listener=(_,payload)=>handler(payload);ipcRenderer.on('production-chat-delta',listener);return()=>ipcRenderer.removeListener('production-chat-delta',listener);},productionAgentToolResult:p=>ipcRenderer.invoke('production-agent-tool-result',p),
- productionWindowTicket:()=>ipcRenderer.invoke('production-window-ticket'),
- productionFilePaths:files=>Array.from(files||[]).map(file=>{try{return webUtils.getPathForFile(file);}catch{return '';}}),productionAttach:p=>ipcRenderer.invoke('production-attach',p),productionWork:p=>ipcRenderer.invoke('production-work',p),productionChat:p=>ipcRenderer.invoke('production-chat',p),productionTestTopaz:p=>ipcRenderer.invoke('production-testTopaz',p),productionPreflight:p=>ipcRenderer.invoke('production-preflight',p),productionStopChat:p=>ipcRenderer.invoke('production-stopChat',p),productionStop:p=>ipcRenderer.invoke('production-stop',p),productionList:()=>ipcRenderer.invoke('production-list'),productionSave:p=>ipcRenderer.invoke('production-save',p),productionChoose:p=>ipcRenderer.invoke('production-choose',p),productionAgentHelp:p=>ipcRenderer.invoke('production-agentHelp',p),productionDiscover:()=>ipcRenderer.invoke('production-discover'),productionConnect:p=>ipcRenderer.invoke('production-connect',p),productionAudit:p=>ipcRenderer.invoke('production-audit',p),productionVerify:p=>ipcRenderer.invoke('production-verify',p),productionImportVideo:p=>ipcRenderer.invoke('production-importVideo',p),productionArchive:p=>ipcRenderer.invoke('production-archive',p),productionPost:p=>ipcRenderer.invoke('production-post',p),productionPostStatus:p=>ipcRenderer.invoke('production-postStatus',p),productionOpen:p=>ipcRenderer.invoke('production-open',p),
  mediaGenerateImage:payload=>mediaInvoke('media-generate-image',payload),mediaGenerateVideo:payload=>mediaInvoke('media-generate-video',payload),
  mediaImportFile:kind=>ipcRenderer.invoke('media-import-file',kind),mediaImportFiles:kind=>ipcRenderer.invoke('media-import-files',kind),mediaExportFile:payload=>ipcRenderer.invoke('media-export-file',payload),
  onMediaTaskStatus:callback=>{const handler=(_event,data)=>callback(data);ipcRenderer.on('media-task-status',handler);return()=>ipcRenderer.removeListener('media-task-status',handler)},

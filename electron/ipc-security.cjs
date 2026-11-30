@@ -42,13 +42,13 @@ function safeExternalUrl(value) {
   return url.href;
 }
 function canvasPage(value){try{const url=new URL(value);return url.protocol==='xzapp:'&&url.host==='canvas'&&!url.username&&!url.password&&url.pathname==='/index.html';}catch{return false;}}
-function protectWindow(win, { entryFile,isDev,allowUrl,allowFrameUrl,openExternal,projectPopup }) {
+function protectWindow(win, { entryFile,isDev,allowUrl,allowFrameUrl,openExternal }) {
   const allowed=allowUrl || (url=>trustedPage(url,{entryFile,isDev}));
   const guard=(event,legacyUrl)=>{if(!allowed(event.url||legacyUrl))event.preventDefault();};
   win.webContents.on('will-navigate',guard);
   win.webContents.on('will-redirect',guard);
   win.webContents.on('will-frame-navigate',(event,legacyUrl,_isInPlace,legacyIsMainFrame)=>{const url=event.url||legacyUrl;const isMainFrame=event.isMainFrame??legacyIsMainFrame;const permitted=allowed(url)||(isMainFrame===false&&allowFrameUrl?.(url));if(!permitted)event.preventDefault();});
-  win.webContents.setWindowOpenHandler(details=>{if(projectPopup?.consume(details))return {action:'allow',overrideBrowserWindowOptions:{width:1360,height:900,minWidth:940,minHeight:660,autoHideMenuBar:true,backgroundColor:'#f7f6fc',webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}}};const {url}=details;try{const safe=safeExternalUrl(url);Promise.resolve(openExternal?.(safe)).catch(()=>{});}catch{}return {action:'deny'};});
+  win.webContents.setWindowOpenHandler(details=>{const {url}=details;try{const safe=safeExternalUrl(url);Promise.resolve(openExternal?.(safe)).catch(()=>{});}catch{}return {action:'deny'};});
   win.webContents.on('will-attach-webview',event=>event.preventDefault());
 }
 function ipcFailure(error){
