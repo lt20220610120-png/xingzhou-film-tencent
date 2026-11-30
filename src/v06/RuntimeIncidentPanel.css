@@ -1,0 +1,27 @@
+.admin-panel .admin-command-head .admin-workspace-tabs { flex-wrap: wrap; min-width: 0; overflow: visible; }
+.runtime-incidents-panel { display: grid; gap: 12px; color: var(--ui-ink-body); }
+.runtime-incidents-toolbar, .runtime-incidents-pages {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
+}
+.runtime-incidents-toolbar label { display: inline-flex; align-items: center; gap: 7px; margin: 0; }
+.runtime-incidents-toolbar button, .runtime-incidents-toolbar select, .runtime-incidents-pages button {
+  min-height: 36px; margin: 0; border-radius: 8px;
+}
+.runtime-incident-metrics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px;
+}
+.runtime-incident-metrics div {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 14px;
+  color: var(--ui-ink-secondary); background: white; border: 1px solid var(--brand-line); border-radius: 8px;
+}
+.runtime-incident-metrics strong { font-size: 18px; color: var(--ui-ink); }
+.runtime-incidents-panel table {
+  width: 100%; border-spacing: 0; border: 1px solid var(--brand-line); border-radius: 8px; background: white;
+  color: var(--ui-ink-body); text-align: left; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.runtime-incidents-panel th, .runtime-incidents-panel td {
+  padding: 8px 10px; border-bottom: 1px solid var(--brand-line); overflow-wrap: anywhere;
+}
+.runtime-incidents-panel th { color: var(--ui-ink); }
+.runtime-incidents-panel tr:last-child td { border-bottom: 0; }
+.runtime-incidents-panel td small { display: block; color: var(--ui-ink-secondary); }

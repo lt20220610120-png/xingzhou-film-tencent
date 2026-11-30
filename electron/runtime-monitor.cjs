@@ -1,12 +1,13 @@
-const {runtimeIncident,limitedReporter}=require('../cloud-backend/shared/runtime-incident.cjs');
+const {runtimeIncident,queuedReporter}=require('../cloud-backend/shared/runtime-incident.cjs');
 
 function desktopRuntimeMonitor({version,enabled,token,send}){
-  const report=limitedReporter(async incident=>{
-    const current=token();
-    if(current)await send(incident,current);
-  });
+  const report=queuedReporter(async ({incident,session})=>{
+    if(session===token())await send(incident,session);
+  },{parallel:3,capacity:32});
   return (surface,operation,{mode='unknown',status}={})=>{
-    if(enabled)report(runtimeIncident({operation,mode,status},surface,version));
+    if(!enabled)return;
+    const incident=runtimeIncident({operation,mode,status},surface,version),session=token();
+    if(incident&&session)report({incident,session});
   };
 }
 

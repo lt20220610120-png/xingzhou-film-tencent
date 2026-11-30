@@ -7,6 +7,7 @@ const account = { id: 'wave-three-isolated', username: 'qa', roles: ['creator', 
 const ep = { id: 'qa-episode', number: 1, episodeNumber: 1, title: '第1集', content: text, script: text, prompts: [{ id: 'qa-prompt', label: '1-1-1', sceneLabel: '1-1', content: '1-1-1\n测试场面' }], scenes: [], storyboards: [] };
 const director = { id: 'qa-director', name: '隔离导演剧本', masterScript: text, episodes: [ep] };
 const fixture = new URLSearchParams(location.search);
+if(fixture.has('non-admin'))account.isAdmin=false;
 const commercialFixture = fixture.has('commercial-polish');
 const draftFixture = fixture.has('jianying');
 if(fixture.has('long-selects'))ep.title='第1集｜隔离测试：婚礼直播、冷链基地与投资决策的完整集名测试';
@@ -15,7 +16,9 @@ const imageBatchFixture = fixture.has('asset-image-batch');
 const backgroundFixture = fixture.has('art-background');
 const preferenceFixture = fixture.has('asset-reference-preference')||imageBatchFixture;
 const shot = (label,ids) => ({label,generationConfig:{bindingAssetIds:ids}});
-const secondEpisode={...ep,id:'qa-episode-2',number:2,episodeNumber:2,title:'第2集',storyboardPrompts:[shot('2-1-1',['stamp','seal'])]};
+const secondText='第二集\n2-1 仓库 日 内\n甲：第二集隔离测试。';
+const secondEpisode={...ep,id:'qa-episode-2',number:2,episodeNumber:2,title:'第2集',content:secondText,script:secondText,
+  prompts:[],storyboardPrompts:[shot('2-1-1',['stamp','seal'])]};
 const preferenceEpisodes=[{...ep,storyboardPrompts:[shot('1-1-1',['truck','lamp','pen','archive']),shot('1-1-2',['pen'])]},secondEpisode];
 const storageMode=fixture.get('mode')==='local'?'local':'cloud';
 const project = { id: 'qa-project', name: '隔离协作项目', owner_name: 'qa', myRole: fixture.has('read-only')?'collaborator':'producer', storageMode, episodes: preferenceFixture?preferenceEpisodes:storyboard?.episodes || [ep], updated_at: '2026-11-23T00:00:00Z' };
@@ -68,6 +71,15 @@ const answers = {
   generationList: ({includeArchived}={})=>includeArchived?[]:jobs, generationClear: {removed:1,bytesFreed:0},
   localProjectHas: false,
 };
+if(fixture.has('runtime-incidents'))Object.assign(answers,{
+  adminRuntimeIncidents:({range,operation,page})=>{
+    if(!account.isAdmin)throw Error('需要管理员权限');
+    if(qa.monitorUnavailable)throw Error('运行故障记录暂时无法读取，请刷新重试');
+    const rows=operation==='save-conflict'?[]:[{operation:'libtv-submit',surface:'main',mode:'local',version:'2.8.213',status:503,
+      last10:5,total:7,firstAt:'2026-11-30T05:00:00.000Z',lastAt:'2026-11-30T06:00:00.000Z'}];
+    return {range,operation,page,pageSize:50,rows,total:rows.length?7:0,groups:rows.length,last10:rows.length?5:0};
+  },
+});
 if(preferenceFixture)Object.assign(answers,{
   collabListAssets:readPreferenceRows,
   artReviewLoadLocal:{episodes:{}},

@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('xingzhou',{
  authLogout:()=>ipcRenderer.invoke('auth-logout'),authUnlockRole:payload=>ipcRenderer.invoke('auth-unlock-role',payload),
  authSendEmailCode:payload=>ipcRenderer.invoke('auth-send-email-code',payload),authRecover:payload=>ipcRenderer.invoke('auth-recover',payload),
  adminListUsers:()=>ipcRenderer.invoke('admin-list-users'),adminDeleteUser:payload=>ipcRenderer.invoke('admin-delete-user',payload),adminSetBanned:payload=>ipcRenderer.invoke('admin-set-banned',payload),
+ adminRuntimeIncidents:filters=>ipcRenderer.invoke('admin-runtime-incidents',filters),
  adminCreateInvite:payload=>ipcRenderer.invoke('admin-create-invite',payload),adminListInvites:()=>ipcRenderer.invoke('admin-list-invites'),adminDisableInvite:payload=>ipcRenderer.invoke('admin-disable-invite',payload),
  generationImportEpisodeMedia:p=>ipcRenderer.invoke('generation-import-episode-media',p),
  generationImportEpisodeFiles:p=>ipcRenderer.invoke('generation-import-episode-files',p),

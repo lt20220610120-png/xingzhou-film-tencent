@@ -31,14 +31,30 @@ function collector(dsn,fetchFn){
   };
 }
 
-function createRuntimeMonitor({dsn,version,fetchFn=fetch}={}){
+function createRuntimeMonitor({dsn,version,incidents,fetchFn=fetch}={}){
   const send=collector(dsn,fetchFn);
-  if(!send)return {enabled:false,client:()=>{},cloud:()=>{}};
-  const report=limitedReporter(send);
+  if(!send&&!incidents?.report)return {enabled:false,client:()=>{},cloud:()=>{}};
+  const mirror=send?limitedReporter(send):null;
+  const sources=new Map();
+  const report=incident=>{if(incident){incidents?.report?.(incident);mirror?.(incident);}};
   return {
     enabled:true,
-    client:value=>{
-      if(value?.surface==='main'||value?.surface==='renderer')report(runtimeIncident(value,value.surface,value.version));
+    client:(value,accountId)=>{
+      if(value?.surface!=='main'&&value?.surface!=='renderer')return;
+      const incident=runtimeIncident(value,value.surface,value.version);
+      if(!incident)return;
+      // Limit authenticated telemetry producers in memory. No user identifiers enter storage.
+      if(incidents?.report&&accountId){
+        const now=Date.now();
+        if(sources.size>=5000&&!sources.has(accountId)){
+          for(const [id,entry] of sources)if(entry.until<=now)sources.delete(id);
+          if(sources.size>=5000)return;
+        }
+        let entry=sources.get(accountId);
+        if(!entry||entry.until<=now){entry={until:now+60000,count:0};sources.set(accountId,entry);}
+        if(++entry.count>60)return;
+      }
+      report(incident);
     },
     cloud:value=>report(runtimeIncident({...value,mode:'cloud'},'cloud',version)),
   };

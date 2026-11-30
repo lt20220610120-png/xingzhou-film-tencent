@@ -35,4 +35,21 @@ function limitedReporter(deliver,{now=Date.now,maxKeys=80,intervalMs=60000,maxIn
   };
 }
 
-module.exports={runtimeIncident,limitedReporter};
+function queuedReporter(deliver,{parallel=4,capacity=128}={}){
+  let active=0;
+  const queue=[];
+  function pump(){
+    while(active<parallel&&queue.length){
+      const item=queue.shift();
+      active++;
+      void Promise.resolve().then(()=>deliver(item)).catch(()=>{}).finally(()=>{active--;pump();});
+    }
+  }
+  return item=>{
+    if(!item||active+queue.length>=capacity)return;
+    queue.push(item);
+    pump();
+  };
+}
+
+module.exports={runtimeIncident,limitedReporter,queuedReporter,isIncidentOperation:operation=>operations.has(operation)};

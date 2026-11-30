@@ -5,6 +5,23 @@ import {resetBindingStorage} from './projectBindingCache.js';
 
 const job=(id,dependency=null)=>({asset:{id,name:id},dependency});
 const turn=()=>new Promise(setImmediate);
+
+test('clearing finished records leaves an active batch and its reservations intact',async()=>{
+ const activity=assetImageActivity('clear-finished','qa');
+ await activity.start([job('finished')],{label:'完成',generate:async()=>({url:'saved'})});
+ let finish;
+ const running=activity.start([job('busy')],{label:'生成中',generate:()=>new Promise(resolve=>{finish=resolve;})});
+ await turn();
+ const [finished,active]=activity.snapshot().batches;
+ activity.dismiss(active.id);
+ assert.equal(activity.snapshot().batches.length,2);
+ activity.dismiss(finished.id);
+ assert.deepEqual(activity.snapshot().batches.map(row=>row.id),[active.id]);
+ assert(activity.idsRef.current.has('busy'));
+ finish({url:'saved'}); await running;
+ activity.dismiss();
+ assert.deepEqual(activity.snapshot().batches,[]);
+});
 function mockGeneration() {
  const calls=[],waiting=new Map(),attachments=[];
  return {calls,attachments,

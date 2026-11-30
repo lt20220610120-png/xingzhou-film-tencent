@@ -10,6 +10,7 @@ const { handleAdminAction } = require('./admin.cjs');
 const { createCosSigner } = require('./cos.cjs');
 const { handleMediaAction } = require('./media.cjs');
 const {createRuntimeMonitor,cloudGatewayIncident}=require('./runtime-monitor.cjs');
+const {openRuntimeIncidents,incidentFilters}=require('./runtime-incidents.cjs');
 
 const PUBLIC_ACTIONS = new Set(['login', 'register', 'send-email-code', 'recover']);
 const LARGE_PROJECT_COMPRESSION = {
@@ -26,10 +27,13 @@ function acceptsEncoding(header, encoding) {
 function createServer(env = process.env, deps = {}) {
   const config = readConfig(env);
   const repository = deps.repository || createRepository(config.databaseUrl, {poolSize:config.poolSize});
-  const monitor=deps.runtimeMonitor||createRuntimeMonitor({dsn:env.RUNTIME_MONITOR_DSN,version:env.RUNTIME_MONITOR_VERSION});
   const licensing=repository.licenseState?require('./software-license-service.cjs').createLicenseService(repository):null;
   const licenseTraffic=new Map();
   const mailer = deps.mailer !== undefined ? deps.mailer : createMailer(env);
+  const incidents=deps.runtimeIncidents||(env.RUNTIME_INCIDENT_DASHBOARD==='1'?openRuntimeIncidents({
+    databaseUrl:config.databaseUrl,mailer,recipient:env.RUNTIME_INCIDENT_EMAIL,logger:deps.logger,
+  }):null);
+  const monitor=deps.runtimeMonitor||createRuntimeMonitor({dsn:env.RUNTIME_MONITOR_DSN,version:env.RUNTIME_MONITOR_VERSION,incidents});
   const cosSigner = deps.cosSigner !== undefined ? deps.cosSigner : createCosSigner(env);
   const smallMediaRelay = deps.smallMediaRelay || (cosSigner?.verifyProjectDownload && env.COS_SMALL_MEDIA_RELAY !== '0'
     ? require('./small-media-relay.cjs').createSmallMediaRelay({signer:cosSigner}) : null);
@@ -168,10 +172,18 @@ function createServer(env = process.env, deps = {}) {
           if (user.banned) return send({ status: 403, body: { error: '账号已被停用' } });
           authenticated=true;
           if(action==='runtime-incident'){
-            if(monitor.enabled)monitor.client(payload.incident);
+            if(monitor.enabled)monitor.client(payload.incident,user.id);
             return send({status:202,body:{ok:true}});
           }
           const license=licensing?await licensing.authorize(action,payload,bearer,user):null;
+          if(action==='admin-runtime-incidents'){
+            if(user.is_admin!==true)return send({status:403,body:{error:'需要管理员权限'}});
+            const filters=incidentFilters(payload);
+            try{
+              if(!incidents)throw Error();
+              return send({status:200,body:await incidents.list(filters)});
+            }catch{return send({status:503,body:{error:'运行故障记录暂时无法读取，请刷新重试'}});}
+          }
           if(licensing&&action.startsWith('admin-license-'))return send({status:200,body:await licensing.admin(action,payload,user)});
           if(Array.isArray(user.roles)&&user.roles.length===0&&!user.is_admin&&!user.is_producer&&!['logout','win-ai-entry','profile-update','unlock'].includes(action))return send({status:403,body:{error:'当前账号可使用 Win AI；影视工作权限需由管理员开通'}});
           if (action === 'logout') { await repository.deleteSession(tokenHash(bearer)); return send({ status: 200, body: { ok: true } }); }
@@ -231,14 +243,20 @@ function createServer(env = process.env, deps = {}) {
     server.on('listening',()=>{void clean();cleanupTimer=setInterval(clean,60000);cleanupTimer.unref();});
     server.on('close',()=>clearInterval(cleanupTimer));
   }
+  if(incidents?.close){
+    let timer;
+    server.on('listening',()=>{timer=setInterval(()=>void incidents.prune().catch(()=>{}),60*60*1000);timer.unref();});
+    server.on('close',()=>{clearInterval(timer);void incidents.close().catch(()=>{});});
+  }
+  server.runtimeMonitor=monitor;
   return server;
 }
 
 if (require.main === module) {
   const config = readConfig();
-  const monitor=createRuntimeMonitor({dsn:process.env.RUNTIME_MONITOR_DSN,version:process.env.RUNTIME_MONITOR_VERSION});
-  process.on('uncaughtExceptionMonitor',()=>monitor.cloud({operation:'uncaught'}));
-  createServer(process.env,{runtimeMonitor:monitor}).listen(config.port, '0.0.0.0', () => {
+  const server=createServer(process.env);
+  process.on('uncaughtExceptionMonitor',()=>server.runtimeMonitor.cloud({operation:'uncaught'}));
+  server.listen(config.port, '0.0.0.0', () => {
     process.stdout.write(`xingzhou-cloud-backend listening on ${config.port}\n`);
   });
 }

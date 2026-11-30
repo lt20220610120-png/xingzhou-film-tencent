@@ -445,6 +445,10 @@ ipcMain.handle('auth-unlock-role',(_,payload)=>accessService.unlock(payload));
 ipcMain.handle('auth-send-email-code',(_,payload)=>accessService.sendEmailCode(payload));
 ipcMain.handle('auth-recover',(_,payload)=>accessService.recover(payload));
 ipcMain.handle('admin-list-users',()=>accessService.adminListUsers());
+ipcMain.handle('admin-runtime-incidents',(_,filters)=>{
+ if(readCloudSession()?.account?.isAdmin!==true)throw Error('需要管理员权限');
+ return cloudGateway('admin-runtime-incidents',filters,accessService.token());
+});
 ipcMain.handle('admin-delete-user',(_,payload)=>accessService.adminDeleteUser(payload));
 ipcMain.handle('admin-set-banned',(_,payload)=>accessService.adminSetBanned(payload));
 ipcMain.handle('admin-create-invite',(_,payload)=>accessService.adminCreateInvite(payload));

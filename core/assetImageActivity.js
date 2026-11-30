@@ -82,6 +82,10 @@ export function assetImageActivity(projectId, accountId) {
    return batch.work;
   },
   stop(id){batches.get(id)?.stop();},
+  dismiss(id){
+   for(const [key,batch] of batches)if(!batch.status.running&&(id===undefined||id===key))batches.delete(key);
+   refreshBatches();
+  },
   pause(){
    const active=[...batches.values()].filter(batch=>batch.status.running);
    active.forEach(batch=>batch.stop());

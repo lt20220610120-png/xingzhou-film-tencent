@@ -11,6 +11,8 @@ npm test
 
 在空的隔离 PostgreSQL 数据库中用 `schema.sql` 初始化。已有部署按发布说明应用所需的 `migrations/` 脚本。运行 `npm start` 前按 `.env.example` 设置环境变量，真实值由服务环境管理。
 
+启用运行故障看板前应用 `migrations/20261130-runtime-incidents.sql`。设置 `RUNTIME_INCIDENT_DASHBOARD=1`、`RUNTIME_MONITOR_VERSION`，并将原告警收件人配置在 `RUNTIME_INCIDENT_EMAIL`。邮件复用业务 SMTP，故障只保存固定字段，保留 30 天。告警按发生端与操作分组，滚动 10 分钟累计 5 次，数据库保存 30 分钟的同类冷却。切换时备份后停用 GlitchTip 中对应旧规则，保留回环采集。管理员查询与采集通过现有网关。隔离 PostgreSQL 验证可用 `node scripts/verify-runtime-incidents-postgres.cjs`，数据库名须以 `xz_incidents_test_` 开头。
+
 ## 更新和回滚
 
 更新前备份当前运行的 `src/` 与 `shared/`。在隔离环境通过启动和接口验证后，把同一发布版本的两个目录一起切换，随后检查服务状态和 `/healthz`。应用更新失败时一起恢复备份的两个目录并重启服务。

@@ -380,12 +380,14 @@ const imageConcurrencyOptions = [1,2,3,4,6,8,12,16,24,0].map(n=><option key={n} 
 function AssetImageBatchProgress({batches,activity,canEdit}) {
   if(!batches.length)return null;
   return <div className="asset-image-batch-progress" aria-label="项目生图进度">
-    {batches.map(batch=><div className="asset-image-batch-progress-row" key={batch.id}>
-      <div role="status"><b>{batch.label}</b> · 已处理 {batch.completed}/{batch.total} · 未完成 {batch.failed+batch.remaining}{batch.remaining?`（${batch.remaining} 项未开始）`:''}{batch.stopping?' · 正在保存已提交结果':batch.running?' · 生成中':''}</div>
+    {batches.map(batch=><div className="asset-image-batch-progress-row" data-running={batch.running} key={batch.id}>
+      <div className="asset-image-batch-status" role="status"><b>{batch.label}</b><span>已处理 {batch.completed}/{batch.total} · 未完成 {batch.failed+batch.remaining}{batch.remaining?`（${batch.remaining} 项未开始）`:''}{batch.stopping?' · 正在保存':batch.running?' · 生成中':''}</span></div>
       {canEdit&&batch.running&&<button className="secondary" type="button" disabled={batch.stopping} onClick={()=>activity.stop(batch.id)}>停止后续生成</button>}
+      {!batch.running&&<button type="button" className="ghost asset-image-batch-dismiss" aria-label={`关闭${batch.label}记录`} title="关闭记录" onClick={()=>activity.dismiss(batch.id)}><X size={15}/></button>}
       {batch.error&&<div className="collab-error" role="alert">{batch.error}</div>}
       {!!batch.failures.length&&<details><summary>查看失败详情（{batch.failed}）</summary><ul>{batch.failures.map((row,index)=><li key={index}>{row.name} · {readableCloudError(row.error)}</li>)}</ul></details>}
     </div>)}
+    {batches.some(batch=>!batch.running)&&<button type="button" className="ghost asset-image-batch-clear" onClick={()=>activity.dismiss()}>清理已结束</button>}
   </div>;
 }
 const assetReferenceKey = (projectId, assetId, accountId) => `xz-asset-reference:${accountId||'local'}:${projectId}:${assetId}`;
@@ -1082,7 +1084,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
   const referencePreferenceTargets=selectedReferencePreferenceAssets(list,batchSelectedIds,generatingAssetIds);
 
   return (
-    <div ref={locator.root} className="collab-art art-workbench">
+    <div ref={locator.root} className="collab-art art-workbench art-episode-workbench">
       <div className="collab-episode-analysisbar">
         <div><b><Sparkles size={15}/> 第 {episode} 集增量美术</b></div>
         <button className="secondary" onClick={onOpenReview}><ClipboardCheck size={14}/>清单核实</button>
@@ -1104,10 +1106,12 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
         <div className="collab-art-head-right"><ProjectCompositionControl inline project={project} api={api} refresh={refresh} canEdit={canEdit} onProjectChange={onProjectChange}/><ModelSelect profiles={batchProfiles} value={batchProfileId} onChange={setBatchProfileId} label="批量生图模型"/><select className="batch-size-picker" aria-label="批量生成画幅" value={batchSize} onChange={event => setBatchSize(event.target.value)}>{batchFormats.map(format => <option key={format.value} value={format.size}>{format.label}</option>)}</select><select aria-label="本集图片并发数量" value={imageConcurrency} onChange={e=>setImageConcurrency(Number(e.target.value))}>{imageConcurrencyOptions}</select><button className="secondary" onClick={() => exportImages(episodeImages, `第${episode}集`)} disabled={!episodeImages.length}>导出本集图片（{episodeImages.length}）</button><button className="secondary" disabled={referencePreference.busy||!pendingEpisodeJobs.length} onClick={() => setBatchSelectedIds(current=>[...current.filter(id=>!pendingEpisodeJobs.some(asset=>asset.id===id)),...(allPendingSelected?[]:pendingEpisodeJobs.map(asset=>asset.id))])}>{allPendingSelected ? '取消全选' : '全选未生成'}</button><button className="primary" onClick={()=>generateBatch(false)} disabled={!selectedGenerationCount || !batchProfile || referencePreference.busy || !canEdit}>{`一键生成（${selectedGenerationCount}）`}</button></div>
       </div>
       {wholeModal}
-      {imageProgress}
       {exportError && <div className="collab-error">{exportError}</div>}
-      <AssetReferencePreferenceActions preference={referencePreference} category={category} selected={referencePreferenceTargets} assets={categoryAssets} generatingIds={generatingAssetIds}/>
-      <div className="art-workbench-subhead"><span>{ASSET_CATEGORIES[category]} · {categoryAssets.length} 项</span><AssetQuickNav entries={locations} locator={locator} /><input type="search" aria-label="搜索本集资产" placeholder="搜索资产名称" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+      <div className="asset-aux-toolbar">
+        <div className="art-workbench-subhead"><span>{ASSET_CATEGORIES[category]} · {categoryAssets.length} 项</span><AssetQuickNav entries={locations} locator={locator} /><input type="search" aria-label="搜索本集资产" placeholder="搜索资产名称" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+        <AssetReferencePreferenceActions preference={referencePreference} category={category} selected={referencePreferenceTargets} assets={categoryAssets} generatingIds={generatingAssetIds}/>
+      </div>
+      {imageProgress}
       <div className="collab-art-body art-workbench-rows">
         {list.map((selected, index) => <article ref={locator.register(selected.id)} tabIndex={-1} key={selected.id} className={`art-workbench-row ${batchSelectedIds.includes(selected.id) ? 'is-selected' : ''}`} aria-label={selected.name}>
           <AssetIdentity asset={selected} assets={assets} promptBinding={promptBinding} index={index} checked={batchSelectedIds.includes(selected.id)} onToggle={!canEdit||referencePreference.busy||assetSkipsReferenceImage(selected)?undefined:()=>setBatchSelectedIds(current=>current.includes(selected.id)?current.filter(id=>id!==selected.id):[...current,selected.id])} generating={generatingAssetIds.has(selected.id)} referencePreference={referencePreference.change} referencePreferenceDisabled={referencePreference.busy} />
@@ -1265,6 +1269,7 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
           </div>
         </div>
       </div>
+      <div className="asset-aux-toolbar">
       <div className="asset-category-batch-status">
         {showArchived ? (
           <span>历史资产仅供查看，返回已关联资产后可批量生成。</span>
@@ -1282,9 +1287,10 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
         {propComparison!=='all'&&<label><span className="art-review-sr-only">提示词条数</span><input type="number" aria-label="道具关联提示词条数" min="1" step="1" value={propThreshold} onChange={e=>setPropThreshold(e.target.value)}/><span>条</span></label>}
         <span role="status">{bindingLoading?'正在读取关联…':bindingError||promptBinding?.error?'关联读取失败，请刷新项目重试':propFiltering&&!Number.isSafeInteger(Number(propThreshold))||propFiltering&&Number(propThreshold)<1?'请输入正整数':`符合 ${eligibleAssets.length}/${categoryAssets.length} 项 · 未生成 ${pendingAssets.length} 项`}</span>
       </div>}
+      <AssetReferencePreferenceActions preference={referencePreference} category={category} selected={referencePreferenceTargets} assets={categoryAssets} batchBusy={batchBusy} generatingIds={generatingAssetIds}/>
+      </div>
       <AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit}/>
       {batchError&&<div className="collab-error" role="alert">{batchError}</div>}
-      <AssetReferencePreferenceActions preference={referencePreference} category={category} selected={referencePreferenceTargets} assets={categoryAssets} batchBusy={batchBusy} generatingIds={generatingAssetIds}/>
       <div className="art-workbench-subhead"><span>全剧{ASSET_CATEGORIES[category]} · {onlyMissing||propFiltering?`${displayAssets.length}/${categoryAssets.length}`:categoryAssets.length} 项<span className="art-workbench-caption">{category === 'character' ? '按人物定位，框内切换妆造' : '提示词与生成结果一一对应'}</span></span><div className="asset-view-filters"><button type="button" className={`secondary asset-missing-filter ${onlyMissing?'active':''}`} aria-pressed={onlyMissing} onClick={()=>setOnlyMissing(value=>!value)}>只看未生成（{pendingAssets.length}）</button><input type="search" aria-label="搜索全剧资产" placeholder="搜索角色、妆造或资产" value={search} onChange={(event) => setSearch(event.target.value)} /></div></div>
       {onlyMissing&&!showArchived&&<section className="asset-recovery-batch" aria-label="未生成图片批量恢复">
         <div className="asset-recovery-batch-heading"><div><strong>原图批量恢复</strong><small>{recoveryScope} · {recoveryPlan.targets.length} 项可恢复{recoveryPlan.busy.length?` · ${recoveryPlan.busy.length} 项处理中`:''}</small></div><div className="asset-recovery-batch-actions"><button className="secondary" disabled={!canEdit||batchBusy||!recoveryPlan.targets.length} onClick={recoverBatch}><RefreshCw size={14}/>一键重试原图（{recoveryPlan.targets.length}）</button><button className="secondary asset-recovery-abandon-all" disabled={!canEdit||batchBusy||!recoveryPlan.targets.length} onClick={abandonBatch}><Trash2 size={14}/>一键放弃旧结果（{recoveryPlan.targets.length}）</button></div></div>
