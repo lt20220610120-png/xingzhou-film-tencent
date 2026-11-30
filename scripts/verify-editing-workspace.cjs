@@ -195,6 +195,19 @@ app.whenReady().then(async()=>{
   await click('.editing-entries button','第2集 · 用于验证空时间轴的超长集名与完整素材放入0/0 镜头');
   await wait("document.querySelector('.editing-title strong').textContent.startsWith('第2集')&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
   const emptyRequest=currentRequest;
+  win.setContentSize(1280,900);win.show();
+  await wait('innerWidth===1280');
+  const compact=await run(`(()=>{
+   const stage=document.querySelector('.project-editing'),header=stage.querySelector('.editing-tools');
+   const title=stage.querySelector('.editing-title strong');
+   const buttons=[...header.querySelectorAll('button')].map(node=>node.getBoundingClientRect());
+   return {fits:stage.scrollWidth<=stage.clientWidth+1,aligned:buttons.every(rect=>Math.abs((rect.top+rect.height/2)-(buttons[0].top+buttons[0].height/2))<=1&&rect.right<=innerWidth),
+    long:title.title.length>14,titleVisible:title.clientWidth>20,
+    chat:Boolean(stage.querySelector('.editing-assistant')),cloud:Boolean(header.querySelector('button[aria-label="上传到云端"]'))};
+  })()`);
+  assert.deepEqual(compact,{fits:true,aligned:true,long:true,titleVisible:true,chat:true,cloud:true},
+   await run("JSON.stringify([...document.querySelectorAll('.editing-tools button')].map(node=>[node.textContent,node.getBoundingClientRect().toJSON()]))"));
+
   const lib=await controller.handle({...emptyRequest,action:'load'});
   await controller.handle({...emptyRequest,action:'place',materialId:lib.materials.find(row=>row.kind==='video').id});
   await click('.editing-entries button','第1集2/2 镜头');
@@ -218,6 +231,21 @@ app.whenReady().then(async()=>{
   console.log('PASS empty episode opened, one project video placed and re-opened');
   await click('.editing-entries button','第1集2/2 镜头');
   await wait("document.querySelector('.editing-title strong').textContent==='第1集'&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  await click('.collab-rail button','视频池');
+  await click('.collab-rail button','剪辑');
+  await click('.editing-tabs button','高光');
+  await click('.editing-entries button','隔离高光');
+  await wait("document.querySelector('.editing-title strong').textContent==='隔离高光'&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  await click('.editing-tabs button','精剪');
+  await click('.editing-fallback button','新建条目');
+  await run(`(()=>{
+   const input=document.querySelector('[role=dialog] input');
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'新建空工程');
+   input.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  await click('[role=dialog] button','添加');
+  await wait("document.querySelector('.editing-title strong').textContent==='新建空工程'&&!!document.querySelector('.editing-studio-frame[aria-label]')",30000);
+  console.log('PASS OpenFilm opens empty highlight and custom entries and 1280 cloud UI fits with both rails');
   await wait("!!document.querySelector('select[aria-label=\"项目提示词版本\"]')");
   await run("(()=>{const el=document.querySelector('select[aria-label=\"项目提示词版本\"]');const o=[...el.options].find(x=>x.value!==el.value);el.value=o.value;el.dispatchEvent(new Event('change',{bubbles:true}));})()");
   await wait("![...document.querySelectorAll('.editing-tabs button')].some(x=>x.textContent.includes('30 秒分集'))");
