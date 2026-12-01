@@ -29,7 +29,7 @@ test('加密不可用时不降级写明文，已有密文保留',t=>{
 test('临时断网保留加密会话；明确封禁/失效清理会话并撤销保护任务',async t=>{
  const dir=directory(t),storage=encryption(),store=createSessionStore(dir,storage),originalFetch=global.fetch;let revoked=0;
  t.after(()=>global.fetch=originalFetch);const service=createCloudAccessService(dir,{safeStorage:storage,onInvalidSession:()=>revoked++});
- store.write({token:'synthetic-unique-network-test'});global.fetch=async()=>new Response('unavailable',{status:503});assert.equal(await service.session(),null);assert.equal(service.token(),'synthetic-unique-network-test');assert.equal(revoked,0);
+ store.write({token:'synthetic-unique-network-test'});global.fetch=async()=>new Response('unavailable',{status:503});await assert.rejects(service.session(),{code:'CLOUD_SESSION_UNAVAILABLE'});assert.equal(service.token(),'synthetic-unique-network-test');assert.equal(revoked,0);
  global.fetch=async()=>Response.json({error:'账号停用'},{status:403});assert.equal(await service.session(),null);assert.equal(service.token(),'');assert.equal(revoked,1);
  store.write({token:'synthetic-banned-account-test'});global.fetch=async()=>Response.json({account:{id:'u',banned:true}});assert.equal(await service.session(),null);assert.equal(service.token(),'');
 });
@@ -41,7 +41,7 @@ test('a gateway 403 preserves the login screen account while protected requests 
  let revoked=0;
  global.fetch=async()=>new Response('<html>Forbidden</html>',{status:403});
  const service=createCloudAccessService(dir,{safeStorage:storage,onInvalidSession:()=>revoked++});
- assert.equal(await service.session(),null);
+ await assert.rejects(service.session(),{status:503,code:'CLOUD_SESSION_UNAVAILABLE'});
  assert.deepEqual(await service.session({allowForbiddenCached:true}),saved.account);
  assert.equal(service.token(),saved.token);
  assert.equal(revoked,0);
@@ -52,7 +52,7 @@ test('local projects may restore the cached account during a temporary project-c
  const dir=directory(t),storage=encryption(),store=createSessionStore(dir,storage),originalFetch=global.fetch;t.after(()=>global.fetch=originalFetch);
  const saved={token:'synthetic-cached-local',account:{id:'local-owner',username:'owner',isProducer:true}};store.write(saved);
  global.fetch=async()=>Response.json({error:'temporary'},{status:503});const service=createCloudAccessService(dir,{safeStorage:storage});
- assert.equal(await service.session(),null);assert.equal(await service.session({allowCached:async()=>false}),null);
+ await assert.rejects(service.session(),{code:'CLOUD_SESSION_UNAVAILABLE'});await assert.rejects(service.session({allowCached:async()=>false}),{code:'CLOUD_SESSION_UNAVAILABLE'});
  assert.deepEqual(await service.session({allowCached:async()=>true}),saved.account);
  global.fetch=async()=>Response.json({error:'revoked'},{status:401});assert.equal(await service.session({allowCached:async()=>true}),null);assert.equal(service.token(),'');
 });
@@ -61,5 +61,5 @@ test('cached local account is not restored after logout while the fallback permi
  const dir=directory(t),storage=encryption(),store=createSessionStore(dir,storage),originalFetch=global.fetch;t.after(()=>global.fetch=originalFetch);
  store.write({token:'synthetic-racing-local',account:{id:'local-owner'}});global.fetch=async()=>Response.json({error:'temporary'},{status:503});const service=createCloudAccessService(dir,{safeStorage:storage});
  let enter,release;const entered=new Promise(r=>enter=r),allowed=new Promise(r=>release=r);
- const pending=service.session({allowCached:async()=>{enter();await allowed;return true;}});await entered;await service.logout();release();assert.equal(await pending,null);assert.equal(service.token(),'');
+ const pending=service.session({allowCached:async()=>{enter();await allowed;return true;}});await entered;await service.logout();release();await assert.rejects(pending,{code:'ACCOUNT_CHANGED'});assert.equal(service.token(),'');
 });

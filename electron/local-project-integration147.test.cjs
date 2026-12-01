@@ -43,7 +43,7 @@ test('local project IPC uses current device session, still validates license and
  const event=()=>({sender:win.webContents,senderFrame:frame});let begin;const begun=new Promise(r=>begin=r);
  guard.handle('generation-submit',e=>new Promise((_resolve,reject)=>{begin();e.securitySignal.addEventListener('abort',()=>reject(Error('stopped')),{once:true});}));
  guard.handle('auth-logout',()=>{token='';});
- const pending=handlers.get('generation-submit')(event(),{projectId:'local-project',prompt:'fixture'});const rejected=assert.rejects(pending,/stopped/);await begun;await handlers.get('auth-logout')(event());await rejected;assert.equal(licenses,2);
+ const pending=handlers.get('generation-submit')(event(),{projectId:'local-project',prompt:'fixture'});const rejected=assert.rejects(pending,{code:"ACCOUNT_CHANGED",message:/任务已停止.*主动退出/});await begun;await handlers.get('auth-logout')(event());await rejected;assert.equal(licenses,2);
 });
 
 test('transport changes during migration can rebase only unchanged reference identities',async()=>{

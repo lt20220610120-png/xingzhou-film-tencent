@@ -65,10 +65,23 @@ function ipcFailure(error){
   ...(error?.beforeSubmission===true?{beforeSubmission:true}:{}),
   ...(typeof error?.generationJobId==='string'&&/^[a-f\d-]{36}$/i.test(error.generationJobId)?{generationJobId:error.generationJobId}:{})};
 }
+const identitySources={
+ 'auth-login':'主动登录','auth-register':'主动注册','auth-logout':'主动退出','auth-recover':'主动找回账号',
+ 'session-revoked':'云端会话已吊销','account-disabled':'云端账号已停用或封禁',
+};
+function accountChanged(source,stopped=false){
+ const message=stopped?'登录状态已变化，任务已停止':'登录状态已变化，请重新操作';
+ return Object.assign(new Error(identitySources[source]?`${message}（${identitySources[source]}）`:message),{status:401,code:'ACCOUNT_CHANGED'});
+}
 function createSecureIpc({ ipcMain,getWindow,entryFile,isDev,getAccessService,getLicenseClient=()=>null,getLocalAccount=async()=>null,onIdentityChange=()=>{},isStorageLocked=()=>false,structuredErrors=()=>false,onFailure=()=>{} }) {
-  let epoch=0,transitions=0,onlineWork=0,closing=false;const active=new Set();
-  const cancelActive=()=>{epoch++;for(const controller of active)controller.abort();};
-  const invalidate=()=>{cancelActive();onIdentityChange();};
+  let epoch=0,transitions=0,onlineWork=0,closing=false,lastIdentitySource;
+  const active=new Set();
+  const cancelActive=reason=>{epoch++;for(const controller of active)controller.abort(reason);};
+  const invalidate=source=>{
+    lastIdentitySource=source;
+    cancelActive(accountChanged(source,true));
+    onIdentityChange(source);
+  };
   return {
     invalidate,
     close(){closing=true;cancelActive();},
@@ -78,7 +91,8 @@ function createSecureIpc({ ipcMain,getWindow,entryFile,isDev,getAccessService,ge
       ipcMain.handle(channel,async(event,...args)=>{
         assertSender(event,getWindow(),{entryFile,isDev});validatePayload(channel,args[0]);
         if(closing)throw Error('软件正在退出');
-        if(identityChanges.has(channel)){transitions++;invalidate();}
+        const changingIdentity=identityChanges.has(channel);
+        if(changingIdentity){transitions++;invalidate(channel);}
         const expected=epoch;let controller;
         const online=onlineChannels.has(channel);
         if(online&&isStorageLocked())throw new Error('资料目录正在迁移，请完成后再生成');
@@ -88,20 +102,27 @@ function createSecureIpc({ ipcMain,getWindow,entryFile,isDev,getAccessService,ge
           if(onlineChannels.has(channel)) {
             if(transitions)throw new Error('账号正在切换，请稍后使用联网生成');
             const service=getAccessService(),token=service?.token();
-            const account=await getLocalAccount(channel,args[0]) || await service?.session();
-            if(expected!==epoch || !token || service.token()!==token)throw Object.assign(new Error('登录状态已变化，请重新操作'),{status:401,code:'ACCOUNT_CHANGED'});
-            if(!account?.id || account.banned===true){invalidate();throw Object.assign(new Error('请先登录有效账号，再使用联网生成'),{status:401});}
+            if(!token)throw Object.assign(new Error('请先登录有效账号，再使用联网生成'),{status:401});
+            const assertIdentity=()=>{if(expected!==epoch||service.token()!==token)throw accountChanged(lastIdentitySource);};
+            assertIdentity();
+            const local=await getLocalAccount(channel,args[0]);
+            assertIdentity();
+            const account=local||await service.session();
+            assertIdentity();
+            if(!account?.id || account.banned===true)throw Object.assign(new Error('请先登录有效账号，再使用联网生成'),{status:401});
             assertSender(event,getWindow(),{entryFile,isDev});
             controller=new AbortController();active.add(controller);event.securitySignal=controller.signal;
           }
           const result=await handler(event,...args);
-          if(controller && expected!==epoch)throw Object.assign(new Error('登录状态已变化，任务已停止'),{status:401,code:'ACCOUNT_CHANGED'});
+          if(controller && expected!==epoch)throw controller.signal.reason||accountChanged(lastIdentitySource,true);
           return result;
         } catch(error) {
+          if(online&&expected!==epoch)error=controller?.signal.reason?.code==='ACCOUNT_CHANGED'
+           ?controller.signal.reason:accountChanged(lastIdentitySource,Boolean(controller));
           try { onFailure(channel,args[0],error); } catch {}
           if(structuredErrors(channel))return ipcFailure(error);
           throw error;
-        } finally {if(online)onlineWork--;if(controller)active.delete(controller);if(identityChanges.has(channel)){transitions--;invalidate();}}
+        } finally {if(online)onlineWork--;if(controller)active.delete(controller);if(changingIdentity)transitions--;}
       });
     },
   };

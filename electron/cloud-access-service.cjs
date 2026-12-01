@@ -11,6 +11,15 @@ const { EDGE_FUNCTION_URL, gatewayUrls, IP_TLS_CA_FILE, IP_TLS_CERT_FINGERPRINT 
 let cloudFetch;
 function configureCloudFetch(fetcher){cloudFetch=fetcher;}
 const NETWORK_ERROR = '无法连接云端服务，请检查网络后重试';
+const sessionUnavailable = workBuddy => Object.assign(
+  new Error(workBuddy ? '暂时无法连接云端验证管理员身份，请重试' : '云端暂时无法核验登录状态，请稍后重试'),
+  {status:503,category:'unavailable',code:workBuddy?'WORKBUDDY_VERIFICATION_TEMPORARY':'CLOUD_SESSION_UNAVAILABLE'});
+const staleSession = () => Object.assign(new Error('登录状态已变化，请重新操作'),{status:401,code:'ACCOUNT_CHANGED'});
+const disabledAccount = (status,data) => status===403 &&
+  (data?.code==='ACCOUNT_BANNED' || /^账号(?:已(?:被)?)?(?:停用|封禁)[。！!]?$/.test(data?.error||''));
+const sessionLicenseError = (status,data) => status===403 &&
+  /^(?:请更新软件并完成设备激活|请安装最新版本后使用卡密|设备证明无效|设备挑战已过期或已使用，请重试|软件授权无效或已到期，请续卡或联系管理员)$/.test(data?.error||'');
+
 
 // 端点自动回退：域名被备案拦截时自动切到服务器 IP。
 // 一旦某个端点成功，就记住它，后续请求不再逐个重试。
@@ -158,10 +167,21 @@ async function performGateway(action, payload = {}, token = '', options = {}) {
         let data;try{data=text?JSON.parse(text):null;}catch{
           forbidden ||= response.status===403;
           const status=response.status;
-          throw Object.assign(new Error('云端返回异常，请稍后重试'),{status,transient:status<400||status===403||status>=500});
+          throw Object.assign(new Error('云端返回异常，请稍后重试'),{status,
+            ...(action==='session'&&status===401?{sessionRevoked:true}:{}),transient:status<400||status===403||status>=500});
         }
-        if (![502,503,504].includes(response.status)) activeUrl=url;
-        if(!response.ok)throw Object.assign(new Error(data?.error || `云端请求失败（${response.status}）`),{status:response.status,...(typeof data?.code==='string'?{code:data.code}:{}),transient:[502,503,504].includes(response.status)});
+        if(!response.ok){
+          const status=response.status;
+          const sessionResponse=action==='session',disabled=sessionResponse&&disabledAccount(status,data);
+          const licenseFailure=sessionResponse&&sessionLicenseError(status,data);
+          const edgeForbidden=sessionResponse&&status===403&&!disabled&&!licenseFailure;
+          forbidden ||= edgeForbidden;
+          const transient=[502,503,504].includes(status)||sessionResponse&&(status>=500||edgeForbidden);
+          if(!transient)activeUrl=url;
+          throw Object.assign(new Error(data?.error || `云端请求失败（${status}）`),{status,transient,
+            ...(typeof data?.code==='string'?{code:data.code}:{}),
+            ...(sessionResponse?{sessionRevoked:status===401,accountDisabled:disabled,sessionLicenseFailure:licenseFailure}:{})});
+        }
         activeUrl=url;return snapshots.resolve(snapshot,data);
       })();
       const deadline=new Promise((_,reject)=>{
@@ -198,38 +218,52 @@ function createCloudAccessService(userDataDir, options = {}) {
   let sessionEpoch = 0;
   const readSession = store.read;
   const writeSession = store.write;
-  const clearSession = () => {store.clear();options.onInvalidSession?.();};
+  const clearSession = reason => {sessionEpoch++;store.clear();options.onInvalidSession?.(reason);};
   const token = () => readSession()?.token || '';
   return {
     async session({allowCached,allowForbiddenCached=false,workBuddyVerification=false} = {}) {
-      const expectedEpoch = sessionEpoch;
-      const saved = readSession();
-      if (!saved?.token) return null;
+      const expectedEpoch=sessionEpoch,saved=readSession();
+      if(!saved?.token)return null;
+      const current=()=>expectedEpoch===sessionEpoch&&token()===saved.token;
+      const canRestore=typeof saved.account?.id==='string'&&Boolean(saved.account.id.trim())&&!saved.account.banned;
+      let response;
       try {
-        const r = await gateway('session', {}, saved.token, workBuddyVerification ? {timeoutMs:2500} : {});
-        if (sessionEpoch !== expectedEpoch || token() !== saved.token) return null;
-        const a = publicAccount(r.account);
-        if(!a?.id || a.banned){clearSession();return null;}
-        if (!workBuddyVerification) writeSession({ token: saved.token, account: a });
-        return a;
-      } catch (error) {
-        // Edge/WAF 403 responses do not establish application-level revocation.
-        if (sessionEpoch !== expectedEpoch || token() !== saved.token) return null;
-        const banned=error?.status===403&&(error.code==='ACCOUNT_BANNED'||/^账号(?:已(?:被)?)?(?:停用|封禁)[。！!]?$/.test(error.message));
-        if (error?.status===401||banned) { clearSession(); return null; }
-        if (workBuddyVerification && (error.transient || !error.status || error.status >= 500)) {
-          throw Object.assign(new Error('暂时无法连接云端验证管理员身份，请重试'),{code:'WORKBUDDY_VERIFICATION_TEMPORARY'});
+        response=await gateway('session',{},saved.token,workBuddyVerification?{timeoutMs:2500}:{});
+      } catch(error) {
+        if(!current())throw staleSession();
+        if(error.sessionRevoked||error.accountDisabled){
+          clearSession(error.accountDisabled?'account-disabled':'session-revoked');
+          return null;
         }
-        if (error?.status===403&&allowForbiddenCached&&!saved.account?.banned&&saved.account?.id) return saved.account;
-        if ((!error?.status || error.status >= 500) && !saved.account?.banned && saved.account?.id && await allowCached?.()) {
-          if (sessionEpoch === expectedEpoch && token() === saved.token) return saved.account;
+        if(error.sessionLicenseFailure||error.status&&!error.transient&&error.status<500)throw error;
+        if(!workBuddyVerification&&canRestore){
+          if(error.status===403&&allowForbiddenCached)return saved.account;
+          if(!error.status||error.status>=500){
+            const restore=await allowCached?.();
+            if(!current())throw staleSession();
+            if(restore)return saved.account;
+          }
         }
-        return null;
+        throw sessionUnavailable(workBuddyVerification);
       }
+      if(!current())throw staleSession();
+      const account=publicAccount(response?.account);
+      const id=account?.id;
+      if(typeof id!=='string'||!id.trim()||id!==id.trim()||canRestore&&saved.account.id!==id){
+        if(!workBuddyVerification&&canRestore){
+          const restore=await allowCached?.();
+          if(!current())throw staleSession();
+          if(restore)return saved.account;
+        }
+        throw sessionUnavailable(workBuddyVerification);
+      }
+      if(account.banned){clearSession('account-disabled');return null;}
+      if(!workBuddyVerification)writeSession({token:saved.token,account});
+      return account;
     },
     async updateProfile(payload){const expectedEpoch=sessionEpoch,saved=readSession();const r=await gateway('profile-update',payload,saved?.token||'');if(expectedEpoch!==sessionEpoch||token()!==saved?.token)throw new Error('登录状态已变化');const account=publicAccount(r.account);writeSession({...saved,account});return account;},
     async login(payload) { const expectedEpoch = ++sessionEpoch; const r = await gateway('login', payload); if (expectedEpoch !== sessionEpoch) throw new Error('登录已取消'); const a = publicAccount(r.account); writeSession({ token: r.token, account: a }); return a; },
-    async logout() { const s = readSession(); sessionEpoch++; clearSession(); if (s?.token) await gateway('logout', {}, s.token).catch(() => {}); return true; },
+    async logout() { const s = readSession(); clearSession('auth-logout'); if (s?.token) await gateway('logout', {}, s.token).catch(() => {}); return true; },
     async sendEmailCode(payload) { return gateway('send-email-code', payload); },
     async register(payload) { const expectedEpoch=++sessionEpoch;const r = await gateway('register', payload);if(expectedEpoch!==sessionEpoch)throw new Error('注册登录已取消');const a = publicAccount(r.account);writeSession({ token: r.token, account: a });return a; },
     async unlock(payload) { const expectedEpoch=sessionEpoch,saved=readSession();const r = await gateway('unlock', payload, saved?.token||'');if(expectedEpoch!==sessionEpoch||token()!==saved?.token)throw new Error('登录状态已变化');const a = publicAccount(r.account); writeSession({ token: r.token || saved.token, account: a }); return a; },

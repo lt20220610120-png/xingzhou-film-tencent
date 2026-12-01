@@ -12,6 +12,6 @@ test('a delayed session response cannot recreate a logged-out cloud session', as
   global.fetch = async (_url, options) => JSON.parse(options.body).action === 'session' ? new Promise((r) => { finish = () => r(reply({ account: { id: 'test-admin', is_admin: true } })); }) : reply({ ok: true });
   try {
     const service = createCloudAccessService(dir); const pending = service.session(); await new Promise(setImmediate); await service.logout(); finish();
-    assert.equal(await pending, null); assert.equal(fs.existsSync(file), false);
+    await assert.rejects(pending, {code:'ACCOUNT_CHANGED'}); assert.equal(fs.existsSync(file), false);
   } finally { global.fetch = realFetch; fs.rmSync(dir, { recursive: true, force: true }); }
 });

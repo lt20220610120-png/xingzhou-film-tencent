@@ -68,7 +68,7 @@ test('云端暂时不可用时 session 不删除本地 Token', async () => {
   https.request = () => { const request = new (require('node:events').EventEmitter)(); request.write = () => {}; request.end = () => queueMicrotask(() => request.emit('error', Object.assign(new Error('offline'), {code:'ECONNRESET'}))); request.destroy = error => queueMicrotask(() => request.emit('error', error)); return request; };
   global.fetch = async () => { const e = new Error('fetch failed'); e.cause = { code: 'ECONNRESET' }; throw e; };
   try {
-    assert.equal(await svc.createCloudAccessService(dir).session(), null);
+    await assert.rejects(svc.createCloudAccessService(dir).session(), {code:'CLOUD_SESSION_UNAVAILABLE'});
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'cloud-session.json'), 'utf8')).token, 'keep-me');
   } finally { global.fetch = realFetch; https.request = realRequest; fs.rmSync(dir, { recursive: true, force: true }); }
 });

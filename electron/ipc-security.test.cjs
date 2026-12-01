@@ -33,18 +33,19 @@ test('语音生成遵从账号和资料迁移门禁，退出会中止在途语�
  f.guard.handle('audio-generate',event=>new Promise((resolve,reject)=>{begin();event.securitySignal.addEventListener('abort',()=>reject(Error('audio aborted')),{once:true});}));
  f.guard.handle('auth-logout',()=>true);
  const running=f.handlers.get('audio-generate')(f.event(),{endpoint:'http://127.0.0.1:7891/v1'});
- const rejected=assert.rejects(running,/audio aborted/);await begun;await f.handlers.get('auth-logout')(f.event());await rejected;
+ const rejected=assert.rejects(running,/任务已停止.*主动退出/);await begun;await f.handlers.get('auth-logout')(f.event());await rejected;
 });
 test('有效账号允许生成，退出使在途请求收到中止信号，旧验证结果不能启动新请求',async()=>{
  let token='valid',resolveSession;const service={token:()=>token,session:async()=>({id:'u',banned:false})};const f=fixture(service);
  let begin;const begun=new Promise(resolve=>begin=resolve);
  f.guard.handle('ai-chat',event=>new Promise((resolve,reject)=>{begin();event.securitySignal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true})}));
  f.guard.handle('auth-logout',()=>{token='';return true});
- const running=f.handlers.get('ai-chat')(f.event(),{});const rejected=assert.rejects(()=>running,/aborted/);await begun;
+ const running=f.handlers.get('ai-chat')(f.event(),{});const rejected=assert.rejects(()=>running,/任务已停止.*主动退出/);await begun;
  await f.handlers.get('auth-logout')(f.event());await rejected;
- token='valid';service.session=()=>new Promise(resolve=>resolveSession=resolve);
+ let sessionStarted;const started=new Promise(resolve=>sessionStarted=resolve);
+ token='valid';service.session=()=>new Promise(resolve=>{resolveSession=resolve;sessionStarted();});
  const pending=f.handlers.get('ai-chat')(f.event(),{});const denied=assert.rejects(()=>pending,/状态已变化/);
- await f.handlers.get('auth-logout')(f.event());resolveSession({id:'u'});await denied;
+ await started;await f.handlers.get('auth-logout')(f.event());resolveSession({id:'u'});await denied;
 });
 test('封禁和失效账号不能生成，非法参数不会到达服务端',async()=>{
  let calls=0;const f=fixture({token:()=> 'valid',session:async()=>{calls++;return {id:'u',banned:true}}});f.guard.handle('media-generate-image',()=>assert.fail('must not run'));
@@ -73,5 +74,5 @@ test('本机 Codex 模型目录遵从账号门禁并在退出时取消连接',as
  const denied=fixture();denied.guard.handle('codex-local-catalog',()=>assert.fail('must not read account'));await assert.rejects(denied.handlers.get('codex-local-catalog')(denied.event()),/登录/);
  const f=fixture({token:()=> 'valid',session:async()=>({id:'u'})});let begin;const begun=new Promise(resolve=>begin=resolve);
  f.guard.handle('codex-local-catalog',event=>new Promise((resolve,reject)=>{begin();event.securitySignal.addEventListener('abort',()=>reject(Error('catalog aborted')),{once:true});}));f.guard.handle('auth-logout',()=>true);
- const running=f.handlers.get('codex-local-catalog')(f.event());const rejected=assert.rejects(running,/catalog aborted/);await begun;await f.handlers.get('auth-logout')(f.event());await rejected;
+ const running=f.handlers.get('codex-local-catalog')(f.event());const rejected=assert.rejects(running,/任务已停止.*主动退出/);await begun;await f.handlers.get('auth-logout')(f.event());await rejected;
 });
