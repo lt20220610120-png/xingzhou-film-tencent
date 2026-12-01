@@ -129,6 +129,16 @@ app.whenReady().then(async()=>{
   assert.equal(await run("document.body.innerText.includes('分析暂停')"),false);
   assert.deepEqual(await run('waveThree.backgroundCalls'),[]);
 
+  await run(`(()=>{const select=document.querySelector('select[aria-label="美术分析方式"]');select.value='guided';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait("waveThree.backgroundCheckpoint().workflow==='guided'");
+  await run("waveThree.backgroundMode='success'");
+  await click('.collab-analyze-btn','生成第 1 集');
+  await wait("waveThree.backgroundCheckpoint().analysisRun?.status==='awaiting-review'");
+  assert.deepEqual(await run('waveThree.episodeCalls.map(row=>row.n)'),[1]);
+  await open('local','&persist-art-run');
+  await wait("document.querySelector('.collab-analyze-btn')?.textContent.includes('等待核实第 1 集')");
+  assert.equal(await run("document.body.innerText.includes('分析暂停')"),false);
+
   for(const width of [1280,1600,1920]){
    win.setContentSize(width,920);
    await win.loadURL(url+'scripts/fixtures/wave-three-ui.html?admin-role-list');
@@ -153,7 +163,7 @@ app.whenReady().then(async()=>{
   assert.equal(await run("document.querySelector('#app-sidebar').textContent.includes('管理后台')"),false);
   assert.equal(await run("Boolean(document.querySelector('.admin-panel'))"),false);
   assert.deepEqual(external,[]);
-  console.log(JSON.stringify({widths:[1280,1600,1920],adminTabs:4,mixedRoles:48,backgroundErrors:true,manualBackground:true,invalidInventoryStop:true,successfulResume:true,automaticRetry:true,stopDuringRetry:true,localPendingAfterReopen:true,stoppedAfterReopen:true,paidCalls:0}));
+  console.log(JSON.stringify({widths:[1280,1600,1920],adminTabs:4,mixedRoles:48,backgroundErrors:true,manualBackground:true,invalidInventoryStop:true,successfulResume:true,automaticRetry:true,stopDuringRetry:true,localPendingAfterReopen:true,stoppedAfterReopen:true,guidedAfterReopen:true,paidCalls:0}));
  }catch(error){
   console.error(error);
   if(win&&!win.isDestroyed())console.error(await win.webContents.executeJavaScript('document.body.innerText.slice(0,2300)').catch(()=>null));
