@@ -102,6 +102,33 @@ app.whenReady().then(async()=>{
   assert.match(await run('document.body.innerText'),/本机已保存 0 集候选清单/);
   assert.deepEqual(await run('waveThree.attemptedPaid'),[]);
 
+  await open('cloud','&persist-art-run');
+  await run("waveThree.backgroundMode='success';waveThree.voiceMode='invalid'");
+  await start();
+  const localNotice="document.body.innerText.includes('本轮分析已跑完 · 尚有局部待核对／待补项')";
+  const localError="document.querySelector('.art-config-execution [role=alert]')?.textContent.includes('第 2 集对白待核对')";
+  await wait(localNotice+' && '+localError);
+  assert.deepEqual(await run('waveThree.voiceCalls'),[2,2]);
+  assert.equal(await run("document.body.innerText.includes('分析暂停')"),false);
+  await open('cloud','&persist-art-run');
+  await wait(localNotice+' && '+localError);
+  assert.equal(await run("document.body.innerText.includes('分析暂停')"),false);
+  await start();
+  await wait("waveThree.backgroundCheckpoint().analysisRun?.status==='complete'");
+  assert.deepEqual(await run('waveThree.voiceCalls'),[2]);
+  assert.deepEqual(await run('waveThree.episodeCalls'),[]);
+
+  await open('local','&persist-art-run');
+  await run("waveThree.backgroundMode='success';waveThree.backgroundRetries=1");
+  await start();
+  await wait("document.querySelector('.art-config-status [role=status]')?.textContent.includes('自动重试')");
+  await click('.collab-analysis-actions button','停止分析');
+  await wait("waveThree.backgroundCheckpoint().analysisRun?.status==='stopped'");
+  await open('local','&persist-art-run');
+  await wait("document.body.innerText.includes('分析已停止，已完成清单已保存')");
+  assert.equal(await run("document.body.innerText.includes('分析暂停')"),false);
+  assert.deepEqual(await run('waveThree.backgroundCalls'),[]);
+
   for(const width of [1280,1600,1920]){
    win.setContentSize(width,920);
    await win.loadURL(url+'scripts/fixtures/wave-three-ui.html?admin-role-list');
@@ -126,7 +153,7 @@ app.whenReady().then(async()=>{
   assert.equal(await run("document.querySelector('#app-sidebar').textContent.includes('管理后台')"),false);
   assert.equal(await run("Boolean(document.querySelector('.admin-panel'))"),false);
   assert.deepEqual(external,[]);
-  console.log(JSON.stringify({widths:[1280,1600,1920],adminTabs:4,mixedRoles:48,backgroundErrors:true,manualBackground:true,invalidInventoryStop:true,successfulResume:true,automaticRetry:true,stopDuringRetry:true,paidCalls:0}));
+  console.log(JSON.stringify({widths:[1280,1600,1920],adminTabs:4,mixedRoles:48,backgroundErrors:true,manualBackground:true,invalidInventoryStop:true,successfulResume:true,automaticRetry:true,stopDuringRetry:true,localPendingAfterReopen:true,stoppedAfterReopen:true,paidCalls:0}));
  }catch(error){
   console.error(error);
   if(win&&!win.isDestroyed())console.error(await win.webContents.executeJavaScript('document.body.innerText.slice(0,2300)').catch(()=>null));

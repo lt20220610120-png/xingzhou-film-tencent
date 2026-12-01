@@ -22,6 +22,28 @@ function stageOf(item,scene){
  }
  return stage;
 }
+// Keep the same turn and speaker. Harmless punctuation variants and
+// horizontal spacing may change, but parentheses and line breaks carry meaning.
+const dialogueCharacter=char=>/[\t \u00a0\u3000]/.test(char)?'':/[：:]/.test(char)?':':/[「」『』“”＂"]/.test(char)?'"':/[‘’＇']/.test(char)?"'":char;
+const comparableDialogue=value=>[...value].map(dialogueCharacter).join('');
+function sourceDialogue(scene,name,quote,evidence){
+ if(!name||!quote||!evidence||/[\r\n]/.test(evidence)||/[\r\n]/.test(quote))return null;
+ const excerpt=comparableDialogue(evidence),needle=comparableDialogue(quote).replace(/^["']|["']$/g,'');
+ if(!needle||!excerpt.includes(needle))return null;
+ for(const turn of explicitDialogueLines(scene.source)){
+  if(characterVoiceKey(turn.name)!==name||!comparableDialogue(turn.evidence).startsWith(excerpt))continue;
+  const startOfQuote=turn.evidence.lastIndexOf(turn.quote);
+  const prefixLength=comparableDialogue(turn.evidence.slice(0,startOfQuote)).length;
+  if(startOfQuote<0||!excerpt.slice(prefixLength).includes(needle)||nonDialogueVoiceLabel.test(turn.quote.match(/^\s*[（(][^）)]*[）)]/)?.[0]||''))continue;
+  const content=comparableDialogue(turn.quote);
+  const start=content.indexOf(needle);
+  if(start<0)continue;
+  let index=0;const offsets=[];
+  for(let i=0;i<turn.quote.length;i++){if(dialogueCharacter(turn.quote[i]))offsets[index++]=i;}
+  return {quote:turn.quote.slice(offsets[start],offsets[start+needle.length-1]+1),evidence:turn.evidence};
+ }
+ return null;
+}
 export function validateEpisodeVoices(episode,scenes,data){
  if(!Array.isArray(data?.scenes)||data.scenes.length!==scenes.length)throw Error('语音读取未完整覆盖本集场景');
  const seen=new Set();
@@ -34,10 +56,10 @@ export function validateEpisodeVoices(episode,scenes,data){
    if(['thought','narration','voiceover','offscreen'].includes(item.kind))continue;
    if(item.kind!=='dialogue')throw Error('对白类型缺失或无效');
    const name=characterVoiceKey(item.name),quote=String(item.quote||'').trim(),evidence=String(item.evidence||'').trim();
-   if(!name||!quote||!evidence||!scene.source.includes(evidence)||!evidence.includes(quote)||!evidence.includes(name))throw Error('对白缺少人物及逐字原文依据');
-   if(nonDialogueVoiceLabel.test(evidence.slice(0,evidence.indexOf(quote))))continue;
+   const source=sourceDialogue(scene,name,quote,evidence);
+   if(!source)throw Error('对白缺少人物及逐字原文依据');
    const appearancesForName=appearances.filter(a=>a.name===name),knownStages=[...new Set(appearancesForName.map(a=>a.ageStage))];if(item.ageStage&&knownStages.length===1&&knownStages[0]!==item.ageStage)throw Error('讲话人物年龄阶段与本场人物依据不一致');const resolved=item.ageStage?item:knownStages.length===1?{...item,ageStage:knownStages[0],ageEvidence:appearancesForName[0].ageEvidence}:item;const ageStage=stageOf(resolved,scene),key=voiceIdentity(name,ageStage),instructions='',language=String(item.language||'').trim();
-   if(!speakers.some(s=>s.key===key))speakers.push({key,name,ageStage,ageEvidence:item.ageEvidence||'',quote,evidence,kind:'dialogue',instructions,language,stageReady:Boolean(item.ageStage||knownStages.length===1)});
+   if(!speakers.some(s=>s.key===key))speakers.push({key,name,ageStage,ageEvidence:item.ageEvidence||'',...source,kind:'dialogue',instructions,language,stageReady:Boolean(item.ageStage||knownStages.length===1)});
   }
   return {sceneId:scene.id,speakers,appearances};
  });
@@ -49,7 +71,7 @@ export function projectVoiceRoster(project,ledger={}){
  const ensure=(name,stage,description='')=>{const key=voiceIdentity(name,stage);if(!characters.has(key))characters.set(key,{key,name,characterName:name,ageStage:stage,description,episodes:[],sceneIds:[],speakingSceneIds:[],quote:'',instructions:'',language:'Chinese',evidence:''});const c=characters.get(key);if(!c.description&&description)c.description=description;return c;};
  for(const ep of episodes){
   const record=ledger.episodes?.[ep.episodeNumber];if(record?.sourceContent!==String(ep.content||''))continue;
-  const current=record.voiceAnalysis?.sourceContent===String(ep.content||'');if(current&&record.voiceAnalysis.schema>=2&&record.voiceAnalysis.prepared)read++;
+  const current=!record.voiceError&&record.voiceAnalysis?.sourceContent===String(ep.content||'');if(current&&record.voiceAnalysis.schema>=2&&record.voiceAnalysis.prepared)read++;
   for(const scene of record.scenes||[]){
    validScenes.add(scene.id);const analysis=current?record.voiceAnalysis.scenes.find(s=>s.sceneId===scene.id):null;
    for(const item of scene.items||[]){

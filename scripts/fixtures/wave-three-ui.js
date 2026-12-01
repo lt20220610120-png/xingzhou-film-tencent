@@ -240,20 +240,22 @@ if(adminFixture){
  });
 }
 if(backgroundFixture){
-  let checkpoint={episodes:{}};
-  qa.backgroundCalls=[];qa.episodeCalls=[];qa.inventoryMode='success';qa.transientInventory=0;qa.backgroundRetries=0;
+  const persist=fixture.has('persist-art-run'),storageKey='isolated-art-run:'+String(fixture.get('mode'));
+  let checkpoint=persist?JSON.parse(sessionStorage.getItem(storageKey)||'{"episodes":{}}'):{episodes:{}};
+  qa.backgroundCalls=[];qa.voiceMode='success';qa.voiceCalls=[];qa.episodeCalls=[];qa.inventoryMode='success';qa.transientInventory=0;qa.backgroundRetries=0;
   qa.backgroundCheckpoint=()=>checkpoint;
   qa.backgroundMode='fail';
   Object.assign(answers,{
     artReviewLoadLocal:()=>checkpoint,
-    artReviewSaveLocal:({data})=>{checkpoint=structuredClone(data);},
+    artReviewSaveLocal:({data})=>{checkpoint=structuredClone(data);if(persist)sessionStorage.setItem(storageKey,JSON.stringify(checkpoint));},
     collabUpdateProject:({updates})=>Object.assign(project,updates),
     aiChat:p=>{
       if(!p.artBackground){
        const text=p.messages.map(m=>m.content).join('\n');
        const n=Number(text.match(/当前输出只包含第(\d+)集/)?.[1]);
        if(!n&&text.includes('你是剧本场记')){
-        const data=JSON.parse(p.messages[1].content);
+        const data=JSON.parse(p.messages[1].content);qa.voiceCalls.push(data.episodeNumber);
+        if(qa.voiceMode==='invalid'&&data.episodeNumber===2)return '对白回包缺少合法 JSON';
         return JSON.stringify({scenes:data.scenes.map(scene=>({sceneId:scene.sceneId,speakers:[]}))});
        }
        if(!n)throw Error('隔离验收：未配置此分析请求');
@@ -262,7 +264,7 @@ if(backgroundFixture){
        if(n===2&&qa.transientInventory>0){qa.transientInventory--;return {ok:false,httpStatus:502,error:'WorkBuddy · 模拟上游不可用'};}
        if(qa.inventoryMode==='unauthorized'&&n===2)return {ok:false,httpStatus:401,error:'模拟模型密钥不可用'};
        return {ok:true,output:`### 第${n}集\n人物：\n- 无\n场景：\n- 【码头】日间木栈桥与仓库。\n道具：\n- 无\n【逐场资产对应表】\n`+
-        JSON.stringify({scenes:[{sceneId:n+'-1',assets:[{category:'scene',name:'【码头】'}],speakers:[]}]})};
+        JSON.stringify({scenes:[{sceneId:n+'-1',assets:[{category:'scene',name:'【码头】'}],...(persist&&n===2?{}:{speakers:[]})}]})};
       }
       const input=JSON.parse(p.messages[1].content);
       qa.backgroundCalls.push({input,correction:p.messages[0].content.includes('纠偏')});

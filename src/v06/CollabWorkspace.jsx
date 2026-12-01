@@ -30,10 +30,10 @@ import {assetHasAdoptedImage,assetSkipsReferenceImage} from '../../core/assetRef
 import {runContinuousArtAnalysis} from '../../core/artContinuousAnalysis.js';
 import {getPromptDistributionService} from '../../core/promptDistributionService.js';
 import {getArtDistributionController} from '../../core/artAnalysisPipeline.js';
+import {artAnalysisRunView} from '../../core/artAnalysisStatus.js';
 import {cancelArtModelJob} from '../../core/artModelQueue.js';
 import AssetSceneLinks from './AssetSceneLinks.jsx';
 import {getArtReviewStore,summarizeArtReview} from '../../core/artReviewPersistence.js';
-import {artReviewFailureSummary} from '../../core/artReviewBatch.js';
 import {projectPublishedReviewAssets,completedReviewPrompt} from '../../core/artReview.js';
 import ArtReviewSection from './ArtReviewSection.jsx';
 import EpisodeIdentityPanel from './EpisodeIdentityPanel.jsx';
@@ -88,7 +88,6 @@ function currentAnalysisJob(key){
  return {...active[0],status:active.some(j=>j.status==='running')?'running':'stopping',activeEpisodes:[...new Set(active.flatMap(j=>j.activeEpisodes||[]))],notice:active.map(j=>j.notice).filter(Boolean).join('；'),jobs:active};
 }
 const analysisJobKey = (accountId,projectId) => `${accountId||'local'}:${projectId}`;
-const artSyncNotice = result => `本机已保存 ${result.completed} 集候选清单；${result.published} 集已发布${result.pending?`；${result.pending} 集有本地未发布内容`:''}。`;
 const fmtTime = (v) => { try { return new Date(v).toLocaleString('zh-CN', { hour12: false }); } catch { return v || '—'; } };
 
 const runAnalysis = args => runContinuousArtAnalysis(args);
@@ -120,10 +119,7 @@ function useCollabAnalysisJob(project,api,accountId,assets=[]) {
       const old=currentAnalysisJob(key);
       if(old?.syncing||['running','stopping'].includes(old?.status))return;
       const summary=summarizeArtReview(ledger,project);
-      const savedRun=ledger.analysisRun,backgroundError=savedRun?.backgroundError||'';
-      const error=old?.error||savedRun?.error||backgroundError||artReviewFailureSummary(summary.syncErrors);
-      const paused=Boolean(error)&&savedRun?.status!=='pending';
-      collabAnalysisJobs.set(key,{...old,...summary,backgroundError,status:paused?'paused':summary.pending?'pending':summary.workflow?.phase==='complete'?'completed':'idle',notice:artSyncNotice(summary),error});update();
+      collabAnalysisJobs.set(key,{...old,...summary,...artAnalysisRunView(summary,ledger.analysisRun)});update();
     }).catch(error=>{if(!cancelled){collabAnalysisJobs.set(key,{status:'failed',error:error.message});update();}});
     return () => {cancelled=true;unsubscribe();window.removeEventListener('xingzhou-art-analysis-change',progress);};
   }, [active,projectId,accountId,api,project.analysis_progress]);
@@ -138,7 +134,7 @@ async function startCollabArtAnalysis({ project, assets, genre, profile, api, re
   if (!profile) throw new Error('请选择一个已配置的大语言模型');
   if (!profile.model?.trim()) throw new Error('当前模型配置缺少模型名称，请到「API 接口」编辑后保存模型名称');
   const allEpisodes = analysisEpisodes(project.episodes,targetEpisodeNumbers);
-  if (!allEpisodes.length) throw new Error('没有识别到可分析的剧本分集，请先添加剧本分集');
+  if (!allEpisodes.length&&!inspectCollabEpisodes(project.episodes).error) throw new Error('没有识别到可分析的剧本分集，请先添加剧本分集');
   const scope = targetEpisodeNumbers?.length ? `第 ${targetEpisodeNumbers.join('、')} 集` : '全部分集';
   const job = { status: 'running', error: '', notice: `${scope}美术分析准备中…`, cancelled: false, taskId: '', targetEpisodeNumbers,activeEpisodes:[] };
   const retries=new Map();
@@ -153,18 +149,14 @@ async function startCollabArtAnalysis({ project, assets, genre, profile, api, re
     const result = await runAnalysis({ project, genre, profile, api, job, manualBackground,
       targetEpisodeNumbers, existingAssets: assets, force, mapOnly, focusItem, detailsOnly, accountId,
       pipeline:true,onPublished:published=>window.dispatchEvent(new CustomEvent('xingzhou-storyboard-published',{detail:{accountId,project:published}})),onBindingSaved:data=>notifyBindingSaved(project.id,accountId,data),onProgress: () => analysisChanged(key) });
-    job.status = job.cancelled ? 'stopped' : result.associationPending ? 'pending' : result.errors?.length ? 'paused' : result.workflow?.phase==='review' ? 'awaiting-review' : 'completed'; job.taskId = '';
-    Object.assign(job,result);job.notice = job.cancelled?'分析已停止，已完成清单已保存':result.automaticPublication&&!result.automaticPublication.remaining&&!result.errors?.length?`全剧 ${result.automaticPublication.published} 条提示词已自动核实发布`:`${artSyncNotice(result)} ${result.workflow?.message||''}`;job.error=!job.cancelled&&result.errors?.length?(result.associationPending?'关联未完成 · ':'分析暂停 · ')+result.errors[0]:'';
+    Object.assign(job,result,artAnalysisRunView(result,result.analysisRun));job.taskId='';
   } catch (error) {
     job.taskId = '';
-    if (job.cancelled&&!job.pipelineFailure || String(error.message || '').includes('任务已停止')) {
-      job.status = 'stopped'; job.error = ''; job.notice = '分析已停止，已完成片段已保存；继续时不会重复付费。';
-    } else {
-      job.backgroundError=error.code==='ART_BACKGROUND_INCOMPLETE'?readableCloudError(error):'';
-      const ledger=getArtReviewStore({api,projectId:project.id,accountId}).snapshot();
-      job.status='paused';job.error=ledger.analysisRun?.error||job.backgroundError||`分析暂停 · ${readableCloudError(error)}`;
-      job.notice=artSyncNotice(summarizeArtReview(ledger,project));
-    }
+    const ledger=getArtReviewStore({api,projectId:project.id,accountId}).snapshot();
+    const stopped=job.cancelled&&!job.pipelineFailure;
+    const fallback=stopped?{status:'stopped'}:{status:'paused',error:readableCloudError(error),
+      backgroundError:error.code==='ART_BACKGROUND_INCOMPLETE'?readableCloudError(error):''};
+    Object.assign(job,artAnalysisRunView(summarizeArtReview(ledger,project),error.analysisRun||fallback));
   }
   runs.delete(job);collabAnalysisJobs.set(key,job);analysisChanged(key);return job;
 }

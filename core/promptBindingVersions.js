@@ -89,7 +89,7 @@ export function selectBindingVersion(current,saved,id){
  const group=groups.find(row=>row.members.some(member=>member.id===id));
  id=id===undefined||id===promptSetId(current)||extensions.some(row=>row.id===group?.id)?currentId:group?.id||id;
  const stored=groups.find(row=>row.id===id);
- if(id!==currentId&&!stored)throw Error('提示词版本不存在，请刷新项目');
+ if(id!==currentId&&!stored)throw Object.assign(Error('提示词版本不存在，请刷新项目'),{code:'BINDING_VERSION_MISSING'});
  const source=id===currentId?current:stored.snapshot;
  const snapshot={...current,editionId:source.editionId,editionName:source.editionName,entries:source.entries.map(entry=>({...entry,sceneReady:current.entries.find(row=>row.sceneId===entry.sceneId)?.sceneReady??current.cards.some(card=>card.sceneIds.includes(entry.sceneId))})),issues:source.issues||[],invalidEntries:source.invalidEntries,versionId:id,workspaceVersionId:workspaceId(source,id,groups),publishedAssociations:current.publishedAssociationsByVersion?current.publishedAssociationsByVersion[workspaceId(source,id,groups)]||{}:current.publishedAssociations};
  snapshot.signature=bindingHash([current.signature,id,snapshot.entries]);

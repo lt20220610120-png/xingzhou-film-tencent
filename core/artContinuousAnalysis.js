@@ -4,6 +4,7 @@ import {runArtReviewAnalysis} from './artReviewRunner.js';
 import {artWorkflowState} from './artWorkflow.js';
 import {ensureArtScriptContext} from './artScriptContext.js';
 import {reconcileArtDeferredDetails} from './artDeferredReconciliation.js';
+import {inspectCollabEpisodes} from './collabEpisodes.js';
 import {runArtAnalysisPipeline} from './artAnalysisPipeline.js';
 
 const retryDelay=attempt=>Math.min(60000,2000*2**Math.min(attempt-1,5));
@@ -30,11 +31,15 @@ export const runContinuousArtAnalysis=args=>withStorageWork(async()=>{
   await checkpoint('retrying');job.retryAttempt=attempt;job.notice=`${label} · 自动补全第 ${attempt} 次，${delay/1000} 秒后重试：${text}`;onProgress?.();
   await (args.waitForRetry||waitForRetry)(delay,job);
  };
+ if(args.pipeline&&!job.cancelled&&!args.targetEpisodeNumbers?.length&&inspectCollabEpisodes(project.episodes).error)
+  return runArtAnalysisPipeline({...args,job,store:scoped});
  let context;
  try{if(!job.cancelled)context=await ensureArtScriptContext({...args,store:scoped});}
  catch(error){
+  if(job.cancelled){const analysisRun={status:'stopped',errors:[],updatedAt:Date.now()};await scoped.setAnalysisRun(analysisRun);return {...summarizeArtReview(scoped.snapshot(),project),analysisRun,errors:[]};}
   const detail=error.message;error.message='全剧背景分析暂停 · '+detail;
-  await scoped.setAnalysisRun({status:'paused',error:error.message,backgroundError:error.code==='ART_BACKGROUND_INCOMPLETE'?detail:'',notes:[...notes],updatedAt:Date.now()});
+  error.analysisRun={status:'paused',error:error.message,errors:[error.message],backgroundError:error.code==='ART_BACKGROUND_INCOMPLETE'?detail:'',notes:[...notes],updatedAt:Date.now()};
+  await scoped.setAnalysisRun(error.analysisRun);
   throw error;
  }
  if(context&&!job.cancelled&&api.collabUpdateProject&&project.genre!==context.genre&&!context.cloudSynced){
@@ -42,7 +47,15 @@ export const runContinuousArtAnalysis=args=>withStorageWork(async()=>{
   catch(error){if(error.artCheckpointFailure)throw error;notes.add('全剧背景已保存在本机；云端同步待核对：'+String(error.message||error));}
  }
  const genre=context?.genre||args.genre||project.genre||'';
- if(args.pipeline&&!job.cancelled)return {...await runArtAnalysisPipeline({...args,job,genre,store:scoped}),scriptContext:context};
+ if(args.pipeline){
+  try{return {...await runArtAnalysisPipeline({...args,job,genre,store:scoped}),scriptContext:context};}
+  catch(error){
+   const stopped=job.cancelled&&!job.pipelineFailure;
+   error.analysisRun={status:stopped?'stopped':'paused',error:stopped?'':error.message,errors:stopped?[]:[error.message],updatedAt:Date.now()};
+   try{await scoped.setAnalysisRun(error.analysisRun);}catch{/* A broken disk cannot acknowledge a new checkpoint. */}
+   throw error;
+  }
+ }
  if(!job.cancelled&&!continuous){
   const result=await runArtReviewAnalysis({...args,job,genre});await checkpoint(job.cancelled?'stopped':result.errors.length?'paused':'idle',{error:result.errors[0]||''});return {...result,scriptContext:context};
  }

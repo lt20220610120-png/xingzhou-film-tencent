@@ -1,15 +1,17 @@
-import {bindingSnapshot,bindingHash,bindingProblems,currentEntryBinding,saveDistribution} from './promptArtBinding.js';
+import {bindingSnapshot,bindingHash,bindingProblems,entryBindingSignature,currentEntryBinding,saveDistribution} from './promptArtBinding.js';
 import {selectBindingVersion,saveBindingVersion,currentPromptVersionId} from './promptBindingVersions.js';
 import {sceneDistributionMessages,sceneDistributionStamp,sceneCards} from './scenePromptDistribution.js';
 import {isReviewCurrent,needsArtReviewDetails} from './artReview.js';
 import {isArtDetailDeferred} from './artDeferredDetails.js';
-import {artModelFailure,artModelSignal,cancelArtModelJob,getArtModelQueue,readArtModelOutput,requestArtModel} from './artModelQueue.js';
+import {artFailureScope,artLocalFailure} from './artAnalysisFailure.js';
+import {artModelSignal,cancelArtModelJob,getArtModelQueue,readArtModelOutput,requestArtModel} from './artModelQueue.js';
 import {createTaskPool} from './asyncTaskPool.js';
 import {taskPriority} from './taskPriority.js';
 import {analysisEpisodes} from './collabEpisodes.js';
 import {storyboardPublicationPayload} from './storyboardPublication.js';
 import {automaticEntryAssociation,calibratedEntryAssociation} from './automaticArtAssociation.js';
 import {canonicalBindingValue} from './bindingPersistenceIdentity.js';
+import {reconcilePromptSpeakers} from './voiceBinding.js';
 import {bindingFollowsAdoptedImage,bindingImageId} from './adoptedAssetImage.js';
 
 const pendingAssociation=(message,refresh=false)=>Object.assign(Error(message),{code:'PROMPT_ASSOCIATION_PENDING',refresh});
@@ -42,7 +44,8 @@ export function createPromptDistributionService({api,projectId,accountId,getCont
   const saved=await api.promptArtLoad({projectId,accountId}),ctx=context();
   if(ctx.project.id!==projectId)throw Error('项目已变化');
   const current=bindingSnapshot(ctx.project,ctx.ledger,ctx.assets||[],saved?.snapshot);
-  return {saved,ctx,currentSnapshot:current,...selectBindingVersion(current,saved,versionId)};
+  try{return {saved,ctx,currentSnapshot:current,...selectBindingVersion(current,saved,versionId)};}
+  catch(error){if(error.code==='BINDING_VERSION_MISSING')throw pendingAssociation(error.message);throw error;}
  };
  const mutate=(versionId,reduce)=>{
   const task=writer.then(async()=>{
@@ -102,12 +105,31 @@ export function createPromptDistributionService({api,projectId,accountId,getCont
     return changed?{...saveBindingVersion(state.saved,state.snapshot,decisions),sceneDistributionAttempts:attempts}:null;
    });
   },
+  async refreshEpisodeSpeakers(episode,previousVoiceCards,{versionId,isStopped=()=>false}={}){
+   return mutate(versionId,state=>{
+    if(isStopped())return null;
+    const before={...state.snapshot,voiceCards:previousVoiceCards},decisions={...state.decisions};
+    let changed=false;
+    for(const entry of state.snapshot.entries){
+     if(entry.episode!==episode||tasks.has(entry.id)||hasActiveDistributionClaim(state.saved?.sceneDistributionAttempts?.[state.versionId+':'+entry.id]))continue;
+     const prior=decisions[entry.id];
+     if(!prior||prior.origin==='rules'||prior.signature!==entryBindingSignature(before,entry))continue;
+     const speakers=reconcilePromptSpeakers(state.snapshot,entry,prior.speakers);
+     const locked=(prior.speakers||[]).filter(row=>row.locked);
+     const next={...prior,...speakers,speakers:[...locked,...speakers.speakers.filter(row=>!locked.some(old=>old.voiceUid===row.voiceUid))],
+      signature:currentEntryBinding(state.snapshot,entry).signature};
+     if(JSON.stringify(next)===JSON.stringify(prior))continue;
+     decisions[entry.id]=saveDistribution(state.snapshot,entry,next);changed=true;
+    }
+    return changed?saveBindingVersion(state.saved,state.snapshot,decisions):null;
+   });
+  },
   async stop(){paused=true;generation++;for(const task of tasks.values())if(!task.manual)cancelArtModelJob(api,task);emit();},
   run(entryId,{profile,manual=false,versionId,job={},voiceEnabled=true,backgroundOwner,sceneChange}={}){
    const sceneId=entrySceneId(entryId);
-   if(maintenance.has(sceneId))return Promise.reject(Error('本场正在补充，请完成后再分发'));
+   if(maintenance.has(sceneId))return Promise.reject(pendingAssociation('本场正在补充，请完成后再分发'));
    if(tasks.has(entryId))return tasks.get(entryId).promise;
-   if(paused&&!manual)return Promise.reject(Error('已暂停自动分发'));
+   if(paused&&!manual)return Promise.reject(pendingAssociation('已暂停自动分发'));
    if(!profile)return Promise.reject(Error('请选择分发模型'));
    const token=generation,viewEpoch=viewVersionEpoch,task={manual,taskIds:[],phase:'queued',attempt:0,queuedAt:Date.now(),phaseAt:Date.now(),versionId};
    const priority=()=>sceneId===focusedSceneId?6:0;
@@ -186,7 +208,7 @@ export function createPromptDistributionService({api,projectId,accountId,getCont
          throw pendingAssociation(refresh?'场景清单已更新，关联待重新分发':'场景清单已变化，旧分发未应用',Boolean(refresh));
         }
         try{result=calibratedEntryAssociation(state.snapshot,entry,seed,raw,source,options);}
-        catch(error){throw artModelFailure(error,profile);}
+        catch(error){throw artLocalFailure(error);}
         const cards=new Map(latest.snapshot.cards.map(card=>[card.uid,card]));
         const rebased={...result,signature:currentEntryBinding(latest.snapshot,current).signature,
          needs:result.needs.map(need=>({...need,imageId:bindingImageId(cards.get(need.cardUid),need)}))};
@@ -211,7 +233,7 @@ export function createPromptDistributionService({api,projectId,accountId,getCont
       if(latest.saved?.sceneDistributionAttempts?.[claimKey]?.owner!==owner)return null;
       const current=latest.snapshot.entries.find(e=>e.id===entryId),prior=latest.decisions[entryId];
       const kept=current&&prior?.confirmed&&bindingProblems(latest.snapshot,current,prior,options).length===0;
-      const pending=error.code==='PROMPT_ASSOCIATION_PENDING'||stopped();
+      const pending=artFailureScope(error,job)!=='blocking'||stopped();
       const status=!pending&&kept?'calibration-failed':'failed';
       return {...latest.saved,sceneDistributionAttempts:{...latest.saved.sceneDistributionAttempts,
        [claimKey]:{stamp,status,...(pending?{pending:true}:{}),label:entryLabel,error:error.message}}};

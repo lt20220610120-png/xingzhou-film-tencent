@@ -1,12 +1,13 @@
 import {analysisEpisodes} from './collabEpisodes.js';
 import {voiceAnalysisMessages,validateEpisodeVoices} from './characterVoices.js';
+import {artFailureScope,artLocalFailure,parseArtContentJson} from './artAnalysisFailure.js';
 import {readArtModelOutput,requestArtModel} from './artModelQueue.js';
 export async function ensureEpisodeVoices({episode,store,api,profile,job={},onProgress=()=>{}}){
   if(!profile)throw Error('请选择对白读取模型');
   if(job.cancelled)return;
   const n=episode.episodeNumber,record=store.snapshot().episodes[n];
-  if(record?.sourceContent!==String(episode.content||''))throw Error(`第 ${n} 集清单与正文不一致，请先信息读取`);
-  if(record.voiceAnalysis?.sourceContent===String(episode.content||'')&&record.voiceAnalysis.schema>=2&&record.voiceAnalysis.prepared)return {skipped:true};
+  if(record?.sourceContent!==String(episode.content||''))throw artLocalFailure(`第 ${n} 集清单与正文不一致，请先信息读取`);
+  if(record.voiceAnalysis?.sourceContent===String(episode.content||'')&&record.voiceAnalysis.schema>=2&&record.voiceAnalysis.prepared&&!record.voiceError)return {skipped:true};
   job.notice=`读取第 ${n} 集正常对白`;const taskId=crypto.randomUUID();job.taskIds||=[];job.taskIds.push(taskId);onProgress();
   try{
   let analysis,lastError;
@@ -17,16 +18,19 @@ export async function ensureEpisodeVoices({episode,store,api,profile,job={},onPr
     const response=await requestArtModel(api,{...profile,profileId:profile.id,messages,taskId,analysisMode:true,maxOutputTokens:8192,resultEnvelope:true},{job});
     if(job.cancelled)return;
     const raw=readArtModelOutput(response,profile);
-    const data=JSON.parse(raw.replace(/^\s*```(?:json)?\s*/,'').replace(/\s*```\s*$/,''));
-    analysis=validateEpisodeVoices(episode,record.scenes,data);
-    if(!analysis.prepared)throw Error('对白已识别，但人物对白或语言尚未补全');
+    const data=parseArtContentJson(raw,'对白回包必须是完整 JSON');
+    try{
+     analysis=validateEpisodeVoices(episode,record.scenes,data);
+     if(!analysis.prepared)throw Error('对白已识别，但人物对白或语言尚未补全');
+    }catch(error){throw artLocalFailure(error);}
     break;
-   }catch(e){if(job.cancelled)return;if(e.modelFailure&&!e.temporary)throw e;lastError=e;analysis=null;}
+   }catch(e){if(job.cancelled)return;if(artFailureScope(e,job)!=='local')throw e;lastError=e;analysis=null;}
   }
   if(job.cancelled)return;
   if(!analysis)throw lastError;
-  await store.update(n,r=>{if(job.cancelled||r.sourceContent!==analysis.sourceContent)throw Error('正文已变化，旧对白结果未应用');return {...r,voiceAnalysis:analysis,voiceError:''};});
+  await store.update(n,r=>{if(job.cancelled)return r;if(r.sourceContent!==analysis.sourceContent)throw artLocalFailure('正文已变化，旧对白结果未应用');return {...r,voiceAnalysis:analysis,voiceError:''};});
   onProgress();
+  return {analysis,recovered:Boolean(record.voiceError)};
   }finally{job.taskIds=job.taskIds.filter(id=>id!==taskId);}
 }
 export async function readProjectVoices({project,store,api,profile,job={},onProgress=()=>{},targetEpisodeNumbers}){

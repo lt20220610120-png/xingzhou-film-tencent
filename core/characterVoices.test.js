@@ -57,3 +57,19 @@ test('information reading saves dialogue alongside art without treating speakers
  const raw='### 第1集\n人物：\n- 【小林-日常装】青年男子\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n'+JSON.stringify({scenes:[{sceneId:'1-1',assets:[{category:'character',name:'【小林-日常装】'}],speakers:[{name:'小林',ageStage:'default',language:'Chinese',quote:'我回来了。',evidence:'小林：我回来了。',kind:'dialogue'}]}]});
  const r=applyArtReviewCandidate(newArtReview(ep(1)),ep(1),decodeArtReviewOutput(raw,1));assert.equal(r.voiceAnalysis.scenes[0].speakers[0].name,'小林');assert.equal(r.roster.length,1);
 });
+
+
+test('dialogue evidence allows harmless formatting and belongs to exactly one named speaker',()=>{
+ const source='1-1 仓库 日 内\n李四：「张三，把门关上。」\n张三：好。\n李四（推门）：快走。\n张三（心声）：我不去。\n张三 VO：别过来。';
+ const episode={episodeNumber:1,content:source},scene={id:'1-1',source};
+ const validate=(name,quote,evidence)=>v.validateEpisodeVoices(episode,[scene],{scenes:[{sceneId:'1-1',speakers:[{name,quote,evidence,kind:'dialogue',ageStage:'default',language:'Chinese'}]}]}).scenes[0].speakers;
+ assert.equal(validate('李四','把门 关上。','李四 : "张三，把门关上。"')[0].quote,'把门关上。');
+ for(const [name,quote,evidence] of [
+  ['李四','凭空说的话。','李四：「张三，把门关上。」'],
+  ['张三','把门关上。','李四：「张三，把门关上。」'],
+  ['李四','把门关上。','李四：「张三，把门关上。」\n张三：好。'],
+  ['李四','快走。','李四：快走。'],
+  ['张三','我不去。','张三（心声）：我不去。'],
+  ['张三','别过来。','张三 VO：别过来。']
+ ])assert.throws(()=>validate(name,quote,evidence),/逐字原文依据/);
+});

@@ -1,10 +1,19 @@
 import {promptReviewState,promptHumanReviewSignature,resolvePromptMissingReferences,skipPromptNeed} from './promptReviewBatch.js';
+import {inspectCollabEpisodes} from './collabEpisodes.js';
 import {getPromptPublicationJob} from './promptPublicationJob.js';
 
 // Called only after an explicit whole-project analysis in auto-publish mode.
 // Persist the same reversible exclusions and review receipts as manual actions.
 export async function automaticallyPublishPrompts({api,projectId,accountId,service,store,guard=()=>{}}){
- guard();const state=await service.read(),versionId=state.snapshot.versionId;
+ guard();
+ const state=await service.read(),versionId=state.snapshot.versionId;
+ const episodes=state.ctx?.project?inspectCollabEpisodes(state.ctx.project.episodes).episodes:[];
+ const voiceProblems=episodes.flatMap(episode=>{
+  const row=state.ctx.ledger?.episodes?.[episode.episodeNumber];
+  return row?.voiceError&&row.sourceContent===String(episode.content||'')?
+   [`第 ${episode.episodeNumber} 集对白待核对：${row.voiceError}`]:[];
+ });
+ if(voiceProblems.length)return {published:0,remaining:state.snapshot.entries.length,failures:[],problems:voiceProblems};
  const pending=promptReviewState(state).pendingMissing,preview={...state.decisions};
  for(const {entry,need} of pending)preview[entry.id]=skipPromptNeed(preview[entry.id],need.id);
  const checked=promptReviewState({...state,decisions:preview,service});
