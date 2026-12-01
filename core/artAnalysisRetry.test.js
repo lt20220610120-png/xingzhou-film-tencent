@@ -114,6 +114,9 @@ test('a failed detail service retains prior evidence and retries the unfinished 
  const paused=await withClock(t,start(f));
  assert.match(paused.errors[0],/第 6 集.*HTTP 503.*4 次自动重试/);
  assert.equal(paused.pausedEpisode,6);
+ assert.equal(paused.completed,5);
+ assert.deepEqual(paused.pendingEpisodes,[1,2,3,4,5]);
+ assert.ok(f.events.every(e=>!e.n||e.n<=6));
  assert.equal(f.ledger.episodes[6].detailDeferrals?.[reviewItemId(f)],undefined);
  assert.equal(f.published.length,0);
  const resumed=await withClock(t,start(f));

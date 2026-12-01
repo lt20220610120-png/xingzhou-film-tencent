@@ -33,9 +33,9 @@ async function requestText(config, options = {}) {
   }
   const signal = options.signal || config.signal;
   const workBuddyArt=config?.artAnalysis===true&&isWorkBuddyChat(config);
-  // The WorkBuddy OpenAI-compatible proxy accepts the same basic request as
-  // connection testing. DeepSeek's vendor-specific fields stay on direct APIs.
-  const request=workBuddyArt?{...config,analysisMode:false,stream:false,maxOutputTokens:undefined}:config;
+  // WorkBuddy accepts OpenAI streaming and output limits. Keep the
+  // vendor-specific DeepSeek thinking field on direct API requests only.
+  const request=workBuddyArt?{...config,stream:config.stream??Boolean(config.analysisMode),analysisMode:false}:config;
   try{
     return await (options.requestScheduler || requestScheduler).run(config,
       () => (options.apiRun || requestChat)({ ...request, signal }, options), {signal,onProgress:options.onProgress});

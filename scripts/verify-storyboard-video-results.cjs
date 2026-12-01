@@ -111,7 +111,7 @@ app.whenReady().then(async()=>{
   const section=label=>click('.collab-rail button',label);
   const nav=label=>click('#app-sidebar button',label);
   const choose=(label,id)=>wait(`(()=>{const node=document.querySelector('select[aria-label="${label}"]');if(!node||![...node.options].some(option=>option.value===${JSON.stringify(id)}))return false;node.value=${JSON.stringify(id)};node.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
-  const selector='[data-shot-id="original-1"]',plus=selector+' .storyboard-video-add';
+  const selector='[data-shot-id="original-1"]',upload=selector+' .storyboard-video-upload';
   const grid=selector+' .generation-result-grid';
   const rows=`${grid} article[data-result-id^="imported-"]`;
   const last=operation=>`waveThree.versionRequests.filter(row=>row.operation===${JSON.stringify(operation)}).at(-1)`;
@@ -136,22 +136,18 @@ app.whenReady().then(async()=>{
    await enter(mode);
    await enterBoard();
    await choose('项目提示词版本','edition:original:qa-director');
-   await wait(`!!document.querySelector(${JSON.stringify(plus)})`);
-   assert.equal(await run(`document.querySelector(${JSON.stringify(plus)}).textContent.trim()`),'');
-   assert.equal(await run(`document.querySelector(${JSON.stringify(grid)}).getBoundingClientRect().height`),244);
-   assert.equal(await run(`(()=>{
-    const add=document.querySelector(${JSON.stringify(plus)}),section=add.closest('.generation-results');
-    const title=section.querySelector('h3').getBoundingClientRect(),actions=section.querySelector('.generation-result-actions').getBoundingClientRect();
-    const track=add.parentElement.getBoundingClientRect(),outer=section.getBoundingClientRect(),style=getComputedStyle(add);
-    return style.borderTopStyle==='dashed'&&style.backgroundColor==='rgb(248, 249, 252)'&&
-     Math.abs(title.left-track.left)<=1&&track.top>title.top&&Math.abs(actions.right-outer.right)<=1&&Math.abs(actions.top-title.top)<12;
-   })()`),true);
-
+   await wait(`!!document.querySelector(${JSON.stringify(upload)})`);
+   const emptyHeader=selector+' .generation-results>header';
+   await assertToolbar(emptyHeader,3);
+   assert.equal(await run(count(selector+' .storyboard-video-add')),0);
+   assert.equal(await run(`document.querySelector(${JSON.stringify(grid)}).childElementCount`),0);
+   assert.ok(await run(`document.querySelector(${JSON.stringify(grid)}).getBoundingClientRect().height`)<=8);
+   assert.equal(await run(`document.querySelector(${JSON.stringify(emptyHeader+' button:last-child')}).disabled`),true);
    await run('waveThree.importCount=9');
-   await click(plus,'导入本地视频');
+   await click(upload,'上传视频');
    await stableCount(rows,9);
-   const sizes=await run(`(()=>{const tile=document.querySelector(${JSON.stringify(plus)}).getBoundingClientRect(),card=document.querySelector(${JSON.stringify(rows)}).getBoundingClientRect(),all=[...document.querySelectorAll(${JSON.stringify(rows)})];return [tile.width===card.width,tile.height===card.height,all.some(node=>node.getBoundingClientRect().top>tile.top),all.every(node=>node.getBoundingClientRect().right<=innerWidth)];})()`);
-   assert.deepEqual(sizes,[true,true,true,true]);
+   const positions=await run(`[...document.querySelectorAll(${JSON.stringify(rows)})].map(node=>{const r=node.getBoundingClientRect();return [r.top,r.right<=innerWidth]})`);
+   assert.ok(positions.every(([,visible])=>visible)&&positions.some(([top])=>top>positions[0][0]));
    await click(rows+' button','预览生成结果');
    try{await wait("document.querySelector('.generation-preview-dialog video')?.duration===3");}
    catch(error){console.error(await run(`(()=>{const v=document.querySelector('.generation-preview-dialog video');return {v:!!v,src:v?.currentSrc,ready:v?.readyState,error:v?.error?.message,clip:waveThree.realClip,alerts:[...document.querySelectorAll('[role=alert]')].map(node=>node.textContent)};})()`));throw error;}
@@ -201,7 +197,7 @@ app.whenReady().then(async()=>{
    assert.equal(await run("document.querySelector('select[aria-label=\"视频下载方式\"]').value"),'flat');
    await nav('图视生成');
    await stableCount('.generation-workspace [data-result-id]',3);
-   assert.equal(await run(count('.generation-workspace .storyboard-video-add, .generation-workspace .video-pool-import')),0);
+   assert.equal(await run(count('.generation-workspace .storyboard-video-upload, .generation-workspace .video-pool-import')),0);
    const visual='.generation-workspace .generation-results';
    await click(visual+' button','清除结果 visual-manual');
    await confirm('取消');
@@ -233,6 +229,10 @@ app.whenReady().then(async()=>{
      unwrapped:nodes.every(x=>getComputedStyle(x).whiteSpace==='nowrap'&&x.scrollWidth<=x.clientWidth+1),
      menu:!menu||menu.left>=0&&menu.right<=innerWidth};
    })()`);
+   if(header.includes('data-shot-id')){
+    const labels=await run(`Array.from(document.querySelector(${JSON.stringify(header)}).querySelectorAll('button'),node=>node.textContent.trim())`);
+    assert.deepEqual(labels.map(label=>label.replace(/（\d+）/,'（N）')),buttonsExpected===3?['刷新结果','上传视频','删除全部']:['刷新结果','上传视频','删除所选（N）','删除全部']);
+   }
    assert.deepEqual(state,{length:buttonsExpected,aligned:true,unwrapped:true,menu:true},header);
   }
   async function select100(results,header){
@@ -251,24 +251,22 @@ app.whenReady().then(async()=>{
    await choose('项目提示词版本','edition:original:qa-director');
    const board=selector+' .generation-results',boardHeader=board+'>header';
    await wait(`!!document.querySelector(${JSON.stringify(boardHeader)})`);
-   await assertToolbar(boardHeader,2);
+   await assertToolbar(boardHeader,3);
    const cards=await run(`(()=>{
-    const s=document.querySelector(${JSON.stringify(board)}),add=s.querySelector('.storyboard-video-add').getBoundingClientRect();
+    const s=document.querySelector(${JSON.stringify(board)});
     const cards=[...s.querySelectorAll('article')].slice(0,12).map(article=>{
      article.scrollIntoView({block:'nearest'});const tile=article.getBoundingClientRect(),preview=article.querySelector('.generation-result-preview,.generation-result-placeholder');
      return {width:tile.width,height:tile.height,ratio:getComputedStyle(preview).aspectRatio,state:article.querySelector('[class^=status-]').className};
     });
-    return {size:[add.width,add.height],text:s.querySelector('.storyboard-video-add').textContent.trim(),cards};
+    return cards;
    })()`);
-   assert.ok(cards.size[0]>=210&&cards.size[0]<=240&&cards.size[1]===244,JSON.stringify(cards));
-   assert.equal(cards.text,'');
-   assert.equal(new Set(cards.cards.map(card=>card.state)).size,4);
-   assert.ok(cards.cards.every(card=>card.width===cards.size[0]&&card.height===244&&card.ratio==='16 / 9'),JSON.stringify(cards));
+   assert.equal(new Set(cards.map(card=>card.state)).size,4);
+   assert.ok(cards.every(card=>card.width>=210&&card.width<=240&&card.height===244&&card.ratio==='16 / 9'),JSON.stringify(cards));
    await run(`document.querySelector(${JSON.stringify(board+' input[type=checkbox]')}).click()`);
    await wait(`document.querySelector(${JSON.stringify(boardHeader)}).textContent.includes('删除所选（1）')`);
-   await assertToolbar(boardHeader,3);
+   await assertToolbar(boardHeader,4);
    await select100(board,boardHeader);
-   await assertToolbar(boardHeader,3);
+   await assertToolbar(boardHeader,4);
 
    await section('视频池');
    await click('.video-pool-grid button','查看 1-1-2 的生成结果');
@@ -303,7 +301,7 @@ app.whenReady().then(async()=>{
   await enter('cloud',true);
   await enterBoard();
   await choose('项目提示词版本','edition:original:qa-director');
-  await stableCount('.storyboard-video-add',0);
+  await stableCount('.storyboard-video-upload',0);
   await stableCount('.generation-results-storyboard .card-delete',0);
   await section('视频池');
   await click('.video-pool-grid button','查看 1-1-2 的生成结果');

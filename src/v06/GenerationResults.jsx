@@ -21,7 +21,7 @@ function storageSize(bytes = 0) {
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
 
-export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, onDeleteMany, onClear, compact=tasks.every(t=>t.kind==='video'),square=false,inline=false,leading,feedback,onShare,selectedKeys,onSelect,latestId,deleteScope }) {
+export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, onDeleteMany, onClear, compact=tasks.every(t=>t.kind==='video'),square=false,inline=false,headerAction,feedback,onShare,selectedKeys,onSelect,latestId,deleteScope }) {
   const active=useWorkspaceActive();
   const [preview, setPreview] = useState(null), [error, setError] = useState('');
   const [cleanup, setCleanup] = useState(null), [busy, setBusy] = useState(false), [notice, setNotice] = useState('');
@@ -86,8 +86,9 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
     <header><div><h3>生成结果 <small>{tasks.length}</small></h3></div>
       <div className="generation-result-actions">
         <button className="secondary" disabled={busy} onClick={async () => { setError(''); try { await onRefresh(); } catch (cause) { setError(cause.message); } }}><RefreshCw size={15}/>刷新结果</button>
+        {headerAction}
         {(onClear||onDeleteMany)&&selected.length>0&&<button className="danger" disabled={busy} onClick={()=>askClear(selected,'删除所选生成记录',selected.some(task=>!clearable(task)))}><Trash2 size={15}/>删除所选（{selected.length}）</button>}
-        {(onClear||onDeleteMany)&&(!inline||tasks.length>0)&&<button className="danger" disabled={busy||!tasks.length} onClick={()=>askClear(tasks,'删除全部生成记录',true)}><Trash2 size={15}/>删除全部</button>}
+        {(onClear||onDeleteMany)&&<button className="danger" disabled={busy||!tasks.length} onClick={()=>askClear(tasks,'删除全部生成记录',true)}><Trash2 size={15}/>删除全部</button>}
         {onClear && <div className="generation-cleanup" ref={menu} onKeyDown={e=>{if(e.key==='Escape'){setMenuOpen(false);trigger.current?.focus();}if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();const buttons=[...menu.current.querySelectorAll('[role="menuitem"]:not(:disabled)')],index=buttons.indexOf(document.activeElement),next=e.key==='Home'?0:e.key==='End'?buttons.length-1:(index+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length;buttons[next]?.focus();}}}>
           <button ref={trigger} className="danger" disabled={busy||!tasks.length} aria-haspopup="menu" aria-expanded={menuOpen} onClick={()=>setMenuOpen(open=>!open)}><Trash2 size={15}/>清理结果<ChevronDown size={14}/></button>
           {menuOpen&&<div className="generation-cleanup-menu" role="menu" aria-label="清理生成结果">{cleanupChoices.map(choice=><button type="button" role="menuitem" key={choice.label} disabled={!choice.rows.length} className={choice.includeActive?'cleanup-all':''} onClick={()=>askClear(choice.rows,choice.label,choice.includeActive)}><span>{choice.label}</span><b>{choice.rows.length}</b></button>)}</div>}
@@ -97,7 +98,7 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
     {error && !cleanup && <p className="collab-error" role="alert">{error}</p>}
     {notice && <p className="generation-cleanup-notice" role="status">{notice}</p>}
     {feedback}
-    <div className="generation-result-grid">{leading}{tasks.slice(0,limit).map(task => <article key={cardKey(task)} data-result-id={task.id}>
+    <div className="generation-result-grid">{tasks.slice(0,limit).map(task => <article key={cardKey(task)} data-result-id={task.id}>
       <header>{(onSelect||canDelete)&&<label className="generation-result-select"><input type="checkbox" aria-label={`选择结果 ${task.id}`} checked={selection.includes(cardKey(task))} disabled={busy} onChange={()=>toggle(task)}/>{!inline&&(latestId===task.id?'最新':'选择')}</label>}<span className={`status-${task.status}`}>{resultStatus(task)}</span>{square&&(task.error||task.warning)&&<HoverInfo label="查看任务提示" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}<small>{task.kind === 'video' ? task.duration?`${task.duration} 秒`:'' : '图片'}</small></header>
       {(task.filePath || task.url) ? <button className="generation-result-preview" aria-label="预览生成结果" onClick={() => setPreview(task)}>
         {task.kind === 'image' ? <img loading="lazy" decoding="async" src={mediaSource(task)} alt="生成图片"/> : <video src={mediaSource(task)} preload={square?'metadata':'none'} muted/>}<span>点击预览</span>

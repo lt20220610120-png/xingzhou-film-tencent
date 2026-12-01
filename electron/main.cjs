@@ -334,10 +334,11 @@ ipcMain.handle('ai-chat',async(event,payload)=>{
  catch(error){if(payload.resultEnvelope){
   const diagnostic=safeProviderDiagnostic(error.providerDiagnostic),{httpStatus}=error;
   const validStatus=Number.isInteger(httpStatus)&&httpStatus>=400&&httpStatus<=599;
-  const transportCode=error.cause?.code, retryAfterMs=error.retryAfterMs;
+  const transportCode=error.cause?.code, {retryAfterMs,artAdmissionRetries}=error;
   const artRetry=payload.artAnalysis===true?{
    ...(typeof transportCode==='string'&&/^[A-Z_0-9]{1,48}$/.test(transportCode)?{transportCode}:{}),
-   ...(Number.isFinite(retryAfterMs)&&retryAfterMs>=0?{retryAfterMs}:{})
+   ...(Number.isFinite(retryAfterMs)&&retryAfterMs>=0?{retryAfterMs}:{}),
+   ...(Number.isInteger(artAdmissionRetries)&&artAdmissionRetries>0&&artAdmissionRetries<=2?{artAdmissionRetries}:{})
   }:{};
   return {ok:false,code:backgroundTimedOut?(payload.artBackground===true?'ART_BACKGROUND_TIMEOUT':'ART_ANALYSIS_TIMEOUT'):error?.name==='AbortError'?'STOPPED':String(error?.code||'FAILED'),error:backgroundTimedOut?`等待${payload.artBackground===true?'全剧背景':'分集分析'}模型响应超时（${analysisTimeout/1000} 秒）`:error?.name==='AbortError'?'任务已停止':error.message,
    partialText:error.partialText||'',...artRetry,...(validStatus?{httpStatus}:{}),...(diagnostic?{providerDiagnostic:diagnostic}:{})};

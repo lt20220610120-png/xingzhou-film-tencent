@@ -50,7 +50,7 @@ export function getArtReviewStore({api,projectId,accountId=''}){
  // failures retain the receipt and request ID for an idempotent recovery.
  const publishFailure=async(number,error)=>{await patchRecord(number,r=>retireRejectedReceipt(r,error));throw error;};
  const alreadyUploaded=record=>Boolean(!record.pending&&(record.version||0)>0||record.writeId&&record.uploadedWriteId===record.writeId);
- const remoteData=record=>{const data=structuredClone(record);for(const key of ['pending','writeId','syncError','publishRequest','uploadedWriteId','cloudReceipt','failedReceipts'])delete data[key];return data;};
+ const remoteData=record=>{const data=structuredClone(record);for(const key of ['pending','writeId','syncError','publishRequest','uploadedWriteId','cloudReceipt','failedReceipts','analysisIncomplete'])delete data[key];return data;};
  const acknowledge=(number,receipt,saved)=>patchRecord(number,current=>{
   const unchanged=current.writeId===receipt.draftWriteId;
   // Recover only the cloud version and publication metadata. A newer local draft
@@ -196,6 +196,6 @@ export function getArtReviewStore({api,projectId,accountId=''}){
  stores.set(key,store);return store;
 }
 export function summarizeArtReview(ledger,project){
- const records=Object.entries(ledger.episodes||{}).filter(([,r])=>hasArtCandidates(r)),published=records.filter(([,r])=>!r.pending&&fullyPublished(r)),pending=records.filter(([,r])=>r.pending||!fullyPublished(r));
- return {completed:records.length,published:published.length,pending:pending.length,pendingEpisodes:pending.map(([n])=>Number(n)),warnings:[...new Set([...(ledger.scriptContext?.summary?.warnings||[]),...(ledger.analysisRun?.notes||[]),...records.flatMap(([,r])=>[...(r.warnings||[]),...(r.publicationWarnings||[]).map(w=>typeof w==='string'?w:w.message).filter(Boolean)])])],syncErrors:records.filter(([,r])=>r.syncError).map(([n,r])=>({episode:Number(n),error:r.syncError})),identityError:project?inspectCollabEpisodes(project.episodes).error:'',stale:project?inspectCollabEpisodes(project.episodes).episodes.filter(e=>!isReviewCurrent(ledger.episodes[e.episodeNumber],e)).length:0,...(project?{workflow:artWorkflowState(ledger,project)}:{})};
+ const records=Object.entries(ledger.episodes||{}).filter(([,r])=>hasArtCandidates(r)),published=records.filter(([,r])=>!r.pending&&fullyPublished(r)),counted=records.filter(([,r])=>!r.analysisIncomplete),pending=counted.filter(([,r])=>r.pending||!fullyPublished(r));
+ return {completed:counted.length,published:published.length,pending:pending.length,pendingEpisodes:pending.map(([n])=>Number(n)),warnings:[...new Set([...(ledger.scriptContext?.summary?.warnings||[]),...(ledger.analysisRun?.notes||[]),...records.flatMap(([,r])=>[...(r.warnings||[]),...(r.publicationWarnings||[]).map(w=>typeof w==='string'?w:w.message).filter(Boolean)])])],syncErrors:records.filter(([,r])=>r.syncError).map(([n,r])=>({episode:Number(n),error:r.syncError})),identityError:project?inspectCollabEpisodes(project.episodes).error:'',stale:project?inspectCollabEpisodes(project.episodes).episodes.filter(e=>!isReviewCurrent(ledger.episodes[e.episodeNumber],e)).length:0,...(project?{workflow:artWorkflowState(ledger,project)}:{})};
 }

@@ -38,7 +38,7 @@ function createTextRequestScheduler({ now = Date.now, setTimer = setTimeout, cle
     entry.resolve();
     drain(lane);
   }
-  function admit(lane, { signal, onProgress }) {
+  function admit(lane, { signal, onProgress, retryAttempt }) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(abortError());
       const entry = { resolve, reject, signal };
@@ -51,7 +51,7 @@ function createTextRequestScheduler({ now = Date.now, setTimer = setTimeout, cle
         drain(lane);
       };
       const waitMs = Math.max(0, Math.max(lane.nextStartAt, lane.cooldownUntil) - now()) + lane.queue.length * intervalMs;
-      if (waitMs > 0) onProgress?.({ phase: 'rate-wait', waitMs, receivedBytes: 0 });
+      if (waitMs > 0) onProgress?.({ phase: 'rate-wait', waitMs, receivedBytes: 0, ...(retryAttempt?{retryAttempt}:{}) });
       signal?.addEventListener('abort', entry.abort, { once: true });
       lane.queue.push(entry);
       drain(lane);
@@ -62,20 +62,24 @@ function createTextRequestScheduler({ now = Date.now, setTimer = setTimeout, cle
     if (!key) return operation();
     if (!lanes.has(key)) lanes.set(key, { queue: [], timer: null, nextStartAt: 0, cooldownUntil: 0 });
     const lane = lanes.get(key);
+    const art=config.artAnalysis===true;
+    const budget=art&&Number.isInteger(config.artAdmissionRetryBudget)?Math.max(0,Math.min(maxRetries,config.artAdmissionRetryBudget)):maxRetries;
     for (let retry = 0; ; retry++) {
-      await admit(lane, { signal, onProgress });
+      await admit(lane, { signal, onProgress, retryAttempt:art?retry:0 });
       if (signal?.aborted) throw abortError();
       try { return await operation(); }
       catch (error) {
         if (signal?.aborted) throw abortError();
         const windowMs = gateWindow(error);
+        if(art&&retry)error.artAdmissionRetries=retry;
         if (!windowMs) throw error;
         error.code = 'RATE_LIMITED';
         const retryAfterMs = Number(error.retryAfterMs);
         lane.cooldownUntil = Math.max(lane.cooldownUntil, now() + Math.max(windowMs, Number.isFinite(retryAfterMs) ? retryAfterMs : 0));
         drain(lane);
-        if (config.artAnalysis===true||retry >= maxRetries) {
+        if (retry >= budget) {
           error.rateLimitRetriesExhausted = true;
+          if(art)error.retryAfterMs=lane.cooldownUntil-now();
           throw error;
         }
       }

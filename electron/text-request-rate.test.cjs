@@ -183,3 +183,16 @@ test('Retry-After HTTP dates become durations; absent or invalid values remain u
     });
   }
 });
+
+test('art analysis preserves the native pre-forward cooldown and reports retries spent',async()=>{
+ const time=clock(),rate=scheduler(time),starts=[],progress=[];
+ const run=requestText({...gateway,artAnalysis:true,artAdmissionRetryBudget:1},{
+  requestScheduler:rate,onProgress:status=>progress.push(status),
+  apiRun:async()=>{starts.push(time.now());throw gateRejection({retryAfterMs:70000});}
+ });
+ const done=assert.rejects(run,e=>e.code==='RATE_LIMITED'&&e.artAdmissionRetries===1&&e.retryAfterMs===70000);
+ await time.advance(69999);assert.deepEqual(starts,[0]);
+ await time.advance(1);await done;
+ assert.deepEqual(starts,[0,70000]);
+ assert.ok(progress.some(status=>status.phase==='rate-wait'&&status.retryAttempt===1));
+});

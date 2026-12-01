@@ -89,7 +89,7 @@ export function getArtDistributionController(options){
   };
   try{
    if(settings.promptOnly){launchReady();}
-   else if(settings.focusItem){const result=await runArtReviewAnalysis({...args,targetEpisodeNumbers:[episode.episodeNumber]});errors.push(...result.errors);launchReady();}
+   else if(settings.focusItem){const result=await runArtReviewAnalysis({...args,targetEpisodeNumbers:[episode.episodeNumber]});if(job.modelFailure)settings.onModelFailure?.(job.modelFailure);errors.push(...result.errors);launchReady();}
    else{
     launchReady();const scenes=store.snapshot().episodes[episode.episodeNumber]?.scenes||[];
     const mappings=settings.detailsOnly?[]:scenes.map(s=>scenePool.run(()=>mapScene(s.id),{priority:()=>s.id===focusedSceneId?6:0}).catch(e=>{failed(e);if(!job.cancelled)errors.push(`${s.id}：${e.message}`)}));
@@ -124,7 +124,7 @@ export function getArtDistributionController(options){
   enqueueEpisode(episode,settings={}){
    if(paused)return Promise.resolve([]);const number=episode.episodeNumber;
    if(jobs.has(number)){
-    if(!settings.focusItem&&!settings.mapOnly&&!settings.detailsOnly&&!settings.promptOnly&&!settings.rescan)return jobs.get(number).promise;
+    if(!settings.focusItem&&!settings.mapOnly&&!settings.detailsOnly&&!settings.promptOnly&&!settings.rescan){const existing=jobs.get(number);return existing.promise.then(result=>{if(existing.modelFailure)settings.onModelFailure?.(existing.modelFailure);return result;});}
     const token=generation,next={...settings,profile:settings.profile||config.profile};
     return jobs.get(number).promise.then(()=>{if(paused||token!==generation)throw Error('任务已停止');return control.enqueueEpisode(episode,next);});
    }
@@ -150,7 +150,7 @@ export function getArtDistributionController(options){
 // started distribution work for the project.
 export async function runArtAnalysisPipeline(args){
  const {project,api,store,profile,job={},accountId='',onProgress}=args;
- const errors=[],pending=[],activeDistribution=new Set();let pausedEpisode,pausedReason;
+ const errors=[];let pausedEpisode,pausedReason;
  const pause=(number,message)=>{
   if(pausedEpisode||job.cancelled)return;
   pausedEpisode=number;pausedReason=message;job.error='分析暂停 · '+message;onProgress?.();
@@ -161,7 +161,6 @@ export async function runArtAnalysisPipeline(args){
  let episodes=analysisEpisodes(project.episodes,args.targetEpisodeNumbers).sort((a,b)=>a.episodeNumber-b.episodeNumber);
  if(!args.targetEpisodeNumbers?.length&&store.snapshot().workflow==='guided'&&!args.detailsOnly){const next=artWorkflowState(store.snapshot(),project);episodes=next.phase==='generate'?episodes.filter(e=>e.episodeNumber===next.episodeNumber):[];}
  for(const episode of episodes){
-  if(activeDistribution.size>=2)await Promise.race(activeDistribution);
   if(job.cancelled||pausedEpisode)break;const number=episode.episodeNumber;
   if(!args.mapOnly&&!args.detailsOnly&&!args.focusItem){
    await inventoryLane(api,accountId+':'+project.id+':'+number).run(async()=>{
@@ -179,16 +178,18 @@ export async function runArtAnalysisPipeline(args){
   }
   if(job.cancelled||pausedEpisode)break;
   if(!hasArtCandidates(store.snapshot().episodes[number]))continue;
-  const distributed=control.enqueueEpisode(episode,{...args,onModelFailure:error=>pause(number,`第 ${number} 集：${error.message}`),
+  // The next inventory consumes this episode’s ledger. Join its parallel
+  // scene, detail, voice and prompt work before advancing the episode.
+  const result=await control.enqueueEpisode(episode,{...args,onModelFailure:error=>pause(number,`第 ${number} 集：${error.message}`),
    prepareVoices:args.prepareVoices??(!args.detailsOnly&&!args.focusItem)});
-  pending.push(distributed);
-  activeDistribution.add(distributed);
-  distributed.then(()=>activeDistribution.delete(distributed),()=>activeDistribution.delete(distributed));
-
+  errors.push(...result);
+  if(!job.cancelled){
+   const previous=store.snapshot().episodes[number]?.analysisIncomplete;
+   if(pausedEpisode===number&&!previous)await store.update(number,r=>({...r,analysisIncomplete:true}),{diagnostic:true});
+   else if(previous&&!pausedEpisode&&!args.detailsOnly&&!args.mapOnly&&!args.focusItem)await store.update(number,r=>{delete r.analysisIncomplete;return r;},{diagnostic:true});
+  }
  }
- const results=await Promise.all(pending);
  if(job.cancelled){errors.length=0;pausedReason=undefined;pausedEpisode=undefined;}
- else for(const result of results)errors.push(...result);
  if(!job.cancelled&&!pausedEpisode)errors.push(...await control.autoAssociate());
  let automaticPublication;
  if(!job.cancelled&&!pausedEpisode&&store.snapshot().workflow==='auto-publish'&&!args.targetEpisodeNumbers?.length&&!args.mapOnly&&!args.detailsOnly&&!args.focusItem){

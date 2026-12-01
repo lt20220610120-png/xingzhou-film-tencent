@@ -178,7 +178,7 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   if(unresolved.length)throw new Error(`以下引用尚未选择图片：${unresolved.map(a=>a.name).join('、')}`);
   try{await api.generationSubmit({...input,storyboardEdit:true,storyboardVersionId:project.storyboardVersionId,storyboardPublicationId:shot.storyboardPublicationId||'',projectId:project.id,episode:epNumber,scene,shotId:shot.id,shotLabel:shot.label});}catch(reason){if(String(reason?.message||reason).includes('分镜参考图片已变化'))refreshAssets();throw reason;}window.dispatchEvent(new Event('xz-refresh-generation'));await loadMedia();
  }}></GenerationComposer>{error&&<p className="collab-error">{error}</p>}<GenerationResults square inline tasks={results} api={api} onRefresh={refreshResults}
-    leading={canImport&&<button type="button" className="storyboard-video-add" aria-label="导入本地视频" title="导入本地视频" aria-busy={imported.busy} disabled={imported.busy} onClick={()=>imported.importVideo(shot.id)}><Plus size={25} aria-hidden="true"/></button>}
+    headerAction={canImport&&<button type="button" className="secondary storyboard-video-upload" aria-busy={imported.busy} disabled={imported.busy} onClick={()=>imported.importVideo(shot.id)}><Plus size={15} aria-hidden="true"/>{imported.busy?'导入中…':'上传视频'}</button>}
     feedback={<>{imported.error&&<p className="collab-error" role="alert">{imported.error}</p>}{imported.notice&&<p className="generation-cleanup-notice" role="status">{imported.notice}</p>}</>}
     onDeleteMany={canEdit?removeResults:undefined} deleteScope={`当前镜头 ${shot.label}`}
     onShare={canEdit&&project.storageMode!=='local'&&api.projectVideoShare?shareResult:undefined}

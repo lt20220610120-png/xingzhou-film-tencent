@@ -65,3 +65,19 @@ test('retrying tasks do not occupy slots and are paced when multiple failures re
  assert.deepEqual(await Promise.all(runs),Array(5).fill('recovered'));
  assert.ok(retries.every((at,i)=>i===0||at-retries[i-1]>=600));
 });
+
+test('WorkBuddy native cooldown and outer retries share a budget and respect long Retry-After',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const attempts=[];
+ const api={aiChat:async p=>{
+  attempts.push(p.artAdmissionRetryBudget);
+  return {ok:false,httpStatus:429,error:'模拟号池限流',artAdmissionRetries:Math.min(2,p.artAdmissionRetryBudget),retryAfterMs:180000};
+ }};
+ const result=requestArtModel(api,{taskId:'rate-limited'}).catch(error=>error);
+ await new Promise(r=>setImmediate(r));
+ t.mock.timers.tick(179999);await new Promise(r=>setImmediate(r));
+ assert.deepEqual(attempts,[4]);
+ t.mock.timers.tick(1);await new Promise(r=>setImmediate(r));
+ assert.deepEqual(attempts,[4,1]);
+ assert.match((await result).message,/4 次自动重试/);
+});

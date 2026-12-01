@@ -24,7 +24,7 @@ export function getArtModelQueue(api){
   }
   if(active<6){
    const next=pending.reduce((due,row)=>row.manual||automatic<5?Math.min(due,row.readyAt()):due,Infinity);
-   if(Number.isFinite(next))timer=setTimeout(pump,Math.max(0,next-Date.now()));
+   if(Number.isFinite(next))timer=setTimeout(pump,Math.min(2147483647,Math.max(0,next-Date.now())));
   }
   emit();
  };
@@ -80,12 +80,26 @@ export async function requestArtModel(api,payload,options={}){
     return await queue.run(async()=>{
      options.onStart?.();
      let timer,finished=false;
-     if(options.onProgress&&api.aiTaskStatus){let reading=false;timer=setInterval(async()=>{if(reading)return;reading=true;try{const status=await api.aiTaskStatus({taskId:payload.taskId});if(!finished&&status)options.onProgress(status);}catch{/* Progress is advisory. */}finally{reading=false;}},1200);}
+     if((options.onProgress||retryOwner?.onModelRetry)&&api.aiTaskStatus){
+      let reading=false,lastNativeRetry=0;
+      timer=setInterval(async()=>{
+       if(reading)return;reading=true;
+       try{
+        const status=await api.aiTaskStatus({taskId:payload.taskId});
+        if(finished||!status)return;
+        options.onProgress?.(status);
+        if(status.phase==='rate-wait'&&status.retryAttempt>lastNativeRetry){
+         lastNativeRetry=status.retryAttempt;notified=true;
+         retryOwner?.onModelRetry?.({attempt:retry+lastNativeRetry,maxAttempts:retryDelays.length,httpStatus:429},key);
+        }
+       }catch{/* Progress is advisory. */}finally{reading=false;}
+      },1200);
+     }
      const cancelRequest=()=>{if(payload.taskId)Promise.resolve().then(()=>api.cancelAiTask?.({taskId:payload.taskId})).catch(()=>{});};
      signal?.addEventListener('abort',cancelRequest,{once:true});
      try{
       if(stopped())throw stoppedError();
-      const reply=await api.aiChat({...payload,artAnalysis:true});
+      const reply=await api.aiChat({...payload,artAnalysis:true,artAdmissionRetryBudget:retryDelays.length-retry});
       if(stopped())throw stoppedError();
       if(reply?.ok===false){
        const error=artModelFailure(reply,payload);
@@ -99,11 +113,9 @@ export async function requestArtModel(api,payload,options={}){
     if(stopped())throw stoppedError();
     const error=artModelFailure(cause,payload);
     if(!error.retryable)throw error;
-    if(error.retryAfterMs<=120000)lane.cooldownUntil=Math.max(lane.cooldownUntil,Date.now()+error.retryAfterMs);
-    if(retry===retryDelays.length)throw Object.assign(error,{temporary:false,message:`${error.message}（${retryDelays.length} 次自动重试后仍失败）`});
-    // If the server asks for a longer wait than this run supports, pause
-    // without sending a request before the supplied Retry-After deadline.
-    if(error.retryAfterMs>120000)throw Object.assign(error,{temporary:false,message:`${error.message}（接口要求等待 ${Math.ceil(error.retryAfterMs/1000)} 秒后再试）`});
+    retry+=error.artAdmissionRetries;
+    lane.cooldownUntil=Math.max(lane.cooldownUntil,Date.now()+error.retryAfterMs);
+    if(retry>=retryDelays.length)throw Object.assign(error,{temporary:false,message:`${error.message}（${retryDelays.length} 次自动重试后仍失败）`});
     const now=Date.now();
     ready=now+retryDelays[retry]+Math.floor(Math.random()*450);
     notified=true;
@@ -125,9 +137,9 @@ export function artModelFailure(cause,profile){
  const retryable=!stopped&&transportCode!=='ECONNREFUSED'&&(httpStatus?retryableStatus.has(httpStatus):retryableTransport.has(transportCode)||retryableTransport.has(code)||
   (!code||code==='FAILED')&&(!transportCode||['FAILED','TypeError','Error'].includes(transportCode))&&/^(?:fetch failed|network error|(?:模型)?连接暂时失败|网络连接中断|模型响应超时)$/i.test(detail));
  const temporary=!httpStatus&&!stopped&&(incompleteCodes.has(code)||!code&&/截断|回包中断/.test(detail));
- const retryAfterMs=Number(cause?.retryAfterMs);
+ const retryAfterMs=Number(cause?.retryAfterMs),admission=Number(cause?.artAdmissionRetries);
  return Object.assign(Error((httpStatus?'HTTP '+httpStatus+' · ':'')+detail),{code,httpStatus:httpStatus||undefined,modelFailure:true,temporary,
-  retryable,retryAfterMs:Number.isFinite(retryAfterMs)&&retryAfterMs>0?retryAfterMs:0,partialText:cause?.partialText||''});
+  retryable,artAdmissionRetries:Number.isInteger(admission)&&admission>0&&admission<=2?admission:0,retryAfterMs:Number.isFinite(retryAfterMs)&&retryAfterMs>0?retryAfterMs:0,partialText:cause?.partialText||''});
 }
 export function readArtModelOutput(reply,profile){
  if(reply?.ok===false)throw artModelFailure(reply,profile);

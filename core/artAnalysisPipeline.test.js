@@ -76,7 +76,7 @@ test('stopping inventory leaves completed upstream scenes distributing, and dist
  await control.stop();assert.equal(control.status().paused,true);
  await control.start();assert.equal(control.status().paused,false);assert.equal(promptCalls,0,'starting saved work reuses completed distribution');
 });
-test('episode inventory, independent scenes and ready-scene prompts overlap; reopening views is not a trigger',async()=>{
+test('independent scenes and ready prompts overlap within the current episode only; reopening views is not a trigger',async()=>{
  const project={id:crypto.randomUUID(),episodes:[1,2].map(n=>({id:'ep'+n,episodeNumber:n,title:'第'+n+'集',content:`${n}-1 客厅 日 内\n旺财趴在地上。\n${n}-2 院子 日 外\n旺财奔跑。`,prompts:[1,2].map(s=>({id:`p${n}${s}`,label:`${n}-${s}-1`,content:'【基础设定】\n人物：旺财（参考@），黄毛四足犬。\n场景：无\n道具：无'}))}))};
  let ledger={episodes:{}},binding=null;const events=[],inventory2=gate(),inventory2Started=gate(),scene2=gate(),promptStarted=gate();
  const api={artReviewLoadLocal:async()=>ledger,artReviewSaveLocal:async({data})=>{ledger=structuredClone(data)},analysisLoad:async()=>null,promptArtStatus:async()=>({enabled:true}),promptArtLoad:async()=>structuredClone(binding),promptArtSave:async p=>{assert.equal(p.baseRevision,binding?.revision||0);binding={...structuredClone(p.data),revision:(binding?.revision||0)+1};return structuredClone(binding)},aiChat:async p=>{
@@ -89,8 +89,8 @@ test('episode inventory, independent scenes and ready-scene prompts overlap; reo
  }};
  const store=getArtReviewStore({api,projectId:project.id,accountId:'u'});await store.load(project);
  const running=runArtAnalysisPipeline({project,api,store,genre:'现代',profile:{id:'m',model:'mock'},accountId:'u',job:{},onBindingSaved:data=>{if(data.decisions?.p11?.confirmed){events.push('associated:1-1-1');promptStarted.resolve();}}});
- await Promise.all([promptStarted.promise,inventory2Started.promise]);assert(events.includes('inventory:2'));assert(events.includes('scene:1-2'));assert(events.includes('associated:1-1-1'));
- inventory2.resolve();scene2.resolve();const result=await running;assert.deepEqual(result.errors,[]);assert.equal(Object.keys(binding.decisions).length,4);
+ await promptStarted.promise;assert(!events.includes('inventory:2'));assert(events.includes('scene:1-2'));assert(events.includes('associated:1-1-1'));
+ scene2.resolve();await inventory2Started.promise;inventory2.resolve();const result=await running;assert.deepEqual(result.errors,[]);assert.equal(Object.keys(binding.decisions).length,4);
  const before=events.length;await runArtAnalysisPipeline({project,api,store,genre:'现代',profile:{id:'m',model:'mock'},accountId:'u',job:{}});assert.equal(events.length,before,'explicit continue reuses completed model results');
 });
 test('a completed detail batch immediately dispatches its ready scene while another batch is still waiting',async()=>{
