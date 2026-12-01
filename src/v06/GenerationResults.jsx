@@ -102,7 +102,7 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
       {(task.filePath || task.url) ? <button className="generation-result-preview" aria-label="预览生成结果" onClick={() => setPreview(task)}>
         {task.kind === 'image' ? <img loading="lazy" decoding="async" src={mediaSource(task)} alt="生成图片"/> : <video src={mediaSource(task)} preload={square?'metadata':'none'} muted/>}<span>点击预览</span>
       </button> : <div className="generation-result-placeholder"><Film/><span>{resultStatus(task)}</span></div>}
-      {!inline&&<p className="generation-result-prompt" title={task.importedFilename||task.originalPrompt||task.prompt}>{task.importedFilename||task.originalPrompt||task.prompt}</p>}
+      <p className="generation-result-prompt" title={task.importedFilename||task.originalPrompt||task.prompt}>{task.importedFilename||task.originalPrompt||task.prompt}</p>
       {!square&&<><small>{models.find(model => model.id === task.model)?.name || task.model}</small>
       {task.jobId && <small title={task.jobId}>任务 {task.jobId}</small>}
       {task.checkedAt&&<small>最近检测 {new Date(task.checkedAt).toLocaleTimeString('zh-CN',{hour12:false})}{task.status==='success'?' · 结果已就绪':''}</small>}
@@ -112,7 +112,7 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
         {task.libtvCanvasUrl&&<button className="secondary" aria-label="LibTV 原画布" title="LibTV 原画布" onClick={()=>api.openExternal(task.libtvCanvasUrl)}>{square?<ExternalLink size={14}/>:(task.remoteStatus==='awaiting-canvas'?'打开 LibTV 生成':'LibTV 原画布')}</button>}
         {onReuse && task.source!=='imported' && <button className="secondary" aria-label="复用" title="复用" onClick={() => onReuse(task)}><Copy size={14}/>{!square&&'复用'}</button>}
         {onShare&&task.localResult&&!task.mediaId&&task.status==='success'&&<button className="secondary" aria-label="上传到云端" title="上传到云端" disabled={busy} onClick={async()=>{setBusy(true);setError('');try{await onShare(task);setNotice('已上传到云端');await onRefresh?.();}catch(e){setError(e.message);}finally{setBusy(false);}}}>{inline?<CloudUpload size={14}/>:'上传到云端'}</button>}
-        {(task.filePath || task.url) && <button className="secondary" aria-label="下载" title="下载" onClick={() => download(task)}><Download size={14}/>{!inline&&'下载'}</button>}
+        {(task.filePath || task.url) && <button className="secondary" aria-label="下载" title="下载" onClick={() => download(task)}><Download size={14}/>下载</button>}
         {(onClear || onDelete || onDeleteMany) && <button className="card-delete" title="清除这条结果" aria-label={`清除结果 ${task.promptLabel || task.shotLabel || task.id}`} disabled={busy} onClick={() => askClear([task],'删除这条生成记录',!clearable(task))}><Trash2 size={15}/></button>}
       </div>{task.costYuan != null && <small>¥{Number(task.costYuan).toFixed(2)}</small>}</footer>
     </article>)}</div>

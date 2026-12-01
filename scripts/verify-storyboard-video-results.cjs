@@ -115,8 +115,8 @@ app.whenReady().then(async()=>{
   const grid=selector+' .generation-result-grid';
   const rows=`${grid} article[data-result-id^="imported-"]`;
   const last=operation=>`waveThree.versionRequests.filter(row=>row.operation===${JSON.stringify(operation)}).at(-1)`;
-  async function enter(mode,locked=false){
-   await win.loadURL(url+fixture+'?prompt-workspaces&video-results&mode='+mode+(locked?'&locked':''));
+  async function enter(mode,locked=false,withLayout=false){
+   await win.loadURL(url+fixture+'?prompt-workspaces&video-results&mode='+mode+(locked?'&locked':'')+(withLayout?'&results-layout':''));
    await run(`waveThree.realClip=${JSON.stringify(realClip)};localStorage.removeItem('xz-video-download-layout:wave-three-isolated')`);
    await nav('项目协作');
    await wait("!!document.querySelector('.collab-hub, .collab-rail')");
@@ -138,7 +138,7 @@ app.whenReady().then(async()=>{
    await choose('项目提示词版本','edition:original:qa-director');
    await wait(`!!document.querySelector(${JSON.stringify(plus)})`);
    assert.equal(await run(`document.querySelector(${JSON.stringify(plus)}).textContent.trim()`),'');
-   assert.equal(await run(`document.querySelector(${JSON.stringify(grid)}).getBoundingClientRect().height`),124);
+   assert.equal(await run(`document.querySelector(${JSON.stringify(grid)}).getBoundingClientRect().height`),244);
    assert.equal(await run(`(()=>{
     const add=document.querySelector(${JSON.stringify(plus)}),section=add.closest('.generation-results');
     const title=section.querySelector('h3').getBoundingClientRect(),actions=section.querySelector('.generation-result-actions').getBoundingClientRect();
@@ -224,38 +224,81 @@ app.whenReady().then(async()=>{
    assert.deepEqual(await run('waveThree.attemptedPaid'),[]);
    console.log('PASS '+mode+' '+width+' compact results, import, isolation, selection and deletion');
   }
+  async function assertToolbar(header,buttonsExpected){
+   const state=await run(`(()=>{
+    const h=document.querySelector(${JSON.stringify(header)}),outer=h.getBoundingClientRect();
+    const nodes=[...h.querySelectorAll('button:not([role=menuitem])')],buttons=nodes.map(x=>x.getBoundingClientRect());
+    const menu=h.querySelector('[role=menu]')?.getBoundingClientRect();
+    return {length:buttons.length,aligned:buttons.every(x=>Math.abs(x.top+x.height/2-buttons[0].top-buttons[0].height/2)<=1&&x.left>=outer.left-1&&x.right<=Math.min(outer.right+1,innerWidth)),
+     unwrapped:nodes.every(x=>getComputedStyle(x).whiteSpace==='nowrap'&&x.scrollWidth<=x.clientWidth+1),
+     menu:!menu||menu.left>=0&&menu.right<=innerWidth};
+   })()`);
+   assert.deepEqual(state,{length:buttonsExpected,aligned:true,unwrapped:true,menu:true},header);
+  }
+  async function select100(results,header){
+   for(let pages=0;pages<10&&await run(count(results+' .generation-result-more'));pages++){
+    await click(results+' button','显示更多结果');
+    await pause(100);
+   }
+   await stableCount(results+' .generation-result-select input',100);
+   await run(`[...document.querySelectorAll(${JSON.stringify(results+' .generation-result-select input:not(:checked)')})].forEach(x=>x.click())`);
+   await wait(`document.querySelector(${JSON.stringify(header)}).textContent.includes('删除所选（100）')`);
+  }
   for(const width of [1280,1600,1920]){
    win.setContentSize(width,900);
-   await win.loadURL(url+fixture+'?prompt-workspaces&video-results&results-layout&mode=local');
+   await enter('local',false,true);
+   await enterBoard();
+   await choose('项目提示词版本','edition:original:qa-director');
+   const board=selector+' .generation-results',boardHeader=board+'>header';
+   await wait(`!!document.querySelector(${JSON.stringify(boardHeader)})`);
+   await assertToolbar(boardHeader,2);
+   const cards=await run(`(()=>{
+    const s=document.querySelector(${JSON.stringify(board)}),add=s.querySelector('.storyboard-video-add').getBoundingClientRect();
+    const cards=[...s.querySelectorAll('article')].slice(0,12).map(article=>{
+     article.scrollIntoView({block:'nearest'});const tile=article.getBoundingClientRect(),preview=article.querySelector('.generation-result-preview,.generation-result-placeholder');
+     return {width:tile.width,height:tile.height,ratio:getComputedStyle(preview).aspectRatio,state:article.querySelector('[class^=status-]').className};
+    });
+    return {size:[add.width,add.height],text:s.querySelector('.storyboard-video-add').textContent.trim(),cards};
+   })()`);
+   assert.ok(cards.size[0]>=210&&cards.size[0]<=240&&cards.size[1]===244,JSON.stringify(cards));
+   assert.equal(cards.text,'');
+   assert.equal(new Set(cards.cards.map(card=>card.state)).size,4);
+   assert.ok(cards.cards.every(card=>card.width===cards.size[0]&&card.height===244&&card.ratio==='16 / 9'),JSON.stringify(cards));
+   await run(`document.querySelector(${JSON.stringify(board+' input[type=checkbox]')}).click()`);
+   await wait(`document.querySelector(${JSON.stringify(boardHeader)}).textContent.includes('删除所选（1）')`);
+   await assertToolbar(boardHeader,3);
+   await select100(board,boardHeader);
+   await assertToolbar(boardHeader,3);
+
+   await section('视频池');
+   await click('.video-pool-grid button','查看 1-1-2 的生成结果');
+   const pool='.video-pool-results-dialog .generation-results',poolHeader=pool+'>header';
+   await wait(`!!document.querySelector(${JSON.stringify(poolHeader)})`);
+   await assertToolbar(poolHeader,3);
+   await run(`document.querySelector(${JSON.stringify(pool+' input:checked')})?.click()`);
+   await wait(`!document.querySelector(${JSON.stringify(poolHeader)}).textContent.includes('删除所选')`);
+   await assertToolbar(poolHeader,2);
+   await click('.video-pool-dialog-actions button','采用最新');
+   await assertToolbar(poolHeader,3);
+   await click('.video-pool-dialog-actions button','一键全选');
+   await wait(`document.querySelector(${JSON.stringify(poolHeader)}).textContent.includes('删除所选（100）')`);
+   await assertToolbar(poolHeader,3);
+   await click('.video-pool-results-dialog button','关闭对话框');
+
    await nav('图视生成');
-   const header='.generation-workspace .generation-results>header';
-   const assertToolbar=async count=>{
-    const layout=await run(`(()=>{
-     const h=document.querySelector(${JSON.stringify(header)});
-     const buttons=[...h.querySelectorAll('button:not([role=menuitem])')].map(x=>x.getBoundingClientRect());
-     const menu=h.querySelector('[role=menu]')?.getBoundingClientRect();
-     return {length:buttons.length,aligned:buttons.every(x=>Math.abs(x.top-buttons[0].top)<=1&&x.right<=innerWidth),menu:!menu||menu.left>=0&&menu.right<=innerWidth};
-    })()`);
-    assert.deepEqual(layout,{length:count,aligned:true,menu:true});
-   };
-   await wait("!!document.querySelector('.generation-workspace .generation-results>header')");
-   await assertToolbar(3);
+   const results='.generation-workspace .generation-results',header=results+'>header';
+   await wait(`!!document.querySelector(${JSON.stringify(header)})`);
+   await assertToolbar(header,3);
    await click(header+' button','清理结果',true);
-   await assertToolbar(3);
+   await assertToolbar(header,3);
    await click(header+' button','清理结果',true);
    await run("document.querySelector('.generation-workspace .generation-result-select input').click()");
    await wait("document.querySelector('.generation-workspace .generation-result-actions').textContent.includes('删除所选（1）')");
-   await assertToolbar(4);
-   for(let pages=0;pages<10&&await run(count('.generation-workspace .generation-result-more'));pages++){
-    await click('.generation-workspace button','显示更多结果');
-    await pause(100);
-   }
-   await stableCount('.generation-workspace .generation-result-select input',100);
-   await run("[...document.querySelectorAll('.generation-workspace .generation-result-select input:not(:checked)')].forEach(x=>x.click())");
-   await wait("document.querySelector('.generation-workspace .generation-result-actions').textContent.includes('删除所选（100）')");
+   await assertToolbar(header,4);
+   await select100(results,header);
    await click(header+' button','清理结果',true);
-   await assertToolbar(4);
-   console.log('PASS 图视生成选择 0/1/100 条与清理菜单单行布局',width);
+   await assertToolbar(header,4);
+   console.log('PASS 图视、分镜与视频池选择 0/1/100 条按钮对齐，分镜四态原版卡片尺寸',width);
   }
   await enter('cloud',true);
   await enterBoard();

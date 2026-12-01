@@ -111,6 +111,14 @@ if(versionFixture){
    {id:'visual-image',kind:'image',status:'success',resultDomain:'generation',prompt:'图片隔离结果'},
   ],cloud=[],next=0;
   if(fixture.has('results-layout'))for(let i=0;i<97;i++)resultJobs.push({id:'visual-layout-'+i,kind:'video',status:'success',resultDomain:'generation',prompt:'布局验证'});
+  if(fixture.has('results-layout')){
+   const states=['submitted','downloading','failed','success'];
+   for(let i=0;i<100;i++){
+    const status=states[i%4];
+    resultJobs.push({...video('shot-layout-'+i,originalShots[1],'legacy'),status,resultDomain:'storyboard',
+     originalPrompt:'验证分镜结果卡 '+i,url:status==='success'?'data:video/mp4;base64,':undefined,error:status==='failed'?'隔离模拟失败':''});
+   }
+  }
   if(fixture.has('locked'))project.locked=true;
   Object.assign(answers,{
    generationList:()=>resultJobs,
