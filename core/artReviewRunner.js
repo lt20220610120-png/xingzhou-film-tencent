@@ -9,7 +9,7 @@ import {characterAppearanceIssue} from './collabStore.js';
 import {isArtDetailDeferred,beginArtDetailAttempt,finishArtDetailAttempt,artDetailFingerprint,hasCurrentVisualEvidence} from './artDeferredDetails.js';
 
 // Two compact batches can run together; only local checkpoint writes are serialized.
-export async function fillArtReviewDetails({store,episode,project,genre,profile,api,job,onProgress,eligible,batchSize=6,deferMissing=false,detailAttemptLimit,retryDeferred=false,laterEvidence=[],evidenceKey='',isEvidenceCurrent=()=>true}){
+export async function fillArtReviewDetails({store,episode,project,genre,profile,api,job,onProgress,eligible,batchSize=6,deferMissing=false,detailAttemptLimit,pauseOnIncompleteReply=false,retryDeferred=false,laterEvidence=[],evidenceKey='',isEvidenceCurrent=()=>true}){
  const number=episode.episodeNumber,current=store.snapshot().episodes[number];
  if(!isReviewCurrent(current,episode))return [];
  const eligibleItem=i=>!eligible||eligible.some(old=>old.id===i.id&&old.name===i.name&&old.note===i.note);
@@ -28,7 +28,7 @@ export async function fillArtReviewDetails({store,episode,project,genre,profile,
    const latest=reviewRoster(r).find(i=>i.id===item.id),prior=store.snapshot().episodes[previous.episode];
    if(!latest||latest.manual||latest.name!==item.name||latest.category!==item.category||latest.note!==item.note||latest.description!==item.description||!needsArtReviewDetails(latest))continue;
    if(!isReviewCurrent(prior,allEpisodes.find(e=>e.episodeNumber===Number(previous.episode)))||!reviewRoster(prior).some(i=>i.name===previous.name&&i.category===previous.category&&i.description===previous.description&&i.detailStatus!=='nonvisual'&&!needsArtReviewDetails(i)&&!characterAppearanceIssue(i)))continue;
-   r=applyArtReviewCard(r,latest,{item:{category:latest.category,name:latest.name,description:previous.description}});
+   r=applyArtReviewCard(r,latest,{item:{category:latest.category,name:latest.name,description:previous.description}},{firstEpisode:previous.firstEpisode||previous.episode});
    r.history.push({at:Date.now(),reason:'继承前集已补齐信息卡',sourceEpisode:previous.episode,itemId:latest.id,previousDescription:latest.description});
   }
   return r;
@@ -111,7 +111,11 @@ export async function fillArtReviewDetails({store,episode,project,genre,profile,
     }
     return r;
    });
-   if(reply?.ok===false)attemptErrors.push(reply.error||'部分信息卡回包中断，已保存返回内容');
+   if(reply?.ok===false){
+    const error=artModelFailure(reply,profile);
+    if(pauseOnIncompleteReply)job.modelFailure=Object.assign(error,{temporary:false});
+    attemptErrors.push(error.message);
+   }
   }catch(error){if(error.artCheckpointFailure)throw error;if(error.modelFailure&&!error.temporary)job.modelFailure=error;attemptErrors.push(String(error.message||error));}
   finally{
    if(deferMissing&&received&&!job.cancelled)await store.update(number,r=>!job.cancelled&&isReviewCurrent(r,episode)?finishArtDetailAttempt(r,requested,attemptErrors,detailAttemptLimit):r);
@@ -164,8 +168,8 @@ async function runArtReviewAnalysisImpl({project,genre,profile,api,job={},onProg
    try{result=await requestArtModel(api,{...structuredClone(profile),profileId:profile.id,messages,taskId:job.taskId,analysisMode:true,maxOutputTokens:16384,resultEnvelope:true},{job});}
    catch(error){throw artModelFailure(error,profile);}
    const raw=typeof result==='string'?result:result?.output||result?.partialText||'';
-   await store.update(n,r=>job.cancelled&&focusItem?r:({...r,rawOutput:raw,generation:{...r.generation,status:'received'},history:[...(r.history||[]),{reason:'完整模型回包',at:Date.now(),rawOutput:raw}]}),{diagnostic:true});
-   if(job.cancelled){await store.update(n,r=>({...r,failure:'已停止；回包与候选已保留'}));break;}
+   await store.update(n,r=>job.cancelled?r:({...r,rawOutput:raw||r.rawOutput,generation:{...r.generation,status:'received'},history:[...(r.history||[]),{reason:'完整模型回包',at:Date.now(),rawOutput:raw}]}),{diagnostic:true});
+   if(job.cancelled)break;
    if(result?.ok===false&&!raw.trim())throw artModelFailure(result,profile);
    if(focusItem){
     const response=decodeReviewJson(readArtModelOutput(result,profile));
@@ -177,7 +181,7 @@ async function runArtReviewAnalysisImpl({project,genre,profile,api,job={},onProg
    if(result?.ok===false&&!artModelFailure(result,profile).temporary)throw artModelFailure(result,profile);
    if(decoded.crossEpisode)throw Error('模型回包包含其他集的清单或场次，已保存原稿，请重试本集');
    if(!mappingOnly&&!decoded.items.length)throw Object.assign(Error('模型未提取出有效美术清单，已保留原始回包'),{code:'ART_MODEL_FORMAT'});
-   await store.update(n,r=>({...applyArtReviewCandidate(r,episode,{...decoded,complete:mappingOnly||decoded.complete},{rawOutput:raw,taskId:job.taskId,dependencies:context.dependencies,requestRoster:reviewRoster(current)}),genre,generation:{...r.generation,status:'saved'}}));
+   await store.update(n,r=>job.cancelled?r:({...applyArtReviewCandidate(r,episode,{...decoded,complete:mappingOnly||(result?.ok!==false&&decoded.complete)},{rawOutput:raw,taskId:job.taskId,dependencies:context.dependencies,requestRoster:reviewRoster(current)}),genre,generation:{...r.generation,status:'saved'}}));
    if(result?.ok===false||!mappingOnly&&!decoded.complete)throw artModelFailure(result?.ok===false?result:{code:'ART_MODEL_FORMAT',error:'清单尚未完整返回，原稿已保留；请先完成本集再继续。'},profile);
    if(!inventoryOnly&&result?.ok!==false&&(decoded.complete||mappingOnly)){
     const missing=store.snapshot().episodes[n].scenes.filter(s=>!s.mappingReady).map(s=>s.id);

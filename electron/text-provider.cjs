@@ -33,9 +33,9 @@ async function requestText(config, options = {}) {
   }
   const signal = options.signal || config.signal;
   const workBuddyArt=config?.artAnalysis===true&&isWorkBuddyChat(config);
-  // WorkBuddy accepts OpenAI streaming and output limits. Keep the
-  // vendor-specific DeepSeek thinking field on direct API requests only.
-  const request=workBuddyArt?{...config,stream:config.stream??Boolean(config.analysisMode),analysisMode:false}:config;
+  // Keep the chat adapter's explicit DeepSeek thinking opt-out. WorkBuddy
+  // otherwise supplies its own thinking defaults for that model family.
+  const request=workBuddyArt?{...config,stream:config.stream??Boolean(config.analysisMode)}:config;
   try{
     return await (options.requestScheduler || requestScheduler).run(config,
       () => (options.apiRun || requestChat)({ ...request, signal }, options), {signal,onProgress:options.onProgress});

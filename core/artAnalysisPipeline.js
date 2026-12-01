@@ -1,6 +1,6 @@
 import {runArtReviewAnalysis,fillArtReviewDetails} from './artReviewRunner.js';
 import {ensureEpisodeVoices} from './voiceAnalysisRunner.js';
-import {applyArtReviewCandidate,decodeReviewJson,reviewRoster,isReviewCurrent,hasArtCandidates} from './artReview.js';
+import {applyArtReviewCandidate,decodeReviewJson,reviewRoster,isReviewCurrent,hasArtCandidates,reviewAssetKey,needsArtReviewDetails} from './artReview.js';
 import {analysisEpisodes} from './collabEpisodes.js';
 import {summarizeArtReview} from './artReviewPersistence.js';
 import {createTaskPool} from './asyncTaskPool.js';
@@ -35,14 +35,14 @@ export function getArtDistributionController(options){
  const processEpisode=async(episode,job,settings)=>{
   const {store,project,genre}=config,profile=settings.profile||config.profile,errors=[],scheduled=new Set(),prompts=new Set();
   const args={...config,...settings,project,api,store,genre,profile,job,accountId,onProgress:emit};
-  const failed=error=>{if(!job.cancelled&&!job.modelFailure&&error.modelFailure&&!error.temporary){job.modelFailure=error;settings.onModelFailure?.(error);}};
+  const failed=error=>{if(!job.cancelled&&!job.modelFailure){job.modelFailure=error;settings.onModelFailure?.(error);}};
   if(!hasArtCandidates(store.snapshot().episodes[episode.episodeNumber]))return errors;
   // Visual work can advance while dialogue is read. Only prompt decisions join
   // the voice branch, so a late voice identity cannot invalidate their reply.
   const voices=settings.prepareVoices?ensureEpisodeVoices({...args,episode}).catch(async error=>{
    if(error.artCheckpointFailure)throw error;
    failed(error);
-   if(!job.cancelled){await store.update(episode.episodeNumber,r=>({...r,voiceError:error.message}));errors.push(`第 ${episode.episodeNumber} 集对白读取：${error.message}`);}
+   if(!job.cancelled){await store.update(episode.episodeNumber,r=>job.cancelled?r:({...r,voiceError:error.message}));errors.push(`第 ${episode.episodeNumber} 集对白读取：${error.message}`);}
   }):Promise.resolve();
   voices.catch(()=>{});
   const launchPrompts=sceneId=>{
@@ -93,11 +93,20 @@ export function getArtDistributionController(options){
    else{
     launchReady();const scenes=store.snapshot().episodes[episode.episodeNumber]?.scenes||[];
     const mappings=settings.detailsOnly?[]:scenes.map(s=>scenePool.run(()=>mapScene(s.id),{priority:()=>s.id===focusedSceneId?6:0}).catch(e=>{failed(e);if(!job.cancelled)errors.push(`${s.id}：${e.message}`)}));
-    const details=detailPool.run(async()=>{
-     const failures=await fillArtReviewDetails({...args,episode,deferMissing:true,detailAttemptLimit:1,retryDeferred:settings.rescan===true,onProgress:launchReady});
+    // Shared cards reuse the preceding episode’s detail checkpoint. Other
+    // scenes, dialogue, inventory and unrelated detail cards can advance.
+    const keys=new Set(reviewRoster(store.snapshot().episodes[episode.episodeNumber])
+     .filter(needsArtReviewDetails).map(reviewAssetKey));
+    const priorDetails=[...jobs].filter(([number,prior])=>number<episode.episodeNumber&&prior.retryOwner===job.retryOwner
+     &&[...keys].some(key=>prior.detailKeys?.has(key))).map(([,prior])=>prior.details);
+    job.detailKeys=keys;
+    job.details=Promise.allSettled(priorDetails).then(()=>job.cancelled?[]:detailPool.run(async()=>{
+     const failures=await fillArtReviewDetails({...args,episode,deferMissing:true,detailAttemptLimit:1,pauseOnIncompleteReply:true,
+      retryDeferred:settings.rescan===true||store.snapshot().episodes[episode.episodeNumber]?.analysisIncomplete,onProgress:launchReady});
      if(job.modelFailure)settings.onModelFailure?.(job.modelFailure);
      errors.push(...failures.map(message=>`第 ${episode.episodeNumber} 集：${message}`));launchReady();
-    },{priority:job.priority});await Promise.all([...mappings,details]);launchReady();
+    },{priority:job.priority}));
+    await Promise.all([...mappings,job.details]);launchReady();
    }
    await voices;while(prompts.size)await Promise.allSettled([...prompts]);
   }catch(error){if(error.artCheckpointFailure){cancelArtModelJob(api,job);throw error;}if(!job.cancelled)errors.push(error.message);}
@@ -150,9 +159,9 @@ export function getArtDistributionController(options){
 // started distribution work for the project.
 export async function runArtAnalysisPipeline(args){
  const {project,api,store,profile,job={},accountId='',onProgress}=args;
- const errors=[];let pausedEpisode,pausedReason;
+ const errors=[],downstream=new Set();let pausedEpisode,pausedReason,checkpointError;
  const pause=(number,message)=>{
-  if(pausedEpisode||job.cancelled)return;
+  if(job.cancelled||pausedEpisode&&number>=pausedEpisode)return;
   pausedEpisode=number;pausedReason=message;job.error='分析暂停 · '+message;onProgress?.();
  };
  job.activeEpisodes||=[];job.taskIds||=[];
@@ -161,10 +170,11 @@ export async function runArtAnalysisPipeline(args){
  let episodes=analysisEpisodes(project.episodes,args.targetEpisodeNumbers).sort((a,b)=>a.episodeNumber-b.episodeNumber);
  if(!args.targetEpisodeNumbers?.length&&store.snapshot().workflow==='guided'&&!args.detailsOnly){const next=artWorkflowState(store.snapshot(),project);episodes=next.phase==='generate'?episodes.filter(e=>e.episodeNumber===next.episodeNumber):[];}
  for(const episode of episodes){
+  while(downstream.size>=2&&!job.cancelled&&!pausedEpisode)await downstream.values().next().value;
   if(job.cancelled||pausedEpisode)break;const number=episode.episodeNumber;
   if(!args.mapOnly&&!args.detailsOnly&&!args.focusItem){
    await inventoryLane(api,accountId+':'+project.id+':'+number).run(async()=>{
-    if(job.cancelled)return;job.activeEpisodes.push(number);onProgress?.();
+    if(job.cancelled||pausedEpisode)return;job.activeEpisodes.push(number);onProgress?.();
     try{
      let result=await runArtReviewAnalysis({...args,job,targetEpisodeNumbers:[number],inventoryOnly:true});
      if(result.errors.length&&!job.cancelled&&!job.modelFailure&&!pausedEpisode){
@@ -172,25 +182,45 @@ export async function runArtAnalysisPipeline(args){
       result=await runArtReviewAnalysis({...args,job,targetEpisodeNumbers:[number],inventoryOnly:true,repairFeedback:result.errors});
      }
      if(!job.cancelled&&result.errors.length){pause(number,result.errors[0]);errors.push(...result.errors);}
-    }catch(error){if(error.artCheckpointFailure){cancelArtModelJob(api,job);control.stopOwned(job);job.pipelineFailure=error.message;throw error;}if(!job.cancelled){const message=`第 ${number} 集：${error.message}`;pause(number,message);errors.push(message);}}
+    }catch(error){if(error.artCheckpointFailure){cancelArtModelJob(api,job);control.stopOwned(job);job.pipelineFailure=error.message;checkpointError=error;return;}if(!job.cancelled){const message=`第 ${number} 集：${error.message}`;pause(number,message);errors.push(message);}}
     finally{job.activeEpisodes=job.activeEpisodes.filter(n=>n!==number);onProgress?.();}
    });
   }
   if(job.cancelled||pausedEpisode)break;
-  if(!hasArtCandidates(store.snapshot().episodes[number]))continue;
-  // The next inventory consumes this episode’s ledger. Join its parallel
-  // scene, detail, voice and prompt work before advancing the episode.
-  const result=await control.enqueueEpisode(episode,{...args,onModelFailure:error=>pause(number,`第 ${number} 集：${error.message}`),
-   prepareVoices:args.prepareVoices??(!args.detailsOnly&&!args.focusItem)});
-  errors.push(...result);
-  if(!job.cancelled){
-   const previous=store.snapshot().episodes[number]?.analysisIncomplete;
-   if(pausedEpisode===number&&!previous)await store.update(number,r=>({...r,analysisIncomplete:true}),{diagnostic:true});
-   else if(previous&&!pausedEpisode&&!args.detailsOnly&&!args.mapOnly&&!args.focusItem)await store.update(number,r=>{delete r.analysisIncomplete;return r;},{diagnostic:true});
+  const record=store.snapshot().episodes[number];
+  if(!hasArtCandidates(record)||record.status==='inventory-pending'){
+   if(args.mapOnly||args.detailsOnly||args.focusItem)continue;
+   const message=`第 ${number} 集：清单尚未完整返回，请先完成本集。`;
+   pause(number,message);errors.push(message);break;
   }
+  let terminalError;
+  job.activeEpisodes.push(number);onProgress?.();
+  const task=control.enqueueEpisode(episode,{...args,onModelFailure:error=>{
+   terminalError=error;pause(number,`第 ${number} 集：${error.message}`);
+  },prepareVoices:args.prepareVoices??(!args.detailsOnly&&!args.focusItem)}).then(async result=>{
+   errors.push(...result);
+   if(job.cancelled)return;
+   if(terminalError||record.analysisIncomplete&&!args.detailsOnly&&!args.mapOnly&&!args.focusItem){
+    await store.update(number,r=>{
+     if(job.cancelled||!isReviewCurrent(r,episode))return r;
+     if(terminalError)r.analysisIncomplete=true;else delete r.analysisIncomplete;
+     return r;
+    },{diagnostic:true});
+   }
+  }).catch(error=>{
+   if(error.artCheckpointFailure){checkpointError=error;job.pipelineFailure=error.message;cancelArtModelJob(api,job);control.stopOwned(job);}
+   else if(!job.cancelled){pause(number,`第 ${number} 集：${error.message}`);errors.push(error.message);}
+  }).finally(()=>{
+   downstream.delete(task);
+   job.activeEpisodes=job.activeEpisodes.filter(n=>n!==number);onProgress?.();
+  });
+  downstream.add(task);
+  // Resume the failed episode’s downstream checkpoint before admitting new work.
+  if(record.analysisIncomplete)await task;
  }
- if(job.cancelled){errors.length=0;pausedReason=undefined;pausedEpisode=undefined;}
- if(!job.cancelled&&!pausedEpisode)errors.push(...await control.autoAssociate());
+ await Promise.all(downstream);
+ if(checkpointError)throw checkpointError;
+ if(!job.cancelled&&!pausedEpisode)errors.push(...await control.autoAssociate({isStopped:()=>job.cancelled}));
  let automaticPublication;
  if(!job.cancelled&&!pausedEpisode&&store.snapshot().workflow==='auto-publish'&&!args.targetEpisodeNumbers?.length&&!args.mapOnly&&!args.detailsOnly&&!args.focusItem){
   const guard=()=>{if(job.cancelled||store.snapshot().workflow!=='auto-publish'||control.status().paused)throw Error('自动发布已停止');};
@@ -201,6 +231,7 @@ export async function runArtAnalysisPipeline(args){
    else errors.push(...automaticPublication.failures,...automaticPublication.problems);
   }catch(error){errors.push(error.message);}
  }
+ if(job.cancelled){errors.length=0;pausedReason=undefined;pausedEpisode=undefined;}
  const workflow=artWorkflowState(store.snapshot(),project);
  if(!job.cancelled&&workflow.phase==='generate'&&!errors.length){
   pausedEpisode=workflow.episodeNumber;pausedReason=workflow.message;errors.push(pausedReason);

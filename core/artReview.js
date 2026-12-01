@@ -236,11 +236,11 @@ export function decodeReviewJson(raw){
  let text=String(raw||'').trim();if(text.includes(ART_REVIEW_MAP_MARKER))text=text.split(ART_REVIEW_MAP_MARKER).at(-1).trim();text=text.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');
  try{return JSON.parse(text);}catch{const start=text.indexOf('{'),end=text.lastIndexOf('}');if(start>=0&&end>start)return JSON.parse(text.slice(start,end+1));throw Error('对应信息未完整返回，已保存原稿，请重试自动对应');}
 }
-export function applyArtReviewCard(record,requested,response){
+export function applyArtReviewCard(record,requested,response,{firstEpisode}={}){
  const next=refreshRoster(clone(record)),old=next.roster.find(i=>i.id===requested.id&&i.name===requested.name&&i.note===requested.note);
  if(!old)return next;const data=response.item||response;
  if(data.category!==old.category||canonicalReviewName(data.name)!==old.name||typeof data.description!=='string'||!data.description.trim())throw Error('信息卡名称、类别或详细描述未完整返回；手工条目已保留');
- const updated=mergeCard(old,{...old,description:data.description.trim(),ready:true,warning:''});delete updated.detailStatus;next.roster=next.roster.map(i=>i.id===old.id?updated:i);next.unassigned=next.unassigned.map(i=>i.id===old.id?updated:i);
+ const updated=mergeCard(old,{...old,description:data.description.trim(),ready:true,warning:''});if(firstEpisode)updated.firstEpisode=Math.min(firstEpisode,old.firstEpisode||firstEpisode);delete updated.detailStatus;next.roster=next.roster.map(i=>i.id===old.id?updated:i);next.unassigned=next.unassigned.map(i=>i.id===old.id?updated:i);
  for(const s of next.scenes)if(s.items.some(i=>i.id===old.id)){const approved=isSceneVerified(s);s.items=s.items.map(i=>i.id===old.id?clone(updated):i);s.approval=approved?{...s.approval,signature:reviewSceneSignature(s)}:null;}
  if(!next.scenes.some(s=>s.items.some(i=>i.id===old.id))&&!Array.isArray(old.manualSceneIds)&&Array.isArray(response.sceneIds)){
   const ids=response.sceneIds.map(String);if(ids.some(id=>!next.scenes.some(s=>s.id===id)))throw Error('信息卡返回了不存在的场景；已保留手工条目，请重试');
@@ -254,7 +254,10 @@ export function artReviewContext(records,episode,{allowUnverified=false}={}){
   if(Number(n)>=number)continue;
   const verified=record.scenes.filter(isSceneVerified).flatMap(s=>s.items);
   if(verified.length){approved.push(...verified.map(i=>({...i,episode:Number(n)})));dependencies[n]=reviewLedgerSignature(record);}
-  if(allowUnverified)unverified.push(...record.scenes.filter(s=>!isSceneVerified(s)).flatMap(s=>s.items).map(i=>({...i,episode:Number(n)})),...(record.unassigned||[]).map(i=>({...i,episode:Number(n)})));
+  if(allowUnverified&&record.status!=='inventory-pending'){
+   const verifiedKeys=new Set(verified.map(reviewAssetKey));
+   unverified.push(...reviewRoster(record).filter(i=>!verifiedKeys.has(reviewAssetKey(i))).map(i=>({...i,episode:Number(n)})));
+  }
  }
  const compact=rows=>{const map=new Map();rows.forEach(i=>map.set(reviewAssetKey(i),i));return [...map.values()].map(i=>({id:i.id,category:i.category,name:i.name,firstEpisode:i.firstEpisode||i.episode,episode:i.episode,description:episode.content.includes(parseAssetName(i.name).base)?i.description:undefined}));};
  return {approved:compact(approved),unverified:compact(unverified),dependencies,available:[...approved,...(allowUnverified?unverified:[])]};

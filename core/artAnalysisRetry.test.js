@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {runContinuousArtAnalysis} from './artContinuousAnalysis.js';
 import {getArtDistributionController} from './artAnalysisPipeline.js';
 import {cancelArtModelJob} from './artModelQueue.js';
+import textProvider from '../electron/text-provider.cjs';
 
 const description='成年男性，短黑发，方脸、灰色短袖和深色长裤。';
 const name=n=>n===6?'李四':'张三';
@@ -46,6 +47,7 @@ function fixture(faults={}){
     result='### 第'+n+'集\n人物：\n- 【'+name(n)+'】'+(n===6?'（首次）':description)+'\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n'+JSON.stringify({scenes:n===6?[]:[{sceneId:n+'-1',assets:assets(n)}]});
    }
    events.push({stage,n,taskId:p.taskId});
+   if(stage==='prompt')assert.ok(p.maxOutputTokens>=4096&&p.maxOutputTokens<=8192);
    const queue=(stage==='background'?faults[stage]:n===6?faults[stage]:null);
    return queue?.length?{ok:false,...queue.shift()}:{ok:true,output:result};
   }};
@@ -114,9 +116,9 @@ test('a failed detail service retains prior evidence and retries the unfinished 
  const paused=await withClock(t,start(f));
  assert.match(paused.errors[0],/第 6 集.*HTTP 503.*4 次自动重试/);
  assert.equal(paused.pausedEpisode,6);
- assert.equal(paused.completed,5);
- assert.deepEqual(paused.pendingEpisodes,[1,2,3,4,5]);
- assert.ok(f.events.every(e=>!e.n||e.n<=6));
+ assert.ok(f.events.some(e=>e.stage==='inventory'&&e.n===7));
+ assert.ok(!paused.pendingEpisodes.includes(6));
+ assert.ok(!f.events.some(e=>e.stage==='inventory'&&e.n>=8));
  assert.equal(f.ledger.episodes[6].detailDeferrals?.[reviewItemId(f)],undefined);
  assert.equal(f.published.length,0);
  const resumed=await withClock(t,start(f));
@@ -151,4 +153,48 @@ test('stopping during a downstream retry immediately ends its wait and aborts an
  assert.ok(cancelled.some(taskId=>inFlight.has(taskId)));
  assert.equal(f.events.filter(row=>row.stage==='voice'&&row.n===6).length,1);
  assert.equal(f.published.length,0);
+});
+
+test('an incomplete inventory retains its usable checkpoint and blocks the next episode',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const half='### 第6集\n人物：\n- 【李四】首次出现';
+ const f=fixture({inventory:[{code:'OUTPUT_TRUNCATED',error:'模型输出被截断',partialText:half},{code:'OUTPUT_TRUNCATED',error:'模型输出被截断',partialText:half}]});
+ const paused=await withClock(t,start(f));
+ assert.equal(paused.pausedEpisode,6);
+ assert.equal(paused.completed,5);
+ assert.ok(!paused.pendingEpisodes.includes(6));
+ assert.ok(!f.events.some(e=>e.n>6));
+ assert.equal(f.ledger.episodes[6].status,'inventory-pending');
+ assert.match(f.ledger.episodes[6].rawOutput,/李四/);
+ assert.ok(reviewItemId(f));
+ const resumed=await withClock(t,start(f));
+ assert.deepEqual(resumed.errors,[]);
+ assert.equal(resumed.completed,25);
+ assert.equal(f.events.filter(e=>e.stage==='inventory'&&e.n<6).length,5);
+});
+
+test('all six art stages send streamed WorkBuddy requests with thinking disabled and their own output limits',async()=>{
+ const f=fixture();
+ f.project.episodes=f.project.episodes.filter(e=>e.episodeNumber===6);
+ Object.assign(f.profile,{endpoint:'http://127.0.0.1:7864/v1',model:'cn:deepseek-v4.1-flash',apiKey:'fixture-only'});
+ const mock=f.api.aiChat;
+ f.api.aiChat=async p=>{
+  const reply=await mock(p);
+  const output=await textProvider.requestText(p,{
+   requestScheduler:{run:(_config,operation)=>operation()},
+   fetchFn:async(_url,{body})=>{
+    const data=JSON.parse(body);
+    assert.deepEqual(data.thinking,{type:'disabled'});
+    assert.equal(data.stream,true);
+    assert.equal(data.max_tokens,p.maxOutputTokens);
+    assert.equal(Object.hasOwn(data,'reasoning_effort'),false);
+    const frames=[{choices:[{delta:{content:reply.output}}]},{choices:[{delta:{},finish_reason:'stop'}]}];
+    return new Response(frames.map(frame=>'data: '+JSON.stringify(frame)+'\n\n').join('')+'data: [DONE]\n\n');
+   }
+  });
+  return {ok:true,output};
+ };
+ const result=await start(f);
+ assert.deepEqual(result.errors,[]);
+ assert.deepEqual(new Set(f.events.map(e=>e.stage)),new Set(['background','inventory','scene','detail','voice','prompt']));
 });

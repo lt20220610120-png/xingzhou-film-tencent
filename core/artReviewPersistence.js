@@ -196,6 +196,6 @@ export function getArtReviewStore({api,projectId,accountId=''}){
  stores.set(key,store);return store;
 }
 export function summarizeArtReview(ledger,project){
- const records=Object.entries(ledger.episodes||{}).filter(([,r])=>hasArtCandidates(r)),published=records.filter(([,r])=>!r.pending&&fullyPublished(r)),counted=records.filter(([,r])=>!r.analysisIncomplete),pending=counted.filter(([,r])=>r.pending||!fullyPublished(r));
+ const records=Object.entries(ledger.episodes||{}).filter(([,r])=>hasArtCandidates(r)),published=records.filter(([,r])=>!r.pending&&fullyPublished(r)),counted=records.filter(([,r])=>r.status!=='inventory-pending'&&!r.analysisIncomplete),pending=counted.filter(([,r])=>r.pending||!fullyPublished(r));
  return {completed:counted.length,published:published.length,pending:pending.length,pendingEpisodes:pending.map(([n])=>Number(n)),warnings:[...new Set([...(ledger.scriptContext?.summary?.warnings||[]),...(ledger.analysisRun?.notes||[]),...records.flatMap(([,r])=>[...(r.warnings||[]),...(r.publicationWarnings||[]).map(w=>typeof w==='string'?w:w.message).filter(Boolean)])])],syncErrors:records.filter(([,r])=>r.syncError).map(([n,r])=>({episode:Number(n),error:r.syncError})),identityError:project?inspectCollabEpisodes(project.episodes).error:'',stale:project?inspectCollabEpisodes(project.episodes).episodes.filter(e=>!isReviewCurrent(ledger.episodes[e.episodeNumber],e)).length:0,...(project?{workflow:artWorkflowState(ledger,project)}:{})};
 }

@@ -56,12 +56,12 @@ test('测试本机 Codex 连接检查实际返回正文', async () => {
 
 test('Codex effort selections reach both connection tests and real execution arguments unchanged',async()=>{for(const effort of ['low','medium','high','xhigh','max','ultra']){let received;await testTextConnection({provider:'codexLocal',model:'gpt-6.1-terra',reasoningEffort:effort},{codexRun:async config=>{received=config;return '连接成功';}});assert.equal(received.reasoningEffort,effort);const args=require('./codex-local.cjs').buildCodexArgs(received,'C:/temp/result.txt','C:/temp/work');assert(args.includes('model_reasoning_effort="'+effort+'"'));}});
 
-test('WorkBuddy streams a complete long analysis at the configured output budget without vendor thinking',async()=>{
+test('WorkBuddy streams a complete long analysis at the configured output budget with DeepSeek thinking explicitly disabled',async()=>{
  const config={endpoint:'http://127.0.0.1:7864/v1',model:'cn:deepseek-v4.1-flash',apiKey:'fixture-only'};
  const sent=[],part='长段隔离回包'.repeat(1500);
  const fetchFn=async(url,{body})=>{
   const data=JSON.parse(body);sent.push({url,data});
-  if(url.includes('127.0.0.1')&&data.thinking)return Response.json({error:{message:'unsupported vendor thinking'}},{status:400});
+  if(url.includes('127.0.0.1')&&data.stream&&data.thinking?.type!=='disabled')return Response.json({error:{message:'模拟网关默认开启思考'}},{status:400});
   if(!data.stream)return Response.json({choices:[{message:{content:'隔离正文'},finish_reason:'stop'}]});
   return new Response(new ReadableStream({start(controller){
    const encoder=new TextEncoder();
@@ -76,7 +76,8 @@ test('WorkBuddy streams a complete long analysis at the configured output budget
   assert.equal(await requestText({...config,endpoint,artAnalysis:true,analysisMode:true,maxOutputTokens,messages},options),part+part);
   assert.equal(sent.at(-1).data.stream,true);
   assert.equal(sent.at(-1).data.max_tokens,maxOutputTokens);
-  assert.equal('thinking' in sent.at(-1).data,false);
+  assert.deepEqual(sent.at(-1).data.thinking,{type:'disabled'});
+  assert.equal('reasoning_effort' in sent.at(-1).data,false);
  }
  assert.equal(sent[0].data.stream,false);
  assert.equal(sent[1].data.model,config.model);
@@ -85,4 +86,14 @@ test('WorkBuddy streams a complete long analysis at the configured output budget
  assert.equal(sent.at(-1).data.stream,true);
  const refused={...options,fetchFn:async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:{code:'ECONNREFUSED'}})}};
  await assert.rejects(requestText({...config,artAnalysis:true,messages},refused),/WorkBuddy.*号池.*ECONNREFUSED/);
+});
+
+test('a WorkBuddy art 400 stays a single explicit non-thinking request',async()=>{
+ const sent=[];
+ await assert.rejects(requestText({endpoint:'http://127.0.0.1:7863/v1',model:'Work-Deepseek-V4.1-Flash',apiKey:'fixture-only',
+  artAnalysis:true,analysisMode:true,maxOutputTokens:4096,messages:[{role:'user',content:'隔离数据'}]},{
+  fetchFn:async(_url,{body})=>{sent.push(JSON.parse(body));return Response.json({error:{message:'模拟参数错误'}},{status:400});}
+ }),error=>error.httpStatus===400&&/模拟参数错误/.test(error.message));
+ assert.equal(sent.length,1);
+ assert.deepEqual(sent[0].thinking,{type:'disabled'});
 });

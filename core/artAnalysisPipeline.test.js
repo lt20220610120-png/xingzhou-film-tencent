@@ -2,6 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {runArtAnalysisPipeline,getArtDistributionController} from './artAnalysisPipeline.js';
 import {getArtReviewStore} from './artReviewPersistence.js';
 import {fixture} from './promptDistribution.fixtures.js';
+import {cancelArtModelJob} from './artModelQueue.js';
+import {applyArtReviewCandidate,decodeArtReviewOutput} from './artReview.js';
 const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 
 test('an unresolved prompt saves the first partial result, stops, and only spends again on explicit supplement',async()=>{
@@ -64,6 +66,7 @@ test('stopping inventory leaves completed upstream scenes distributing, and dist
  const project={id:crypto.randomUUID(),episodes:[1,2].map(n=>({id:'ep'+n,episodeNumber:n,content:`${n}-1 客厅 日 内\n旺财趴着。`,prompts:[{id:'p'+n,label:`${n}-1-1`,content:'【基础设定】\n人物：旺财（参考@），犬。\n场景：无\n道具：无'}]}))};
  let disk={episodes:{}},saved=null;const waiting=gate(),hold=gate(),inventoryWaiting=gate(),inventoryHold=gate();let promptCalls=0;
  const api={artReviewLoadLocal:async()=>disk,artReviewSaveLocal:async({data})=>{disk=structuredClone(data)},analysisLoad:async()=>null,promptArtStatus:async()=>({enabled:true}),promptArtLoad:async()=>structuredClone(saved),promptArtSave:async p=>{saved={...structuredClone(p.data),revision:(saved?.revision||0)+1};return structuredClone(saved)},aiChat:async p=>{
+  if(p.messages[0].content.includes('你是剧本场记')){const data=JSON.parse(p.messages[1].content);return JSON.stringify({scenes:data.scenes.map(s=>({sceneId:s.sceneId,speakers:[]}))});}
   if(p.messages[0].content.includes('影视场景清单分发助手')){promptCalls++;waiting.resolve();await hold.promise;const data=JSON.parse(p.messages[1].content);return JSON.stringify({assignments:data.cards.map(c=>({cardUid:c.uid,visibility:'visible',evidence:'旺财',reason:'本条基础设定明确'})),missing:[]})}
   const n=Number(p.messages.map(m=>m.content).join('').match(/当前输出只包含第(\d+)集/)?.[1]);if(n===2){inventoryWaiting.resolve();await inventoryHold.promise;}
   return {ok:true,output:`### 第${n}集\n人物：\n- 【旺财-狗】主体类型：生物；物种：犬。黄毛四足，尖耳，完整尾巴。\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n`+JSON.stringify({scenes:[{sceneId:`${n}-1`,assets:[{category:'character',name:'【旺财-狗】'}]}]})};
@@ -71,12 +74,13 @@ test('stopping inventory leaves completed upstream scenes distributing, and dist
  const store=getArtReviewStore({api,projectId:project.id,accountId:'u'});await store.load(project);const job={};
  const run=runArtAnalysisPipeline({project,api,store,profile:{id:'m'},accountId:'u',job,onBindingSaved:data=>{if(data.decisions?.p1?.confirmed)waiting.resolve();}});
  await Promise.all([waiting.promise,inventoryWaiting.promise]);job.cancelled=true;inventoryHold.resolve();hold.resolve();await run;
+ assert.equal(disk.episodes[2].rawOutput,'','cancelled inventory must not apply a late reply');
  const control=getArtDistributionController({api,projectId:project.id,accountId:'u'});await control.idle();
  assert.equal(saved.decisions.p1.confirmed,true,'stopping reading must retain the saved association');assert.equal(promptCalls,0,'a literal unique identity needs no model calibration');
  await control.stop();assert.equal(control.status().paused,true);
  await control.start();assert.equal(control.status().paused,false);assert.equal(promptCalls,0,'starting saved work reuses completed distribution');
 });
-test('independent scenes and ready prompts overlap within the current episode only; reopening views is not a trigger',async()=>{
+test('complete inventory starts the next episode while scenes and prompts run; reopening views is not a trigger',async()=>{
  const project={id:crypto.randomUUID(),episodes:[1,2].map(n=>({id:'ep'+n,episodeNumber:n,title:'第'+n+'集',content:`${n}-1 客厅 日 内\n旺财趴在地上。\n${n}-2 院子 日 外\n旺财奔跑。`,prompts:[1,2].map(s=>({id:`p${n}${s}`,label:`${n}-${s}-1`,content:'【基础设定】\n人物：旺财（参考@），黄毛四足犬。\n场景：无\n道具：无'}))}))};
  let ledger={episodes:{}},binding=null;const events=[],inventory2=gate(),inventory2Started=gate(),scene2=gate(),promptStarted=gate();
  const api={artReviewLoadLocal:async()=>ledger,artReviewSaveLocal:async({data})=>{ledger=structuredClone(data)},analysisLoad:async()=>null,promptArtStatus:async()=>({enabled:true}),promptArtLoad:async()=>structuredClone(binding),promptArtSave:async p=>{assert.equal(p.baseRevision,binding?.revision||0);binding={...structuredClone(p.data),revision:(binding?.revision||0)+1};return structuredClone(binding)},aiChat:async p=>{
@@ -89,8 +93,8 @@ test('independent scenes and ready prompts overlap within the current episode on
  }};
  const store=getArtReviewStore({api,projectId:project.id,accountId:'u'});await store.load(project);
  const running=runArtAnalysisPipeline({project,api,store,genre:'现代',profile:{id:'m',model:'mock'},accountId:'u',job:{},onBindingSaved:data=>{if(data.decisions?.p11?.confirmed){events.push('associated:1-1-1');promptStarted.resolve();}}});
- await promptStarted.promise;assert(!events.includes('inventory:2'));assert(events.includes('scene:1-2'));assert(events.includes('associated:1-1-1'));
- scene2.resolve();await inventory2Started.promise;inventory2.resolve();const result=await running;assert.deepEqual(result.errors,[]);assert.equal(Object.keys(binding.decisions).length,4);
+ await Promise.all([promptStarted.promise,inventory2Started.promise]);assert(events.includes('inventory:2'));assert(events.includes('scene:1-2'));assert(events.includes('associated:1-1-1'));
+ scene2.resolve();inventory2.resolve();const result=await running;assert.deepEqual(result.errors,[]);assert.equal(Object.keys(binding.decisions).length,4);
  const before=events.length;await runArtAnalysisPipeline({project,api,store,genre:'现代',profile:{id:'m',model:'mock'},accountId:'u',job:{}});assert.equal(events.length,before,'explicit continue reuses completed model results');
 });
 test('a completed detail batch immediately dispatches its ready scene while another batch is still waiting',async()=>{
@@ -98,6 +102,7 @@ test('a completed detail batch immediately dispatches its ready scene while anot
  let disk={episodes:{}},binding=null;const hold=gate(),started=gate();let secondWaiting=false;
  const api={artReviewLoadLocal:async()=>disk,artReviewSaveLocal:async({data})=>{disk=structuredClone(data)},analysisLoad:async()=>null,promptArtStatus:async()=>({enabled:true}),promptArtLoad:async()=>structuredClone(binding),promptArtSave:async p=>{binding={...structuredClone(p.data),revision:(binding?.revision||0)+1};return structuredClone(binding)},aiChat:async p=>{
   const system=p.messages[0].content;
+  if(system.includes('你是剧本场记')){const data=JSON.parse(p.messages[1].content);return JSON.stringify({scenes:data.scenes.map(scene=>({sceneId:scene.sceneId,speakers:[]}))});}
   if(system.includes('影视场景清单分发助手')){const data=JSON.parse(p.messages[1].content);if(data.label==='1-1-1')started.resolve();return JSON.stringify({assignments:data.cards.map(c=>({cardUid:c.uid,visibility:'visible',evidence:data.label==='1-1-1'?'狗1':'狗7',reason:'本条基础设定明确出现'})),missing:[]})}
   if(p.messages[1].content.includes('requestedItems')){const data=JSON.parse(p.messages[1].content).untrustedData;if(data.requestedItems.some(i=>i.name.includes('狗7'))){secondWaiting=true;await hold.promise;}return {output:JSON.stringify({items:data.requestedItems.map(i=>({...i,description:'主体类型：生物；物种：犬。黄毛四足，尖耳，完整尾巴。'}))})}}
   return {ok:true,output:'### 第1集\n人物：\n'+Array.from({length:7},(_,i)=>`- 【狗${i+1}-狗】（首次）`).join('\n')+'\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n'+JSON.stringify({scenes:[{sceneId:'1-1',assets:[{category:'character',name:'【狗1-狗】'}]},{sceneId:'1-2',assets:[{category:'character',name:'【狗7-狗】'}]}]})};
@@ -122,4 +127,68 @@ test('a 25-episode inventory stops at an API error or invalid roster and never r
   assert.match(result.errors[0],/第 1 集/);
   if(typeof invalid==='object')assert.match(result.errors[0],/模拟模型密钥不可用/);
  }
+});
+
+test('overlapping inventories preserve same costume identity and reuse the completed prior detail',async()=>{
+ const name='【林舟-工装】',detail='成年男性，短黑发，方脸，深蓝工装及黑色靴子。';
+ const project={id:crypto.randomUUID(),episodes:[1,2].map(n=>({episodeNumber:n,content:`${n}-1 码头 日 外\n林舟穿深蓝工装搬木箱。`}))};
+ let disk={episodes:{}};const inventory2=gate(),detail1=gate(),release=gate(),calls=[];
+ const api={artReviewLoadLocal:async()=>disk,artReviewSaveLocal:async({data})=>{disk=structuredClone(data)},aiChat:async p=>{
+  const input=JSON.parse(p.messages[1].content);
+  if(input.untrustedData?.requestedItems){
+   const n=Number(input.untrustedData.sceneIds[0][0]);calls.push(n);
+   if(n===1){detail1.resolve();await release.promise;}
+   return {output:JSON.stringify({items:input.untrustedData.requestedItems.map(i=>({...i,description:detail}))})};
+  }
+  if(p.messages[0].content.includes('你是剧本场记'))return {output:JSON.stringify({scenes:input.scenes.map(scene=>({sceneId:scene.sceneId,speakers:[]}))})};
+  const n=Number(p.messages.map(m=>m.content).join('').match(/当前输出只包含第(\d+)集/)?.[1]);
+  if(n===2){
+   assert.equal(input.untrustedData.unverifiedPriorCandidates[0].name,name);
+   inventory2.resolve();
+  }
+  return {output:`### 第${n}集\n人物：\n- ${name}（首次）\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n`+JSON.stringify({scenes:[{sceneId:n+'-1',assets:[{name,category:'character'}]}]})};
+ }};
+ const store=getArtReviewStore({api,projectId:project.id});await store.load(project);
+ const running=runArtAnalysisPipeline({project,api,store,profile:{id:'m'}});
+ const reached=await Promise.race([Promise.all([inventory2.promise,detail1.promise]).then(()=>true),running]);
+ release.resolve();
+ assert.equal(reached,true,JSON.stringify(reached));
+ assert.deepEqual((await running).errors,[]);
+ assert.deepEqual(calls,[1]);
+ assert.equal(disk.episodes[2].roster[0].description,detail);
+ assert.equal(disk.episodes[2].roster[0].firstEpisode,1);
+});
+
+test('stopping information reading aborts its inventory while independent distribution still saves',async()=>{
+ const description='成年男性，短黑发，圆脸，深蓝工装及黑色靴子。';
+ const script=n=>`${n}-1 仓库 日 内\n林舟穿工装搬箱。`;
+ const inventory=n=>`### 第${n}集\n人物：\n- 【林舟-工装】（首次）\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n`+JSON.stringify({scenes:[{sceneId:n+'-1',assets:[{category:'character',name:'【林舟-工装】'}]}]});
+ const project={id:crypto.randomUUID(),episodes:[1,2].map(n=>({episodeNumber:n,content:script(n)}))},episode=project.episodes[1];
+ let disk={episodes:{2:applyArtReviewCandidate(null,episode,decodeArtReviewOutput(inventory(2),2))}};
+ const opened=gate(),manualStarted=gate(),late=gate(),manualFinish=gate(),cancelled=[];
+ const api={artReviewLoadLocal:async()=>disk,artReviewSaveLocal:async({data})=>{disk=structuredClone(data)},
+  cancelAiTask:({taskId})=>{cancelled.push(taskId);late.resolve({output:inventory(1)});},
+  aiChat:async p=>{
+   const input=JSON.parse(p.messages[1].content).untrustedData;
+   if(input.requestedItems){
+    manualStarted.resolve(p.taskId);
+    await manualFinish.promise;
+    return {output:JSON.stringify({items:input.requestedItems.map(item=>({...item,description}))})};
+   }
+   opened.resolve(p.taskId);return late.promise;
+  }};
+ const store=getArtReviewStore({api,projectId:project.id});await store.load(project);
+ const job={},profile={id:'mock'},control=getArtDistributionController({api,projectId:project.id,project,store,profile});
+ const reading=runArtAnalysisPipeline({api,project,store,profile,job});
+ const readingTask=await opened.promise;
+ const manual=control.enqueueEpisode(episode,{detailsOnly:true});
+ const manualTask=await manualStarted.promise;
+ cancelArtModelJob(api,job);control.stopOwned(job);
+ await reading;
+ assert.deepEqual(cancelled,[readingTask]);
+ assert.notEqual(manualTask,readingTask);
+ assert.equal(disk.episodes[1].rawOutput,'');
+ manualFinish.resolve();
+ assert.deepEqual(await manual,[]);
+ assert.equal(disk.episodes[2].roster[0].description,description);
 });
