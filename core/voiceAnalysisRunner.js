@@ -1,6 +1,6 @@
 import {analysisEpisodes} from './collabEpisodes.js';
 import {voiceAnalysisMessages,validateEpisodeVoices} from './characterVoices.js';
-import {requestArtModel} from './artModelQueue.js';
+import {readArtModelOutput,requestArtModel} from './artModelQueue.js';
 export async function ensureEpisodeVoices({episode,store,api,profile,job={},onProgress=()=>{}}){
   if(!profile)throw Error('请选择对白读取模型');
   if(job.cancelled)return;
@@ -16,13 +16,12 @@ export async function ensureEpisodeVoices({episode,store,api,profile,job={},onPr
    try{
     const response=await requestArtModel(api,{...profile,profileId:profile.id,messages,taskId,analysisMode:true,maxOutputTokens:8192,resultEnvelope:true},{job});
     if(job.cancelled)return;
-    if(response?.ok===false)throw Error(response.error||'对白读取失败');
-    const raw=typeof response==='string'?response:response.output;
+    const raw=readArtModelOutput(response,profile);
     const data=JSON.parse(raw.replace(/^\s*```(?:json)?\s*/,'').replace(/\s*```\s*$/,''));
     analysis=validateEpisodeVoices(episode,record.scenes,data);
     if(!analysis.prepared)throw Error('对白已识别，但人物对白或语言尚未补全');
     break;
-   }catch(e){if(job.cancelled)return;lastError=e;analysis=null;}
+   }catch(e){if(job.cancelled)return;if(e.modelFailure&&!e.temporary)throw e;lastError=e;analysis=null;}
   }
   if(job.cancelled)return;
   if(!analysis)throw lastError;

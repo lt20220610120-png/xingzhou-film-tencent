@@ -18,6 +18,10 @@ export function reviewRoster(record){
  const unique=new Map();for(const i of rows)if(i&&!excluded.has(reviewAssetKey(i))&&!unique.has(reviewAssetKey(i)))unique.set(reviewAssetKey(i),i);
  return [...unique.values()];
 }
+export const hasArtCandidates=record=>reviewRoster(record).some(item=>Object.hasOwn(ART_REVIEW_CATEGORIES,item.category)&&Boolean(reviewName(item.name).trim()));
+// An empty, explicitly adjudicated scene and manual removals are real edits.
+export const hasArtReviewDecisions=record=>Boolean(hasArtCandidates(record)||record?.excludedUnassigned?.length||
+ record?.rosterRemoved?.length||record?.scenes?.some(scene=>scene.approval||scene.removed?.length)||Object.keys(record?.published||{}).length);
 function refreshRoster(record){
  record.roster=reviewRoster(record);const used=new Set(record.scenes.flatMap(s=>s.items).map(reviewAssetKey));record.unassigned=record.roster.filter(i=>!used.has(reviewAssetKey(i)));return record;
 }
@@ -78,7 +82,7 @@ export function decodeArtReviewOutput(raw,number,available=[]){
  })}:row);
  const detected=episodeNumbersInText(text);
  const crossEpisode=detected.some(n=>n!==Number(number))||artMappingHasOtherEpisode(mapping,number);
- const complete=!crossEpisode&&detected.length===1&&detected[0]===Number(number)&&['人物','场景','道具'].every(cat=>new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?${cat}[：:]\\s*(?:\\n|$)`).test(inventory))&&parseArtAnalysis(inventory).episodes.some(e=>e.episode===number);
+ const complete=items.length>0&&!crossEpisode&&detected.length===1&&detected[0]===Number(number)&&['人物','场景','道具'].every(cat=>new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?${cat}[：:]\\s*(?:\\n|$)`).test(inventory))&&parseArtAnalysis(inventory).episodes.some(e=>e.episode===number);
  if(crossEpisode)warnings.push('模型返回其他集的清单或场次，已保留原稿；本集需重新核对。');
  return {inventory,items,mapping,warnings,complete,crossEpisode};
 }

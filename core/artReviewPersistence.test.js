@@ -412,3 +412,20 @@ test('publication acknowledgements preserve server classification corrections an
  const f=fixture();await f.store.load(f.project);await f.store.update(1,()=>approved(1));const publish=f.api.collabArtReviewPublish;f.api.collabArtReviewPublish=async p=>({...await publish(p),classificationCorrections:[{name:'【三首龙】',assetId:'same-id',from:'prop',to:'character',actor:'owner',at:123}],publicationWarnings:[{name:'【同名】',message:'分类待核对'}]});
  await f.store.publish(1,['1-1','1-2']);const record=f.store.snapshot().episodes[1];assert.equal(record.classificationCorrections?.[0]?.assetId,'same-id');assert.equal(record.publicationWarnings?.[0]?.message,'分类待核对');assert.ok(summarizeArtReview(f.store.snapshot(),f.project).warnings.includes('分类待核对'));
 });
+
+test('legacy zero-asset checkpoints do not count or shadow a usable shared review',async()=>{
+ const {summarizeArtReview,getArtReviewStore}=await import('./artReviewPersistence.js');
+ const {newArtReview,applyArtReviewCandidate}=await import('./artReview.js');
+ const episode={title:'第1集',episodeNumber:1,content:'1-1 站台 日 外\n列车进站。'};
+ const base=newArtReview(episode),bad={...base,status:'generated',pending:true,rawOutput:'bad',failure:'HTTP 503'};
+ bad.scenes[0].mappingReady=true;
+ assert.equal(summarizeArtReview({episodes:{1:bad}}).completed,0);
+ assert.equal(summarizeArtReview({episodes:{1:bad}}).pending,0);
+ const record=applyArtReviewCandidate(newArtReview(episode),episode,{inventory:'有效清单',items:[{id:'scene:x',category:'scene',name:'【站台】',description:'站台',ready:true}],mapping:[],warnings:[],complete:true});
+ record.version=1;
+ let disk={episodes:{1:bad}};
+ const project={id:crypto.randomUUID(),episodes:[episode],analysis_progress:{1:{review:record}}};
+ const api={artReviewLoadLocal:async()=>disk,artReviewSaveLocal:async({data})=>{disk=structuredClone(data)}};
+ await getArtReviewStore({api,projectId:project.id}).load(project);
+ assert.equal(disk.episodes[1].roster[0].name,'【站台】');
+});

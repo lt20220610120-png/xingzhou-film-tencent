@@ -325,7 +325,8 @@ ipcMain.handle('ai-task-status',(_,p)=>aiTaskProgress.get(String(p?.taskId||''))
 ipcMain.handle('ai-chat',async(event,payload)=>{
  const taskId=String(payload?.taskId||'');const controller=new AbortController();
  let backgroundTimedOut=false;
- const deadline=payload.artBackground===true?setTimeout(()=>{backgroundTimedOut=true;controller.abort();},180000):undefined;
+ const analysisTimeout=payload.artBackground===true?180000:payload.artAnalysis===true?240000:0;
+ const deadline=analysisTimeout?setTimeout(()=>{backgroundTimedOut=true;controller.abort();},analysisTimeout):undefined;
  const revoke=()=>controller.abort();event?.securitySignal?.addEventListener('abort',revoke,{once:true});
  if(event?.securitySignal?.aborted)controller.abort();
  if(taskId){activeAiRequests.get(taskId)?.abort();activeAiRequests.set(taskId,controller)}
@@ -333,7 +334,7 @@ ipcMain.handle('ai-chat',async(event,payload)=>{
  catch(error){if(payload.resultEnvelope){
   const diagnostic=safeProviderDiagnostic(error.providerDiagnostic),{httpStatus}=error;
   const validStatus=Number.isInteger(httpStatus)&&httpStatus>=400&&httpStatus<=599;
-  return {ok:false,code:backgroundTimedOut?'ART_BACKGROUND_TIMEOUT':error?.name==='AbortError'?'STOPPED':String(error?.code||'FAILED'),error:backgroundTimedOut?'等待背景分析模型响应超时（180 秒）':error?.name==='AbortError'?'任务已停止':error.message,
+  return {ok:false,code:backgroundTimedOut?(payload.artBackground===true?'ART_BACKGROUND_TIMEOUT':'ART_ANALYSIS_TIMEOUT'):error?.name==='AbortError'?'STOPPED':String(error?.code||'FAILED'),error:backgroundTimedOut?`等待${payload.artBackground===true?'全剧背景':'分集分析'}模型响应超时（${analysisTimeout/1000} 秒）`:error?.name==='AbortError'?'任务已停止':error.message,
    partialText:error.partialText||'',...(validStatus?{httpStatus}:{}),...(diagnostic?{providerDiagnostic:diagnostic}:{})};
  }if(error?.name==='AbortError')throw new Error('任务已停止');throw error}
  finally{if(deadline!==undefined)clearTimeout(deadline);event?.securitySignal?.removeEventListener('abort',revoke);if(taskId&&activeAiRequests.get(taskId)===controller){activeAiRequests.delete(taskId);aiTaskProgress.delete(taskId);}}

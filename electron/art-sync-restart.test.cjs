@@ -16,9 +16,10 @@ test('analysis completion retains local candidates without a cloud refresh or im
 test('restored persisted ledger distinguishes local complete from synced episodes and shows exact failures',async()=>{
  const {summarizeArtReview}=await import('../core/artReviewPersistence.js');
  const {reviewSceneSignature}=await import('../core/artReview.js');
- const scene={id:'39-1',items:[]};
+ const card={id:'station',category:'scene',name:'【站台】',description:'现有场景',ready:true};
+ const scene={id:'39-1',items:[card]};
  const status=summarizeArtReview({episodes:{
-  38:{status:'complete',pending:true,syncError:'原文不一致'},
+  38:{status:'complete',roster:[card],pending:true,syncError:'原文不一致'},
   39:{status:'complete',scenes:[scene],published:{[scene.id]:{signature:reviewSceneSignature(scene)}}},
  }});
  assert.deepEqual(status.pendingEpisodes,[38]);assert.equal(status.published,1);assert.match(status.syncErrors[0].error,/原文/);

@@ -1,3 +1,4 @@
+import {saveManualArtBackground} from '../../core/artScriptContext.js';
 import {storyboardWorkspaceProject} from '../../core/storyboardWorkspaces.js';
 import {confirmAction} from '../components/workspace-dialog.js';
 import {mergeStoryboardSaveReceipt} from '../../core/storyboardSaveReceipt.js';
@@ -114,8 +115,10 @@ function useCollabAnalysisJob(project,api,accountId,assets=[]) {
       const old=currentAnalysisJob(key);
       if(old?.syncing||['running','stopping'].includes(old?.status))return;
       const summary=summarizeArtReview(ledger,project);
-      const backgroundError=ledger.analysisRun?.backgroundError||'';
-      collabAnalysisJobs.set(key,{...old,...summary,backgroundError,status:backgroundError?'failed':summary.pending?'pending':'completed',notice:artSyncNotice(summary),error:backgroundError||artReviewFailureSummary(summary.syncErrors)});update();
+      const savedRun=ledger.analysisRun,backgroundError=savedRun?.backgroundError||'';
+      const error=old?.error||savedRun?.error||backgroundError||artReviewFailureSummary(summary.syncErrors);
+      const paused=Boolean(error);
+      collabAnalysisJobs.set(key,{...old,...summary,backgroundError,status:paused?'paused':summary.pending?'pending':summary.workflow?.phase==='complete'?'completed':'idle',notice:artSyncNotice(summary),error});update();
     }).catch(error=>{if(!cancelled){collabAnalysisJobs.set(key,{status:'failed',error:error.message});update();}});
     return () => {cancelled=true;unsubscribe();window.removeEventListener('xingzhou-art-analysis-change',progress);};
   }, [active,projectId,accountId,api,project.analysis_progress]);
@@ -139,14 +142,16 @@ async function startCollabArtAnalysis({ project, assets, genre, profile, api, re
       targetEpisodeNumbers, existingAssets: assets, force, mapOnly, focusItem, detailsOnly, accountId,
       pipeline:true,onPublished:published=>window.dispatchEvent(new CustomEvent('xingzhou-storyboard-published',{detail:{accountId,project:published}})),onBindingSaved:data=>notifyBindingSaved(project.id,accountId,data),onProgress: () => analysisChanged(key) });
     job.status = job.cancelled ? 'stopped' : result.errors?.length ? 'paused' : result.workflow?.phase==='review' ? 'awaiting-review' : 'completed'; job.taskId = '';
-    Object.assign(job,result);job.notice = result.automaticPublication&&!result.automaticPublication.remaining&&!result.errors?.length?`全剧 ${result.automaticPublication.published} 条提示词已自动核实发布`:`${artSyncNotice(result)} ${result.workflow?.message||''}`;job.error=(result.errors||[]).join('\n');
+    Object.assign(job,result);job.notice = result.automaticPublication&&!result.automaticPublication.remaining&&!result.errors?.length?`全剧 ${result.automaticPublication.published} 条提示词已自动核实发布`:`${artSyncNotice(result)} ${result.workflow?.message||''}`;job.error=result.errors?.length?('分析暂停 · '+result.errors[0]+(result.errors.length>1?`（另有 ${result.errors.length-1} 项待核对）`:'')):'';
   } catch (error) {
     job.taskId = '';
     if (job.cancelled&&!job.pipelineFailure || String(error.message || '').includes('任务已停止')) {
       job.status = 'stopped'; job.error = ''; job.notice = '分析已停止，已完成片段已保存；继续时不会重复付费。';
     } else {
       job.backgroundError=error.code==='ART_BACKGROUND_INCOMPLETE'?readableCloudError(error):'';
-      job.status = 'failed'; job.error = job.backgroundError||`分析暂停：${readableCloudError(error)}。已完成片段已保存，继续时仅处理未完成部分。`; job.notice = '';
+      const ledger=getArtReviewStore({api,projectId:project.id,accountId}).snapshot();
+      job.status='paused';job.error=ledger.analysisRun?.error||job.backgroundError||`分析暂停 · ${readableCloudError(error)}`;
+      job.notice=artSyncNotice(summarizeArtReview(ledger,project));
     }
   }
   runs.delete(job);collabAnalysisJobs.set(key,job);analysisChanged(key);return job;
@@ -167,12 +172,20 @@ function AnalysisSyncDetails({job}) {
   return <details className="collab-notice"><summary>分析说明 / 待核对（{job.warnings.length} 项，原始输出仍保留）</summary><ul>{job.warnings.map((warning,index)=><li key={index}>{warning}</li>)}</ul></details>;
 }
 
-function ManualArtBackground({onContinue,disabled}) {
-  const [text,setText]=useState('');
+function ManualArtBackground({value,onSave,disabled,readOnly}) {
+  const [draft,setDraft]=useState(null),[saving,setSaving]=useState(false),[feedback,setFeedback]=useState('');
+  const text=draft??value;
+  async function save(){
+    setSaving(true);setFeedback('');
+    try{await onSave(text);setDraft(null);setFeedback('背景已保存');}
+    catch(error){setFeedback(readableCloudError(error));}
+    finally{setSaving(false);}
+  }
   return <details className="art-background-recovery">
-    <summary>手动确认背景</summary>
-    <label>全剧背景<textarea aria-label="全剧背景" rows={4} maxLength={2400} value={text} disabled={disabled} onChange={event=>setText(event.target.value)}/></label>
-    <button type="button" className="secondary" disabled={disabled||!text.trim()} onClick={()=>void onContinue(text)}>确认背景并继续</button>
+    <summary>查看／补充全剧背景</summary>
+    <label>全剧背景<textarea aria-label="全剧背景" rows={4} maxLength={2400} value={text} readOnly={readOnly||disabled||saving} onChange={event=>{setDraft(event.target.value);setFeedback('');}}/></label>
+    {!readOnly&&<button type="button" className="secondary" disabled={disabled||saving||!text.trim()||draft===null} onClick={()=>void save()}>保存背景</button>}
+    {feedback&&<small role="status">{feedback}</small>}
   </details>;
 }
 
@@ -235,7 +248,7 @@ function InfoSection({ project, assets, refresh, api, state, canEdit, accountId,
     finally { setSaving(false); }
   };
 
-  const runAllAnalysis = async (manualBackground) => {
+  const runAllAnalysis = async () => {
     if (analyzing) return;
     if (!selectedStyle) { setError('请先选择画风（AI真人 / 3D动漫 / 2D动漫）'); return; }
     setError(''); setNotice('');
@@ -245,7 +258,7 @@ function InfoSection({ project, assets, refresh, api, state, canEdit, accountId,
         const saved=await api.collabUpdateProject({projectId:project.id,updates:{script}});
         analysisProject={...project,...(saved?.id?saved:{}),script};onProjectChange?.(analysisProject);
       }
-      const result=await startCollabArtAnalysis({ project:analysisProject, assets, genre:project.genre, profile, api, refresh, accountId, manualBackground });
+      const result=await startCollabArtAnalysis({ project:analysisProject, assets, genre:project.genre, profile, api, refresh, accountId });
       await refresh();
       if(result.workflow?.mode==='guided'&&result.workflow.phase==='review')onOpenReview(result.workflow.episodeNumber);
     } catch (e) { setError(readableCloudError(e)); }
@@ -271,6 +284,13 @@ function InfoSection({ project, assets, refresh, api, state, canEdit, accountId,
         </select>
         </div>
         <div className="art-config-execution">
+        {(error||analysisJob?.error)&&<div className="collab-error" role="alert">{error||analysisJob.error}</div>}
+        <ManualArtBackground key={project.id} value={reviewStore.snapshot().scriptContext?.genre||project.genre||''} disabled={analyzing||saving} readOnly={!canEdit}
+          onSave={async text=>{
+            if(!canEdit||analyzing)throw Error('请停止当前分析后保存背景');
+            await reviewStore.load(project,assets);
+            await saveManualArtBackground({project,store:reviewStore,text});
+          }}/>
         <ArtWorkflowControl workflow={workflow} onChange={mode=>reviewStore.setWorkflow(mode)} disabled={!canEdit||analyzing} onOpenReview={onOpenReview}/>
         <div className="collab-analysis-actions">
           <button className="primary collab-analyze-btn" onClick={()=>void runAllAnalysis()} disabled={!canEdit || analyzing || !profile || !analysisJob?.backgroundError&&workflow.mode==='guided'&&workflow.phase!=='generate'}>
@@ -283,10 +303,7 @@ function InfoSection({ project, assets, refresh, api, state, canEdit, accountId,
         </div>
         <div className="art-config-status" aria-live="polite">
         <AnalysisSyncDetails job={analysisJob}/>
-        {error && <div className="collab-error" role="alert">{error}</div>}
         {(notice || analysisJob?.notice) && <div className="collab-notice">{notice || analysisJob.notice}</div>}
-        {analysisJob?.error && <div className="collab-error">{analysisJob.error}</div>}
-        {analysisJob?.backgroundError&&canEdit&&<ManualArtBackground key={project.id} onContinue={runAllAnalysis} disabled={analyzing||!profile}/>}
         </div>
       </aside>
       <section className="collab-info-script">

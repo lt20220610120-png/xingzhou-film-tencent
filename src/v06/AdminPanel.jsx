@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, Ban, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, Undo2, PanelsTopLeft } from 'lucide-react';
+import { Activity, Ban, Clapperboard, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, Undo2, PanelsTopLeft } from 'lucide-react';
 import { DeleteConfirm } from './DeleteConfirm.jsx';
 import {SoftwareLicenseAdmin} from './SoftwareLicense.jsx';
 import { WorkBuddyPanel } from './WorkBuddyPanel.jsx';

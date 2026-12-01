@@ -1,4 +1,4 @@
-import {importLegacyArtReview,isReviewCurrent,isSceneVerified,reviewSceneSignature,confirmPublishedUnassigned} from './artReview.js';
+import {importLegacyArtReview,isReviewCurrent,isSceneVerified,reviewSceneSignature,confirmPublishedUnassigned,hasArtReviewDecisions,hasArtCandidates} from './artReview.js';
 import {inspectCollabEpisodes} from './collabEpisodes.js';
 import {artWorkflowState} from './artWorkflow.js';
 import {createTaskPool} from './asyncTaskPool.js';
@@ -8,7 +8,7 @@ import {bindingStorageEpoch,subscribeBindingStorage} from './projectBindingCache
 const stores=new Map();
 subscribeBindingStorage(()=>stores.clear());
 const fullyPublished=record=>Boolean(record?.scenes?.length&&record.scenes.every(scene=>record.published?.[scene.id]?.signature===reviewSceneSignature(scene)));
-const hasLocalDraft=record=>Boolean(record?.pending||record&&record.status!=='empty'&&!fullyPublished(record));
+const hasLocalDraft=record=>hasArtReviewDecisions(record)&&Boolean(record.pending||record.status!=='empty'&&!fullyPublished(record));
 const reviewReplyHistory=new Set(['批量补齐信息卡回包','并发逐场模型对应回包','完整模型回包','自动逐场对应回包']);
 const recentReplyLimit=24;
 function limitReviewReplyHistory(record){
@@ -123,11 +123,15 @@ export function getArtReviewStore({api,projectId,accountId=''}){
    if(!loaded||Object.entries(next.episodes).some(([number,record])=>ledger.episodes[number]!==record))await persist(next);
    loaded=true;episodes=incoming;return ledger;
   });},
-  update(number,reduce){return enqueue(async()=>{
+  update(number,reduce,{diagnostic=false}={}){return enqueue(async()=>{
    const current=ledger.episodes[number];if(!current)throw Error('请先读取本集核实清单');
    const next=reduce(structuredClone(current));
    if(JSON.stringify(next)===JSON.stringify(current))return structuredClone(current);
-   next.version=current.version||0;next.pending=true;next.writeId=crypto.randomUUID();delete next.syncError;delete next.publishRequest;delete next.uploadedWriteId;
+   next.version=current.version||0;
+   if(!diagnostic){
+    if(hasArtReviewDecisions(next)){next.pending=true;next.writeId=crypto.randomUUID();delete next.syncError;delete next.publishRequest;delete next.uploadedWriteId;}
+    else{next.pending=false;delete next.writeId;}
+   }
    if(current.cloudReceipt)next.cloudReceipt=structuredClone(current.cloudReceipt);
    return persistRecord(number,next);
   });},
@@ -192,6 +196,6 @@ export function getArtReviewStore({api,projectId,accountId=''}){
  stores.set(key,store);return store;
 }
 export function summarizeArtReview(ledger,project){
- const records=Object.entries(ledger.episodes||{}).filter(([,r])=>r.status!=='empty'),published=records.filter(([,r])=>!r.pending&&fullyPublished(r)),pending=records.filter(([,r])=>r.pending||!fullyPublished(r));
+ const records=Object.entries(ledger.episodes||{}).filter(([,r])=>hasArtCandidates(r)),published=records.filter(([,r])=>!r.pending&&fullyPublished(r)),pending=records.filter(([,r])=>r.pending||!fullyPublished(r));
  return {completed:records.length,published:published.length,pending:pending.length,pendingEpisodes:pending.map(([n])=>Number(n)),warnings:[...new Set([...(ledger.scriptContext?.summary?.warnings||[]),...(ledger.analysisRun?.notes||[]),...records.flatMap(([,r])=>[...(r.warnings||[]),...(r.publicationWarnings||[]).map(w=>typeof w==='string'?w:w.message).filter(Boolean)])])],syncErrors:records.filter(([,r])=>r.syncError).map(([n,r])=>({episode:Number(n),error:r.syncError})),identityError:project?inspectCollabEpisodes(project.episodes).error:'',stale:project?inspectCollabEpisodes(project.episodes).episodes.filter(e=>!isReviewCurrent(ledger.episodes[e.episodeNumber],e)).length:0,...(project?{workflow:artWorkflowState(ledger,project)}:{})};
 }

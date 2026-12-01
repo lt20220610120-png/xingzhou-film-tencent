@@ -74,7 +74,7 @@ function createTextRequestScheduler({ now = Date.now, setTimer = setTimeout, cle
         const retryAfterMs = Number(error.retryAfterMs);
         lane.cooldownUntil = Math.max(lane.cooldownUntil, now() + Math.max(windowMs, Number.isFinite(retryAfterMs) ? retryAfterMs : 0));
         drain(lane);
-        if (retry >= maxRetries) {
+        if (config.artAnalysis===true||retry >= maxRetries) {
           error.rateLimitRetriesExhausted = true;
           throw error;
         }

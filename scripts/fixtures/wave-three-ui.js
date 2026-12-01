@@ -14,6 +14,7 @@ if(fixture.has('long-selects'))ep.title='第1集｜隔离测试：婚礼直播�
 const storyboard = fixture.has('storyboard-scroll') || commercialFixture || draftFixture ? await import('./storyboard-scroll.js') : null;
 const imageBatchFixture = fixture.has('asset-image-batch');
 const backgroundFixture = fixture.has('art-background');
+const adminFixture=fixture.has('admin-role-list');
 const preferenceFixture = fixture.has('asset-reference-preference')||imageBatchFixture;
 const shot = (label,ids) => ({label,generationConfig:{bindingAssetIds:ids}});
 const secondText='第二集\n2-1 仓库 日 内\n甲：第二集隔离测试。';
@@ -22,7 +23,11 @@ const secondEpisode={...ep,id:'qa-episode-2',number:2,episodeNumber:2,title:'第
 const preferenceEpisodes=[{...ep,storyboardPrompts:[shot('1-1-1',['truck','lamp','pen','archive']),shot('1-1-2',['pen'])]},secondEpisode];
 const storageMode=fixture.get('mode')==='local'?'local':'cloud';
 const project = { id: 'qa-project', name: '隔离协作项目', owner_name: 'qa', myRole: fixture.has('read-only')?'collaborator':'producer', storageMode, episodes: preferenceFixture?preferenceEpisodes:storyboard?.episodes || [ep], updated_at: '2026-11-23T00:00:00Z' };
-if(backgroundFixture)Object.assign(project,{style:'AI真人',script:'第一集\n1-1 码头 日 外\n'+ '工人把木箱抬到栈桥。'.repeat(1850)+'\n仓库墙上挂着一九八八年上海港装卸日历。'});
+if(backgroundFixture){
+ const intro=fixture.has('explicit-context')?'时代背景：1982 年深秋，大兴安岭。人物：林舟，码头工人。\n':'';
+ Object.assign(project,{style:'AI真人',script:intro+'第一集\n1-1 码头 日 外\n'+ '工人把木箱抬到栈桥。'.repeat(1850)+'\n仓库墙上挂着一九八八年上海港装卸日历。'});
+ project.episodes=Array.from({length:3},(_,i)=>({id:'analysis-'+(i+1),episodeNumber:i+1,title:'第'+(i+1)+'集',content:(i+1)+'-1 码头 日 外\n工人搬运木箱。'}));
+}
 const profiles = Array.from({length: 30}, (_, i) => ({ id: 'mock-'+i, name: '隔离模拟模型 '+i, model: 'mock-'+i, endpoint: 'https://example.invalid/v1', apiKey: 'isolated' }));
 if(fixture.has('long-selects'))Object.assign(profiles[0],{name:'测试 Fast DeepSeek-V4.1-Flash',model:'cn:deepseek-v4.1-flash-'+ 'extended-production-context-'.repeat(8)});
 const saved = { ...createInitialState(), apiProfiles: profiles, activeApiId: profiles[0].id, directorProjects: [director], skills: [{id:'qa-skill', name:'隔离规则', content:'测试'}] };
@@ -211,9 +216,24 @@ if(imageBatchFixture){
     },
   });
 }
+if(adminFixture){
+ const users=[
+  {id:account.id,username:'隔离管理员',isAdmin:true,roles:['director']},
+  {id:'producer',username:'隔离制片',isProducer:true,roles:['director']},
+  {id:'registered',username:'隔离注册用户',roles:['creator']},
+  ...Array.from({length:45},(_,i)=>({id:'account-'+i,username:'隔离账号 '+i,roles:['creator'],isProducer:i%2===0})),
+ ];
+ Object.assign(answers,{
+  adminListUsers:()=>structuredClone(users),
+  collabAdminSetProducer:({userId,isProducer})=>{users.find(u=>u.id===userId).isProducer=isProducer;qa.operations.push({userId,isProducer});},
+  workBuddyStatus:{installed:false,running:false},
+  workBuddyUpdateState:null,
+  adminRuntimeIncidents:{items:[],total:0,groups:[],stats:{}},
+ });
+}
 if(backgroundFixture){
   let checkpoint={episodes:{}};
-  qa.backgroundCalls=[];
+  qa.backgroundCalls=[];qa.episodeCalls=[];qa.inventoryMode='success';
   qa.backgroundCheckpoint=()=>checkpoint;
   qa.backgroundMode='fail';
   Object.assign(answers,{
@@ -221,12 +241,26 @@ if(backgroundFixture){
     artReviewSaveLocal:({data})=>{checkpoint=structuredClone(data);},
     collabUpdateProject:({updates})=>Object.assign(project,updates),
     aiChat:p=>{
-      if(!p.artBackground)return {ok:false,error:'隔离验收：下游美术分析调用已拦截。'};
+      if(!p.artBackground){
+       const text=p.messages.map(m=>m.content).join('\n');
+       const n=Number(text.match(/当前输出只包含第(\d+)集/)?.[1]);
+       if(!n&&text.includes('你是剧本场记')){
+        const data=JSON.parse(p.messages[1].content);
+        return JSON.stringify({scenes:data.scenes.map(scene=>({sceneId:scene.sceneId,speakers:[]}))});
+       }
+       if(!n)throw Error('隔离验收：未配置此分析请求');
+       qa.episodeCalls.push({n,usesManual:text.includes('人工补充：1982 年深秋')});
+       if(qa.inventoryMode==='invalid')return '乱码，未生成候选';
+       if(qa.inventoryMode==='unauthorized'&&n===2)return {ok:false,httpStatus:401,error:'模拟模型密钥不可用'};
+       return {ok:true,output:`### 第${n}集\n人物：\n- 无\n场景：\n- 【码头】日间木栈桥与仓库。\n道具：\n- 无\n【逐场资产对应表】\n`+
+        JSON.stringify({scenes:[{sceneId:n+'-1',assets:[{category:'scene',name:'【码头】'}],speakers:[]}]})};
+      }
       const input=JSON.parse(p.messages[1].content);
       qa.backgroundCalls.push({input,correction:p.messages[0].content.includes('纠偏')});
-      if(qa.backgroundMode==='fail')return {ok:false,error:'模拟背景服务 503'};
-      if(input.untrustedScript)return JSON.stringify(input.untrustedScript.includes('一九八八年')?{era:'1988 年上海港，依据装卸日历'}:{background:'码头工人搬运木箱'});
-      return JSON.stringify({background:'上海港码头工人',era:'1988 年上海港',tone:'港口劳动纪实'});
+      if(qa.backgroundMode==='fail')return {ok:false,httpStatus:503,error:'模拟 WorkBuddy 无可用账号'};
+      if(qa.backgroundMode==='invalid')return '缺失背景结构';
+      if(input.untrustedScript)return JSON.stringify(input.untrustedScript.includes('大兴安岭')?{era:'1982 年深秋',regions:'大兴安岭，剧本明示'}:input.untrustedScript.includes('一九八八年')?{era:'1988 年上海港，依据装卸日历'}:{background:'码头工人搬运木箱'});
+      return JSON.stringify({background:'上海港码头工人',era:'1988 年上海港',tone:'港口劳动纪实',...(fixture.has('explicit-context')?{era:'1982 年深秋',regions:'大兴安岭与上海港'}:{})});
     },
   });
 }

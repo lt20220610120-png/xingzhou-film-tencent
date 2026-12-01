@@ -13,7 +13,7 @@ function fixture({later=true,voice=true}={}){
   {episodeNumber:3,title:'第3集',content:'3-1 公园 日 外\n李大川牵着狗。'},
  ]};
  let disk={episodes:{},scriptContext:{signature:artScriptFingerprint(project),complete:true,genre:'现代都市'}},calls=[],job={};
- const inventory=n=>`### 第${n}集\n人物：\n${n===1?'- 【波斯猫主人-家常便装】（首次）':n===2&&later?'- 【波斯猫主人-外套】主体类型：人类；四十岁女性，圆脸，黑色短发，声音低沉；服装：蓝色外套。':'- 无'}\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n${JSON.stringify({scenes:[{sceneId:`${n}-1`,assets:n===2&&later?[{category:'character',name:'【波斯猫主人-外套】'}]:[]}]})}`;
+ const inventory=n=>`### 第${n}集\n人物：\n${n===1?'- 【波斯猫主人-家常便装】（首次）':n===2&&later?'- 【波斯猫主人-外套】主体类型：人类；四十岁女性，圆脸，黑色短发，声音低沉；服装：蓝色外套。':'- 无'}\n场景：\n- 【${n===1?(voice?'面包车':'宠物店'):n===2?(later?'宠物店':'街道'):'公园'}】按本场标题保留地点。\n道具：\n- 无\n【逐场资产对应表】\n${JSON.stringify({scenes:[{sceneId:`${n}-1`,assets:n===2&&later?[{category:'character',name:'【波斯猫主人-外套】'}]:[]}]})}`;
  const api={artReviewLoadLocal:async()=>structuredClone(disk),artReviewSaveLocal:async p=>{disk=structuredClone(p.data)},analysisLoad:async()=>null,aiChat:async p=>{
   const data=(()=>{try{return JSON.parse(p.messages[1].content).untrustedData}catch{return null}})();
   if(data?.requestedItems){
@@ -57,7 +57,7 @@ test('human edits made during later backfill survive the returned result',async(
  const f=fixture(),original=f.api.aiChat;f.api.aiChat=async p=>{const r=await original(p);if(p.messages[1].content.includes('laterEvidence')){
   const store=getArtReviewStore({api:f.api,projectId:f.project.id});await store.update(1,record=>editArtReview(record,{type:'roster-upsert',itemId:reviewRoster(record)[0].id,item:{...reviewRoster(record)[0],note:'用户明确：不要推断性别',ready:false}}));f.job.cancelled=true;
  }return r;};
- await runContinuousArtAnalysis(f);const item=reviewRoster(f.disk.episodes[1])[0];assert.equal(item.note,'用户明确：不要推断性别');assert.equal(item.voiceDescription,undefined);assert.equal(item.manual,true);
+ await runContinuousArtAnalysis(f);const item=reviewRoster(f.disk.episodes[1]).find(i=>i.category==='character');assert.equal(item.note,'用户明确：不要推断性别');assert.equal(item.voiceDescription,undefined);assert.equal(item.manual,true);
 });
 test('failed persistence never advances to the next episode or converts an unsaved deferral into success',async()=>{
  const f=fixture(),save=f.api.artReviewSaveLocal;f.api.artReviewSaveLocal=async p=>{if(Object.values(p.data.episodes[1]?.detailDeferrals||{}).some(x=>x.status==='waiting'))throw Error('disk full');return save(p);};

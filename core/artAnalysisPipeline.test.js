@@ -106,3 +106,20 @@ test('a completed detail batch immediately dispatches its ready scene while anot
  const running=runArtAnalysisPipeline({project,api,store,genre:'现代',profile:{id:'m'},accountId:'u',job:{},onBindingSaved:data=>{if(data.decisions?.p1?.confirmed)started.resolve();}});
  await Promise.race([started.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error('已完成的详情批次没有触发下游')),300))]);assert(secondWaiting);hold.resolve();await running;
 });
+
+test('a 25-episode inventory stops at an API error or invalid roster and never reports empty drafts saved',async()=>{
+ for(const invalid of [{ok:false,httpStatus:401,error:'模拟模型密钥不可用'},'乱码正文','### 第1集\n人物：\n- 无\n场景：\n- 无\n道具：\n- 无']){
+  const project={id:crypto.randomUUID(),episodes:Array.from({length:25},(_,i)=>({title:'第'+(i+1)+'集',episodeNumber:i+1,content:(i+1)+'-1 码头 日 外\n林舟搬起木箱。'}))};
+  let disk={workflow:'auto-publish',episodes:{}},calls=0,published=0;
+  const api={artReviewLoadLocal:async()=>disk,artReviewSaveLocal:async({data})=>{disk=structuredClone(data)},promptArtStatus:async()=>({enabled:false}),
+   aiChat:async()=>{calls++;return invalid},collabArtReviewPublish:async()=>{published++}};
+  const store=getArtReviewStore({api,projectId:project.id});await store.load(project);
+  const result=await runArtAnalysisPipeline({project,store,api,profile:{id:'work',model:'cn:deepseek-v4.1-flash'},waitForRetry:async()=>{}});
+  assert.equal(calls,typeof invalid==='string'?2:1);
+  assert.equal(published,0);
+  assert.equal(result.completed,0);assert.equal(result.pending,0);
+  assert.equal(disk.analysisRun.status,'paused');assert.equal(disk.analysisRun.episodeNumber,1);
+  assert.match(result.errors[0],/第 1 集/);
+  if(typeof invalid==='object')assert.match(result.errors[0],/模拟模型密钥不可用/);
+ }
+});

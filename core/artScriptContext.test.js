@@ -19,7 +19,7 @@ test('context covers every chunk, persists before proceeding, and caches only un
 test('interrupted context resumes from last saved segment without inventing a completed premise',async()=>{
  const f=fixture(),project={script:'甲'.repeat(150)},original=f.api.aiChat;let n=0;
  f.api.aiChat=async p=>{if(++n>=2)throw Error('temporary API error');return original(p);};
- await assert.rejects(ensureArtScriptContext({...f,project,maxChunkChars:70,waitForRetry:async()=>{}}),/temporary/);assert.equal(n,4);assert.equal(f.data.scriptContext.chunks.length,1);assert.notEqual(f.data.scriptContext.complete,true);
+ await assert.rejects(ensureArtScriptContext({...f,project,maxChunkChars:70,waitForRetry:async()=>{}}),/temporary/);assert.equal(n,2);assert.equal(f.data.scriptContext.chunks.length,1);assert.notEqual(f.data.scriptContext.complete,true);
  f.api.aiChat=original;const before=f.calls.length;await ensureArtScriptContext({...f,project,maxChunkChars:70});assert.equal(f.calls.length-before,3);assert.equal(f.data.scriptContext.complete,true);
 });
 test('a 20,000-character script can open in scene one and supply identity evidence after the opening',async()=>{
@@ -44,4 +44,14 @@ test('malformed responses receive targeted corrections and never exceed three at
  assert.equal(f.calls.length,3);
  assert.match(f.calls[1].messages[0].content,/纠偏/);
  assert.notEqual(f.calls[1].messages[0].content,f.calls[2].messages[0].content);
+});
+
+test('background keeps an API refusal distinct from missing script evidence',async()=>{
+ for(const [httpStatus,error] of [[400,'unsupported parameter thinking'],[401,'token invalid'],[429,'upstream limit'],[503,'WorkBuddy 无可用账号']]){
+  const f=fixture();
+  f.api.aiChat=async p=>{f.calls.push(p);return {ok:false,httpStatus,error}};
+  await assert.rejects(ensureArtScriptContext({...f,project:{script:'时代背景：1982 年深秋。'},waitForRetry:async()=>{}}),
+   e=>e.httpStatus===httpStatus&&e.message.includes(error)&&!e.message.includes('手动'));
+  assert.equal(f.calls.length,1);
+ }
 });

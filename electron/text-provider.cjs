@@ -8,6 +8,13 @@ function assertTextProviderAvailable(config){
   if(isRetiredTextProfile(config))throw Object.assign(Error('原文本模型接口已下线，请选择可用接口后继续'),{code:'TEXT_PROVIDER_RETIRED'});
 }
 
+function isWorkBuddyChat(config){
+  try{
+    const url=new URL(config.endpoint);
+    return ['http:','https:'].includes(url.protocol)&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&
+      ['7863','7864'].includes(url.port)&&require('./ai-service.cjs').resolveProtocol(config)==='chat';
+  }catch{return false;}
+}
 async function requestText(config, options = {}) {
   assertTextProviderAvailable(config);
   if(config?.provider==='chatgptWeb'){
@@ -25,9 +32,21 @@ async function requestText(config, options = {}) {
     });
   }
   const signal = options.signal || config.signal;
-  return (options.requestScheduler || requestScheduler).run(config,
-    () => (options.apiRun || requestChat)({ ...config, signal }, options),
-    { signal, onProgress: options.onProgress });
+  const workBuddyArt=config?.artAnalysis===true&&isWorkBuddyChat(config);
+  // The WorkBuddy OpenAI-compatible proxy accepts the same basic request as
+  // connection testing. DeepSeek's vendor-specific fields stay on direct APIs.
+  const request=workBuddyArt?{...config,analysisMode:false,stream:false,maxOutputTokens:undefined}:config;
+  try{
+    return await (options.requestScheduler || requestScheduler).run(config,
+      () => (options.apiRun || requestChat)({ ...request, signal }, options), {signal,onProgress:options.onProgress});
+  }catch(error){
+    if(!workBuddyArt||signal?.aborted||error.name==='AbortError')throw error;
+    const cause=error.cause?.code||error.code;
+    if(cause==='ECONNREFUSED'||cause==='UND_ERR_CONNECT_TIMEOUT'){
+      error.message='WorkBuddy 本机接口连接失败，请检查「WorkBuddy 号池」服务是否启动（'+cause+'）';
+    }else error.message='WorkBuddy · '+error.message+'。请检查「WorkBuddy 号池」或「API 接口」';
+    throw error;
+  }
 }
 
 async function testTextConnection(config, options = {}) {

@@ -1,10 +1,10 @@
-import {isReviewCurrent,isSceneVerified,needsArtReviewDetails,reviewRoster,reviewUnassignedSignature,isArtEpisodeFullyPublished} from './artReview.js';
+import {isReviewCurrent,isSceneVerified,needsArtReviewDetails,reviewRoster,reviewUnassignedSignature,isArtEpisodeFullyPublished,hasArtReviewDecisions} from './artReview.js';
 import {inspectCollabEpisodes} from './collabEpisodes.js';
 import {isArtDetailDeferred,deferredArtDetails} from './artDeferredDetails.js';
 
 export const artWorkflowMode=ledger=>['guided','auto-publish'].includes(ledger?.workflow)?ledger.workflow:'automatic';
 export function artEpisodeReady(record,episode){
- return Boolean(isReviewCurrent(record,episode)&&record.scenes?.length&&record.generation?.status!=='interrupted'
+ return Boolean(isReviewCurrent(record,episode)&&record.scenes?.length&&hasArtReviewDecisions(record)&&record.generation?.status!=='interrupted'
   &&(record.status==='generated'||record.scenes.every(isSceneVerified))
   &&record.scenes.every(s=>s.mappingReady||isSceneVerified(s))
   &&reviewRoster(record).every(i=>!needsArtReviewDetails(i)));
@@ -15,7 +15,7 @@ export function artEpisodeConfirmed(record,episode){
    ||!record.unassignedApproval&&isArtEpisodeFullyPublished(record));
 }
 export function artEpisodeTraversable(record,episode){
- return Boolean(isReviewCurrent(record,episode)&&record.scenes?.length&&record.generation?.status!=='interrupted'
+ return Boolean(isReviewCurrent(record,episode)&&record.scenes?.length&&hasArtReviewDecisions(record)&&record.generation?.status!=='interrupted'
   &&(record.status==='generated'||record.scenes.every(isSceneVerified))
   &&record.scenes.every(s=>s.mappingReady||isSceneVerified(s))
   &&reviewRoster(record).every(i=>!needsArtReviewDetails(i)||isArtDetailDeferred(record,i)));

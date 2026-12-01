@@ -29,5 +29,20 @@ export function getArtModelQueue(api){
 export const requestArtModel=(api,payload,options={})=>getArtModelQueue(api).run(async()=>{
  options.onStart?.();let timer,finished=false;
  if(options.onProgress&&api.aiTaskStatus){let reading=false;timer=setInterval(async()=>{if(reading)return;reading=true;try{const status=await api.aiTaskStatus({taskId:payload.taskId});if(!finished&&status)options.onProgress(status);}catch{/* Progress is advisory; never fail or retry a request for it. */}finally{reading=false;}},1200);}
- try{return await api.aiChat(payload);}finally{finished=true;clearInterval(timer);}
+ try{return await api.aiChat({...payload,artAnalysis:true});}catch(error){throw artModelFailure(error,payload);}finally{finished=true;clearInterval(timer);}
 },options);
+
+const incompleteCodes=new Set(['OUTPUT_TRUNCATED','STREAM_INCOMPLETE','STREAM_MALFORMED','ART_MODEL_FORMAT']);
+export function artModelFailure(cause,profile){
+ if(cause?.modelFailure)return cause;
+ const httpStatus=Number(cause?.httpStatus||cause?.status);
+ const code=cause?.code;
+ let detail=String(cause?.error||cause?.message||cause||'模型请求失败').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/,'');
+ if(profile?.apiKey)detail=detail.replaceAll(profile.apiKey,'[已隐藏]');
+ const temporary=!httpStatus&&(incompleteCodes.has(code)||!/^(?:\s*fetch failed|网络|接口不可用|请求失败)/i.test(detail)&&/截断|回包中断|连接暂时失败/.test(detail));
+ return Object.assign(Error((httpStatus?'HTTP '+httpStatus+' · ':'')+detail),{code,httpStatus:httpStatus||undefined,modelFailure:true,temporary});
+}
+export function readArtModelOutput(reply,profile){
+ if(reply?.ok===false)throw artModelFailure(reply,profile);
+ return typeof reply==='string'?reply:typeof reply?.output==='string'?reply.output:'';
+}

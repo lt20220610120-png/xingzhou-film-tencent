@@ -4,7 +4,7 @@ import {readPromptFoundation,readPromptFoundationBlock} from './promptFoundation
 import {currentEntryBinding,entryBindingSignature,saveDistribution} from './promptArtBinding.js';
 import {reconcilePromptSpeakers} from './voiceBinding.js';
 import {parseAssetName} from './collabStore.js';
-import {applyArtReviewCandidate,reviewRoster,isReviewCurrent} from './artReview.js';
+import {applyArtReviewCandidate,reviewRoster,isReviewCurrent,hasArtCandidates} from './artReview.js';
 import {applySceneDistribution} from './scenePromptDistribution.js';
 import {explicitDialogueLines} from './explicitDialogue.js';
 
@@ -49,7 +49,7 @@ const identity=text=>String(text||'').normalize('NFKC').replace(/[【】·\s]/g,
 // Saved scene decisions and explicit removals stay authoritative. Only literal,
 // unique identities from the episode inventory are added, never the whole list.
 export function automaticSceneAssociation(record,episode){
- if(!isReviewCurrent(record,episode)||['empty','inventory-pending'].includes(record.status))return record;
+ if(!isReviewCurrent(record,episode)||!hasArtCandidates(record)||['empty','inventory-pending'].includes(record.status))return record;
  const roster=reviewRoster(record),mapping=[];
  for(const scene of record.scenes){
   if(scene.mappingReady)continue;

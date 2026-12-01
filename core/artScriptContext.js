@@ -1,4 +1,4 @@
-import {requestArtModel} from './artModelQueue.js';
+import {artModelFailure,readArtModelOutput,requestArtModel} from './artModelQueue.js';
 import {decodeReviewJson} from './artReview.js';
 
 export function artScriptSource(project){
@@ -25,7 +25,7 @@ function readObservations(raw){
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('背景回包应为 JSON 对象');
  const observations={};
  for(const key of Object.keys(fields)){
-  const value=data[key];
+  const value=data[key]??data[fields[key]];
   if(value!=null&&typeof value!=='string')throw Error(`「${fields[key]}」需返回文本或 null`);
   if(typeof value==='string'&&value.trim()&&!unknown.test(value.trim()))observations[key]=value.trim().slice(0,2400);
  }
@@ -62,27 +62,28 @@ async function requestContext({api,profile,job,onProgress,waitForRetry},label,ta
   const taskId=crypto.randomUUID();job.taskId=taskId;
   try{
    const correction=reason?`\n第 ${attempt-1} 次纠偏。上次失败原因（仅供诊断）：${JSON.stringify(reason)}。逐项检查 JSON 类型与有效字段；单段缺项可以留空。`:'';
-   const response=await requestArtModel(api,{...structuredClone(profile),profileId:profile.id,taskId,analysisMode:true,artBackground:true,maxOutputTokens:4096,resultEnvelope:true,messages:[{role:'system',content:instruction+'\n'+taskInstruction+correction},{role:'user',content:JSON.stringify(input)}]},{job});
+   let response;
+   try{response=await requestArtModel(api,{...structuredClone(profile),profileId:profile.id,taskId,analysisMode:true,artBackground:true,maxOutputTokens:4096,resultEnvelope:true,messages:[{role:'system',content:instruction+'\n'+taskInstruction+correction},{role:'user',content:JSON.stringify(input)}]},{job});}
+   catch(error){throw artModelFailure(error,profile);}
    if(job.cancelled)return null;
-   if(response?.ok===false)throw Error(response.error||'背景模型回包中断');
-   return readObservations(typeof response==='string'?response:response?.output||response?.partialText||'');
-  }catch(error){reason=String(error?.message||error).slice(0,280);}
+   return readObservations(readArtModelOutput(response,profile));
+  }catch(error){
+   if(job.cancelled)return null;
+   if(error.modelFailure&&!error.temporary)throw error;
+   reason=String(error?.message||error).slice(0,280);
+  }
   finally{if(job.taskId===taskId)job.taskId='';}
   if(attempt<attempts&&!job.cancelled)await waitForRetry(attempt*1000,job);
  }
  if(job.cancelled)return null;
- throw contextError(`${label.replace(/^正在/,'')}已暂停（${attempts} 次请求） · ${reason}。可手动重试，或在「信息读取」确认背景后继续`);
+ throw contextError(`${label.replace(/^正在/,'')}已暂停（${attempts} 次请求） · ${reason}。可重试，或保存全剧背景后继续`);
 }
 
 export async function ensureArtScriptContext({project,store,api,profile,job={},onProgress,maxChunkChars=10000,waitForRetry=retryWait,manualBackground}){
  const source=artScriptSource(project),signature=artScriptFingerprint(project);
  if(!source)throw Error('完整剧本为空，无法分析时代背景');
  let saved=store.snapshot().scriptContext;
- if(typeof manualBackground==='string'&&manualBackground.trim()&&!job.cancelled){
-  saved={signature,genre:manualBackground.trim().slice(0,2400),complete:true,manual:true,analyzedAt:Date.now()};
-  await store.setContext(saved);
-  return saved;
- }
+ if(typeof manualBackground==='string'&&manualBackground.trim()&&!job.cancelled)return saveManualArtBackground({project,store,text:manualBackground});
  if(saved?.signature===signature&&saved.complete)return saved;
  if(!Number.isSafeInteger(maxChunkChars)||maxChunkChars<1)throw Error('剧本分段长度无效');
  const pieces=[];for(let i=0;i<source.length;i+=maxChunkChars)pieces.push(source.slice(i,i+maxChunkChars));
@@ -102,4 +103,12 @@ export async function ensureArtScriptContext({project,store,api,profile,job={},o
  const summary=summarize(observations,saved.chunks);
  saved={...saved,summary,genre:formatArtScriptContext(summary),complete:true,analyzedAt:Date.now()};
  await store.setContext(saved);return saved;
+}
+
+export async function saveManualArtBackground({project,store,text}){
+ const genre=String(text||'').trim().slice(0,2400);
+ if(!genre)throw Error('请填写全剧背景');
+ const saved={signature:artScriptFingerprint(project),genre,complete:true,manual:true,analyzedAt:Date.now()};
+ await store.setContext(saved);
+ return saved;
 }

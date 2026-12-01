@@ -55,3 +55,24 @@ test('测试本机 Codex 连接检查实际返回正文', async () => {
 });
 
 test('Codex effort selections reach both connection tests and real execution arguments unchanged',async()=>{for(const effort of ['low','medium','high','xhigh','max','ultra']){let received;await testTextConnection({provider:'codexLocal',model:'gpt-6.1-terra',reasoningEffort:effort},{codexRun:async config=>{received=config;return '连接成功';}});assert.equal(received.reasoningEffort,effort);const args=require('./codex-local.cjs').buildCodexArgs(received,'C:/temp/result.txt','C:/temp/work');assert(args.includes('model_reasoning_effort="'+effort+'"'));}});
+
+test('WorkBuddy analysis uses its tested Chat contract while direct DeepSeek retains streaming and analysis options',async()=>{
+ const config={endpoint:'http://127.0.0.1:7864/v1',model:'cn:deepseek-v4.1-flash',apiKey:'fixture-only'};
+ const sent=[];
+ const fetchFn=async(url,{body})=>{
+  const data=JSON.parse(body);sent.push({url,data});
+  if(url.includes('127.0.0.1')&&(data.stream||data.thinking||data.max_tokens))return Response.json({error:{message:'unsupported analysis parameters'}},{status:400});
+  return Response.json({choices:[{message:{content:'隔离正文'},finish_reason:'stop'}]});
+ };
+ const options={fetchFn,requestScheduler:{run:(_config,op)=>op()}};
+ const messages=[{role:'user',content:'隔离剧本'}];
+ assert.equal((await testTextConnection(config,options)).ok,true);
+ for(const artBackground of [true,false])assert.equal(await requestText({...config,artAnalysis:true,artBackground,analysisMode:true,maxOutputTokens:16384,messages},options),'隔离正文');
+ assert.deepEqual(Object.keys(sent[0].data),Object.keys(sent[1].data));
+ assert.equal(sent[1].data.model,config.model);
+ assert.equal(await requestText({...config,endpoint:'https://example.test/v1',artAnalysis:true,analysisMode:true,maxOutputTokens:16384,messages},options),'隔离正文');
+ assert.deepEqual(sent.at(-1).data.thinking,{type:'disabled'});
+ assert.equal(sent.at(-1).data.stream,true);
+ const refused={...options,fetchFn:async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:{code:'ECONNREFUSED'}})}};
+ await assert.rejects(requestText({...config,artAnalysis:true,messages},refused),/WorkBuddy.*号池.*ECONNREFUSED/);
+});
