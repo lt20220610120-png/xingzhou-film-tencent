@@ -46,6 +46,7 @@ export function promptReviewState(state,scope={}){
    localProblems.push(...bindingProblems(snapshot,entry,decision));
   }
   const attempt=saved?.sceneDistributionAttempts?.[snapshot.versionId+':'+entry.id];
+  if(attempt?.pending)localProblems.push(attempt.error||'素材关联尚未完成');
   if(state.service?.isBusy?.(entry.id)||hasActiveDistributionClaim(attempt))localProblems.push('模型正在分发');
   const unique=[...new Set(localProblems)];if(unique.length)problems.push(...unique.map(p=>`${entry.label}：${p}`));entryProblems.set(entry.id,unique);
   if(!unique.length&&promptReviewMatches(snapshot,entry,decision,reviews[entry.id])){approved++;if(reviews[entry.id].published)published++;}

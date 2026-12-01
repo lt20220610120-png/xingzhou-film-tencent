@@ -28,6 +28,7 @@ import {createDirectorSync} from '../../core/cloudTraffic.js';
 import { uniqueAssetImages, ungeneratedAssets, reconcileAssetSelection,visibleArtAssets,removeAssetImages } from '../../core/assetImages.js';
 import {assetHasAdoptedImage,assetSkipsReferenceImage} from '../../core/assetReferencePolicy.js';
 import {runContinuousArtAnalysis} from '../../core/artContinuousAnalysis.js';
+import {getPromptDistributionService} from '../../core/promptDistributionService.js';
 import {getArtDistributionController} from '../../core/artAnalysisPipeline.js';
 import {cancelArtModelJob} from '../../core/artModelQueue.js';
 import AssetSceneLinks from './AssetSceneLinks.jsx';
@@ -121,7 +122,7 @@ function useCollabAnalysisJob(project,api,accountId,assets=[]) {
       const summary=summarizeArtReview(ledger,project);
       const savedRun=ledger.analysisRun,backgroundError=savedRun?.backgroundError||'';
       const error=old?.error||savedRun?.error||backgroundError||artReviewFailureSummary(summary.syncErrors);
-      const paused=Boolean(error);
+      const paused=Boolean(error)&&savedRun?.status!=='pending';
       collabAnalysisJobs.set(key,{...old,...summary,backgroundError,status:paused?'paused':summary.pending?'pending':summary.workflow?.phase==='complete'?'completed':'idle',notice:artSyncNotice(summary),error});update();
     }).catch(error=>{if(!cancelled){collabAnalysisJobs.set(key,{status:'failed',error:error.message});update();}});
     return () => {cancelled=true;unsubscribe();window.removeEventListener('xingzhou-art-analysis-change',progress);};
@@ -152,8 +153,8 @@ async function startCollabArtAnalysis({ project, assets, genre, profile, api, re
     const result = await runAnalysis({ project, genre, profile, api, job, manualBackground,
       targetEpisodeNumbers, existingAssets: assets, force, mapOnly, focusItem, detailsOnly, accountId,
       pipeline:true,onPublished:published=>window.dispatchEvent(new CustomEvent('xingzhou-storyboard-published',{detail:{accountId,project:published}})),onBindingSaved:data=>notifyBindingSaved(project.id,accountId,data),onProgress: () => analysisChanged(key) });
-    job.status = job.cancelled ? 'stopped' : result.errors?.length ? 'paused' : result.workflow?.phase==='review' ? 'awaiting-review' : 'completed'; job.taskId = '';
-    Object.assign(job,result);job.notice = job.cancelled?'分析已停止，已完成清单已保存':result.automaticPublication&&!result.automaticPublication.remaining&&!result.errors?.length?`全剧 ${result.automaticPublication.published} 条提示词已自动核实发布`:`${artSyncNotice(result)} ${result.workflow?.message||''}`;job.error=!job.cancelled&&result.errors?.length?'分析暂停 · '+result.errors[0]:'';
+    job.status = job.cancelled ? 'stopped' : result.associationPending ? 'pending' : result.errors?.length ? 'paused' : result.workflow?.phase==='review' ? 'awaiting-review' : 'completed'; job.taskId = '';
+    Object.assign(job,result);job.notice = job.cancelled?'分析已停止，已完成清单已保存':result.automaticPublication&&!result.automaticPublication.remaining&&!result.errors?.length?`全剧 ${result.automaticPublication.published} 条提示词已自动核实发布`:`${artSyncNotice(result)} ${result.workflow?.message||''}`;job.error=!job.cancelled&&result.errors?.length?(result.associationPending?'关联未完成 · ':'分析暂停 · ')+result.errors[0]:'';
   } catch (error) {
     job.taskId = '';
     if (job.cancelled&&!job.pipelineFailure || String(error.message || '').includes('任务已停止')) {
@@ -1722,6 +1723,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
   const workspaceVersionId=version?.workspaceVersionId;
   const storyboardProject=useMemo(()=>project&&versionArea?storyboardWorkspaceProject(project,workspaceVersionId):project,[project,versionArea,workspaceVersionId]);
   const choosePromptVersion=id=>{
+    getPromptDistributionService({api,projectId:project.id,accountId:account?.id}).invalidateVersionSelection();
     rememberCollabNavigation(versionScope,{promptVersionId:id});
     setVersionChoice({...versionScope,id});
     setStoryboardTarget(null);

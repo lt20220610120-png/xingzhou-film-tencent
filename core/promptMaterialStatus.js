@@ -8,15 +8,16 @@ const phases=new Set(['queued','preparing','waiting','requesting','receiving','s
 export function promptMaterialRow(state,entry,distribution={}){
  const {snapshot,decisions={},saved}=state,decision=decisions[entry.id],current=!!decision&&decision.signature===entryBindingSignature(snapshot,entry);
  const problems=bindingProblems(snapshot,entry,decision),mediaProblems=problems.length?[]:bindingProblems(snapshot,entry,decision,{requireImages:true});
- const associated=!!decision&&decision.origin!=='rules'&&!problems.length;
  const review=saved?.versions?.[snapshot.versionId]?.reviews?.[entry.id];
- const approved=associated&&promptReviewMatches(snapshot,entry,decision,review),published=!!approved&&review?.published===true;
  const attempt=saved?.sceneDistributionAttempts?.[snapshot.versionId+':'+entry.id],live=distribution.entryTasks?.[entry.id],task=live&&(!live.versionId||live.versionId===snapshot.versionId)?live:null;
+ const associated=!!decision&&decision.origin!=='rules'&&!problems.length&&!attempt?.pending;
+ const approved=associated&&promptReviewMatches(snapshot,entry,decision,review),published=!!approved&&review?.published===true;
  const counts={character:0,scene:0,prop:0,voice:current?new Set((decision.speakers||[]).map(s=>s.voiceUid)).size:0};
  if(current)for(const category of ['character','scene','prop'])counts[category]=new Set((decision.needs||[]).filter(n=>n.visibility==='visible'&&n.cardUid&&n.category===category).map(n=>n.cardUid)).size;
  const noReference=associated&&!(decision.needs||[]).some(n=>n.visibility==='visible'&&!assetSkipsReferenceImage(snapshot.cards.find(card=>card.uid===n.cardUid)))&&!decision.speakers?.length;
  let status=associated?(mediaProblems.length?'media':published?'ready':'unpublished'):!entry.sceneReady?'blocked':current&&(decision.needs||[]).some(n=>n.visibility==='visible'&&!n.cardUid)?'missing':decision&&!current?'stale':'unlinked';
  let issues=associated?mediaProblems:problems;
+ if(attempt?.pending){status='interrupted';issues=[attempt.error||'关联未完成',...issues];}
  if(!associated&&attempt?.status==='failed'){status='failed';issues=[attempt.error||'关联未完成',...issues];}
  if(!associated&&attempt?.status==='done'&&status==='unlinked')status='failed';
  if(!associated&&attempt?.status==='running'){status=hasActiveDistributionClaim(attempt)?'running':'interrupted';}

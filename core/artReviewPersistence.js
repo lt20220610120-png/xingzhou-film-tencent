@@ -11,6 +11,8 @@ const fullyPublished=record=>Boolean(record?.scenes?.length&&record.scenes.every
 const hasLocalDraft=record=>hasArtReviewDecisions(record)&&Boolean(record.pending||record.status!=='empty'&&!fullyPublished(record));
 const reviewReplyHistory=new Set(['批量补齐信息卡回包','并发逐场模型对应回包','完整模型回包','自动逐场对应回包']);
 const recentReplyLimit=24;
+const distributionSceneInput=scene=>JSON.stringify([scene?.source,scene?.mappingReady,
+ scene?.items.map(item=>[item.id,item.category,item.name,String(item.description||'').slice(0,180),item.detailStatus])]);
 function limitReviewReplyHistory(record){
  const history=record?.history;if(!history||history.length<=recentReplyLimit)return record;
  let kept=0;
@@ -32,7 +34,7 @@ export function getArtReviewStore({api,projectId,accountId=''}){
  if(stores.has(key))return stores.get(key);
  const storageEpoch=bindingStorageEpoch();
  const assertScope=()=>{if(storageEpoch!==bindingStorageEpoch())throw Error('资料目录已变化，请重新读取核实清单');};
- let ledger={episodes:{}},loaded=false,episodes=[],chain=Promise.resolve(),dataScope;const listeners=new Set(),cloudLanes=new Map(),cloudPool=createTaskPool(4);
+ let ledger={episodes:{}},loaded=false,episodes=[],chain=Promise.resolve(),dataScope;const listeners=new Set(),sceneChanges=new Map(),cloudLanes=new Map(),cloudPool=createTaskPool(4);
  const notify=()=>listeners.forEach(fn=>{try{fn();}catch{}});
  const enqueue=fn=>{const promise=chain.then(()=>{assertScope();return fn();});chain=promise.catch(()=>{});return promise;};
  // Different episodes overlap network waits. The same episode keeps its receipt
@@ -40,10 +42,25 @@ export function getArtReviewStore({api,projectId,accountId=''}){
  const enqueueCloud=(number,fn)=>{const previous=cloudLanes.get(number)||Promise.resolve(),promise=previous.catch(()=>{}).then(()=>cloudPool.run(fn));cloudLanes.set(number,promise);promise.finally(()=>{if(cloudLanes.get(number)===promise)cloudLanes.delete(number);}).catch(()=>{});return promise;};
  const patchRecord=(number,reduce)=>enqueue(()=>persistRecord(number,reduce(structuredClone(ledger.episodes[number]))));
  // Do not expose an edit or cloud acknowledgement until its local checkpoint succeeds.
- const persist=async next=>{try{assertScope();await api.artReviewSaveLocal({projectId,...(accountId?{accountId}:{}),...(dataScope?{dataScope}:{}),data:next});assertScope();}catch(error){error.artCheckpointFailure=true;throw error;}ledger=next;notify();};
- const persistRecord=async(number,record)=>{
+ const persist=async(next,backgroundOwner)=>{
+  try{assertScope();await api.artReviewSaveLocal({projectId,...(accountId?{accountId}:{}),...(dataScope?{dataScope}:{}),data:next});assertScope();}
+  catch(error){error.artCheckpointFailure=true;throw error;}
+  for(const number of new Set([...Object.keys(ledger.episodes),...Object.keys(next.episodes)])){
+   const before=ledger.episodes[number],after=next.episodes[number];
+   if(before===after)continue;
+   const prior=new Map((before?.scenes||[]).map(scene=>[scene.id,scene]));
+   const current=new Map((after?.scenes||[]).map(scene=>[scene.id,scene]));
+   for(const id of new Set([...prior.keys(),...current.keys()])){
+    if(distributionSceneInput(prior.get(id))===distributionSceneInput(current.get(id)))continue;
+    const external=sceneChanges.get(id)?.external||0;
+    sceneChanges.set(id,{external:external+(backgroundOwner?0:1),owner:backgroundOwner});
+   }
+  }
+  ledger=next;notify();
+ };
+ const persistRecord=async(number,record,backgroundOwner)=>{
   const saved=limitReviewReplyHistory(record);
-  await persist({...ledger,episodes:{...ledger.episodes,[number]:saved}});
+  await persist({...ledger,episodes:{...ledger.episodes,[number]:saved}},backgroundOwner);
   return saved;
  };
  // Confirmed rejections retire their immutable payload; ambiguous network
@@ -88,6 +105,7 @@ export function getArtReviewStore({api,projectId,accountId=''}){
  };
  const store={
   snapshot:()=>ledger,
+  sceneDistributionChange:id=>sceneChanges.get(id)||{external:0},
   flush:()=>chain,
   subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},
   setVoiceProfile(key,reduce){return enqueue(async()=>{const value=reduce(structuredClone(ledger.voiceProfiles?.[key]??{}));await persist({...ledger,voiceProfiles:{...ledger.voiceProfiles,[key]:value}});return value;});},
@@ -123,7 +141,7 @@ export function getArtReviewStore({api,projectId,accountId=''}){
    if(!loaded||Object.entries(next.episodes).some(([number,record])=>ledger.episodes[number]!==record))await persist(next);
    loaded=true;episodes=incoming;return ledger;
   });},
-  update(number,reduce,{diagnostic=false}={}){return enqueue(async()=>{
+  update(number,reduce,{diagnostic=false,backgroundOwner}={}){return enqueue(async()=>{
    const current=ledger.episodes[number];if(!current)throw Error('请先读取本集核实清单');
    const next=reduce(structuredClone(current));
    if(JSON.stringify(next)===JSON.stringify(current))return structuredClone(current);
@@ -133,7 +151,7 @@ export function getArtReviewStore({api,projectId,accountId=''}){
     else{next.pending=false;delete next.writeId;}
    }
    if(current.cloudReceipt)next.cloudReceipt=structuredClone(current.cloudReceipt);
-   return persistRecord(number,next);
+   return persistRecord(number,next,backgroundOwner);
   });},
   // A bulk approval uses one atomic disk write, not one full ledger write per scene.
   updateMany(changes){return enqueue(async()=>{

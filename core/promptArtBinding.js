@@ -46,7 +46,7 @@ export function bindingSnapshot(project,ledger,assets,previous={},includeEdition
      const aliases=sameProject&&uniqueCard?(previous.cards||[]).filter(row=>row.category===item.category&&row.name===item.name&&row.sceneIds.some(id=>Number(id.split('-')[0])===episode.episodeNumber)&&!usedCardUids.has(row.uid)):[];
      const old=previous.cards?.find(row=>row.key===key&&!usedCardUids.has(row.uid))||(aliases.length===1?aliases[0]:null),matches=assets.filter(asset=>asset.name===item.name&&asset.category===item.category);
      const asset=matches.length===1?matches[0]:null;
-     card={key,uid:old?.uid||crypto.randomUUID(),category:item.category,name:item.name,description:item.description||'',detailStatus:item.detailStatus||'',sceneIds:[],publishedSceneIds:[],assetId:asset?.id||null,adoptedImageId:assetHasAdoptedImage(asset)?adoptedAssetImage(asset)?.id||null:null,images:bindingImages(asset),...(assetSkipsReferenceImage(asset)?{noReferenceImage:true}:{})};
+     card={key,uid:old?.uid||'art:'+JSON.stringify([project.id,episode.id||episode.episodeNumber,item.id]),category:item.category,name:item.name,description:item.description||'',detailStatus:item.detailStatus||'',sceneIds:[],publishedSceneIds:[],assetId:asset?.id||null,adoptedImageId:assetHasAdoptedImage(asset)?adoptedAssetImage(asset)?.id||null:null,images:bindingImages(asset),...(assetSkipsReferenceImage(asset)?{noReferenceImage:true}:{})};
      cards.push(card);
      usedCardUids.add(card.uid);
     }

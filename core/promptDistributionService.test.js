@@ -90,3 +90,85 @@ test('adopting a voice later reuses the reserved speaker association without ano
  f.api.aiChat=async p=>{payload=JSON.parse(p.messages[1].content);return JSON.stringify({...JSON.parse(f.output(p.messages)),speakers:[{voiceUid:payload.voiceCards[0].uid,evidence:'D01｜张三｜现场对白｜分镜01：『水温正好。』',kind:'dialogue'}]});};
  const adopted=await service.run('p1',{profile:{id:'m'}});assert.equal(payload,undefined);assert.equal(adopted.confirmed,true);assert.equal(adopted.speakers.length,1);const live=await service.read();assert.equal(live.snapshot.voiceCards[0].reference.filePath,'D:/fixture.wav');assert.deepEqual(bindingProblems(live.snapshot,live.snapshot.entries[0],live.decisions.p1),[]);
 });
+
+
+for(const kind of ['description tail','disabled voice','first card identity'])test(`an in-flight association survives ${kind}`,async()=>{
+ const f=fixture(),ep=f.project.episodes[0],record=f.ledger.episodes[1],card=record.scenes[0].items[0];
+ if(kind==='description tail')card.description+='甲'.repeat(180);
+ if(kind==='disabled voice'){
+  const quote='张三：水温正好。';ep.content+='\n'+quote;record.sourceContent=ep.content;record.scenes[0].source=ep.content;
+  record.voiceAnalysis=validateEpisodeVoices(ep,record.scenes,{scenes:[{sceneId:'1-1',speakers:[{name:'张三',language:'Chinese',ageStage:'default',quote:'水温正好。',evidence:quote,kind:'dialogue'}]}]});
+ }
+ const service=createPromptDistributionService({...f,projectId:f.project.id,accountId:'u'});
+ if(kind==='first card identity'){
+  const first=await service.read(),next=await service.read();
+  assert.equal(first.snapshot.cards[0].uid,next.snapshot.cards[0].uid);
+  return;
+ }
+ f.api.aiChat=async p=>{
+  if(kind==='description tail')card.description=card.description.slice(0,180)+'更新尾部';
+  else record.voiceAnalysis.scenes[0].speakers[0].ageStage='elderly';
+  return f.output(p.messages);
+ };
+ assert.equal((await service.run('p1',{profile:{id:'m'},voiceEnabled:false})).needs.length,1);
+ assert.equal(f.saved.decisions.p1.origin,'scene-inventory-ai');
+});
+
+test('prompt changed between first read and claim never sends an old request',async()=>{
+ const f=fixture();
+ f.project.director_project_id='director';
+ const load=f.api.promptArtLoad;let reads=0;
+ f.api.promptArtLoad=()=>{
+  if(++reads===2)f.project.episodes[0].prompts[0].content=f.project.episodes[0].prompts[0].content.replace('张三','李四');
+  return load();
+ };
+ const service=createPromptDistributionService({...f,projectId:f.project.id,accountId:'u'});
+ await assert.rejects(service.run('p1',{profile:{id:'m'}}),/来源/);
+ assert.equal(f.calls,0);
+ assert.equal(f.saved?.decisions?.p1,undefined);
+});
+
+for(const kind of ['original edit','human lock','refresh and human lock','delete','version switch','other window'])test(`external ${kind} wins before a refresh can replay`,async()=>{
+ const f=fixture(),started=deferred(),reply=deferred(),owner=Symbol();
+ let calls=0;
+ f.api.aiChat=async p=>{calls++;started.resolve();await reply.promise;return f.output(p.messages);};
+ const service=createPromptDistributionService({...f,projectId:f.project.id,accountId:'u'});
+ let change={external:0};
+ const run=service.run('p1',{profile:{id:'m'},backgroundOwner:owner,sceneChange:()=>change});
+ await started.promise;
+ const saved=f.saved,entry=f.project.episodes[0].prompts[0],key=saved.selectedVersionId+':p1';
+ if(kind==='original edit')entry.content+='\n更新提示词';
+ if(kind.includes('human lock')){
+  const human={signature:'human',needs:[{locked:true,cardUid:'test',visibility:'excluded',reason:'人工锁定'}],confirmed:false,origin:'manual'};
+  saved.decisions.p1=human;saved.versions[saved.selectedVersionId].decisions.p1=human;saved.revision++;
+ }
+ if(kind==='refresh and human lock'){
+  f.ledger.episodes[1].scenes[0].items[0].description='后台补齐的新内容';
+  change={owner,external:0};
+ }
+ if(kind==='delete')f.project.episodes[0].prompts.shift();
+ if(kind==='version switch')service.invalidateVersionSelection();
+ if(kind==='other window'){saved.sceneDistributionAttempts[key].owner='another-window';saved.revision++;}
+ const afterMutation=JSON.stringify(saved.decisions.p1);
+ reply.resolve();
+ await assert.rejects(run,error=>error.code==='PROMPT_ASSOCIATION_PENDING'||kind==='delete'&&/版本/.test(error.message));
+ assert.equal(calls,1);
+ assert.equal(JSON.stringify(f.saved.decisions.p1),afterMutation);
+ if(kind==='other window')assert.equal(f.saved.sceneDistributionAttempts[key].owner,'another-window');
+});
+
+test('external scene edits remain protected when own details refresh the scene afterward',async()=>{
+ const f=fixture(),owner=Symbol(),change={external:0};
+ const service=createPromptDistributionService({...f,projectId:f.project.id,accountId:'u'});
+ let calls=0;
+ f.api.aiChat=async p=>{
+  calls++;
+  f.ledger.episodes[1].scenes[0].items[0].description='人工改动后的后台补齐';
+  Object.assign(change,{external:1,owner});
+  return f.output(p.messages);
+ };
+ await assert.rejects(service.run('p1',{profile:{id:'m'},backgroundOwner:owner,sceneChange:()=>({...change})}),
+  error=>error.code==='PROMPT_ASSOCIATION_PENDING'&&!error.refresh);
+ assert.equal(calls,1);
+ assert.equal(f.saved.decisions.p1,undefined);
+});

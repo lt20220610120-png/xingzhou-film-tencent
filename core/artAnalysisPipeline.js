@@ -53,15 +53,23 @@ export function getArtDistributionController(options){
     await voices;if(job.cancelled||job.modelFailure)return;
     await service.autoAssociate({versionId:settings.versionId,sceneId,voiceEnabled:settings.voiceEnabled!==false,confirmedOnly:true,isStopped:()=>job.cancelled});
     const state=await service.read(settings.versionId);if(job.cancelled)return;
-    const entries=state.snapshot.entries.filter(e=>e.sceneId===sceneId&&(!state.decisions[e.id]?.confirmed||bindingProblems(state.snapshot,e,state.decisions[e.id],{voiceEnabled:settings.voiceEnabled!==false}).length)&&(!settings.preserveExisting||!hasProductionAssociation(state.snapshot,e,state.decisions[e.id],{voiceEnabled:settings.voiceEnabled!==false})));
+    const entries=state.snapshot.entries.filter(e=>e.sceneId===sceneId&&(state.saved?.sceneDistributionAttempts?.[state.snapshot.versionId+':'+e.id]?.pending||!state.decisions[e.id]?.confirmed||bindingProblems(state.snapshot,e,state.decisions[e.id],{voiceEnabled:settings.voiceEnabled!==false}).length)&&(!settings.preserveExisting||!hasProductionAssociation(state.snapshot,e,state.decisions[e.id],{voiceEnabled:settings.voiceEnabled!==false})));
     const scheduledIds=new Set();
     await Promise.all(entries.map(async entry=>{
-     try{await service.run(entry.id,{profile,job,versionId:settings.versionId,voiceEnabled:settings.voiceEnabled!==false});scheduledIds.add(entry.id);}
-     catch(error){if(!job.cancelled){failed(error);errors.push(`${entry.label} 提示词：${error.message}`);}}
+     try{await service.run(entry.id,{profile,job,versionId:state.snapshot.versionId,voiceEnabled:settings.voiceEnabled!==false,
+      backgroundOwner:job.distributionOwner,sceneChange:store.sceneDistributionChange});scheduledIds.add(entry.id);}
+     catch(error){if(!job.cancelled){
+      if(error.modelFailure)failed(error);
+      else settings.onAssociationPending?.(entry,error);
+      errors.push(`${entry.label} 提示词：${error.message}`);
+     }}
     }));
     if(job.cancelled||!scheduledIds.size)return;
     const checked=await service.read(settings.versionId);for(const entry of checked.snapshot.entries.filter(e=>scheduledIds.has(e.id)))errors.push(...bindingProblems(checked.snapshot,entry,checked.decisions[entry.id],{voiceEnabled:settings.voiceEnabled!==false}).map(problem=>`${entry.label}：${problem}`));
-   })();prompts.add(task);task.then(()=>prompts.delete(task),e=>{prompts.delete(task);errors.push(e.message)});
+   })();prompts.add(task);task.then(()=>prompts.delete(task),error=>{
+    prompts.delete(task);
+    if(!job.cancelled){settings.onAssociationPending?.({id:sceneId,label:sceneId},error);errors.push(error.message);}
+   });
   };
   const launchReady=()=>{for(const scene of store.snapshot().episodes[episode.episodeNumber]?.scenes||[])launchPrompts(scene.id);emit();};
   const mapScene=async sceneId=>{
@@ -84,7 +92,7 @@ export function getArtDistributionController(options){
      if(!isReviewCurrent(r,episode))throw Error('本集正文已变化，旧场景回包未应用');
      const next=applyArtReviewCandidate(r,episode,{inventory:r.inventory,items:[],mapping,warnings:[],complete:true},{rawOutput:r.rawOutput,requestRoster});
      next.history.push({reason:'并发逐场模型对应回包',at:Date.now(),sceneId,rawOutput:JSON.stringify(mapping)});return next;
-    });
+    },{backgroundOwner:job.distributionOwner});
    }launchReady();
   };
   try{
@@ -101,7 +109,7 @@ export function getArtDistributionController(options){
      &&[...keys].some(key=>prior.detailKeys?.has(key))).map(([,prior])=>prior.details);
     job.detailKeys=keys;
     job.details=Promise.allSettled(priorDetails).then(()=>job.cancelled?[]:detailPool.run(async()=>{
-     const failures=await fillArtReviewDetails({...args,episode,deferMissing:true,detailAttemptLimit:1,pauseOnIncompleteReply:true,
+     const failures=await fillArtReviewDetails({...args,episode,deferMissing:true,detailAttemptLimit:1,pauseOnIncompleteReply:true,backgroundOwner:job.distributionOwner,
       retryDeferred:settings.rescan===true||store.snapshot().episodes[episode.episodeNumber]?.analysisIncomplete,onProgress:launchReady});
      if(job.modelFailure)settings.onModelFailure?.(job.modelFailure);
      errors.push(...failures.map(message=>`第 ${episode.episodeNumber} 集：${message}`));launchReady();
@@ -118,6 +126,7 @@ export function getArtDistributionController(options){
   subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn)},
   status:()=>({paused,working:jobs.size>0,activeEpisodes:[...jobs.keys()].filter(Number.isInteger),notice,...getArtModelQueue(api).status()}),
   async activate(next={}){control.configure(next);if(!config.profile)throw Error('请选择分发模型');await prepare();paused=false;service?.resume();emit();},
+  versionFence:()=>service?.versionFence()||(()=>true),
   async autoAssociate({versionId,isStopped=()=>false}={}){
    const errors=[];await prepare();
    for(const episode of analysisEpisodes(config.project.episodes)){
@@ -138,7 +147,7 @@ export function getArtDistributionController(options){
     return jobs.get(number).promise.then(()=>{if(paused||token!==generation)throw Error('任务已停止');return control.enqueueEpisode(episode,next);});
    }
    const record=config.store.snapshot().episodes[number];if(!record||!isReviewCurrent(record,episode)||['empty','inventory-pending'].includes(record.status))return Promise.resolve(settings.rescan?[`第 ${number} 集清单尚未读取完成，请先完成信息读取`]:[]);
-   const job={cancelled:false,taskIds:[],generation,retryOwner:settings.job,priority:()=>Number(focusedSceneId.split('-')[0])===number?2:0};jobs.set(number,job);emit();
+   const job={cancelled:false,taskIds:[],generation,retryOwner:settings.job,distributionOwner:settings.job?Symbol():undefined,priority:()=>Number(focusedSceneId.split('-')[0])===number?2:0};jobs.set(number,job);emit();
    job.promise=processEpisode(episode,job,settings).then(errors=>{if(!job.cancelled)notice=errors.length?errors[0]:`第 ${number} 集已有清单分发完成`;return errors;}).finally(()=>{if(jobs.get(number)===job)jobs.delete(number);emit();});
    return job.promise;
   },
@@ -159,13 +168,14 @@ export function getArtDistributionController(options){
 // started distribution work for the project.
 export async function runArtAnalysisPipeline(args){
  const {project,api,store,profile,job={},accountId='',onProgress}=args;
- const errors=[],downstream=new Set();let pausedEpisode,pausedReason,checkpointError;
+ const errors=[],downstream=new Set(),pendingAssociations=new Map();let pausedEpisode,pausedReason,checkpointError;
  const pause=(number,message)=>{
   if(job.cancelled||pausedEpisode&&number>=pausedEpisode)return;
   pausedEpisode=number;pausedReason=message;job.error='分析暂停 · '+message;onProgress?.();
  };
  job.activeEpisodes||=[];job.taskIds||=[];
  const control=getArtDistributionController({...args,projectId:project.id});await control.activate();
+ const versionUnchanged=control.versionFence();
  await store.setAnalysisRun({status:'running',updatedAt:Date.now(),modelDriven:true});
  let episodes=analysisEpisodes(project.episodes,args.targetEpisodeNumbers).sort((a,b)=>a.episodeNumber-b.episodeNumber);
  if(!args.targetEpisodeNumbers?.length&&store.snapshot().workflow==='guided'&&!args.detailsOnly){const next=artWorkflowState(store.snapshot(),project);episodes=next.phase==='generate'?episodes.filter(e=>e.episodeNumber===next.episodeNumber):[];}
@@ -197,7 +207,8 @@ export async function runArtAnalysisPipeline(args){
   job.activeEpisodes.push(number);onProgress?.();
   const task=control.enqueueEpisode(episode,{...args,onModelFailure:error=>{
    terminalError=error;pause(number,`第 ${number} 集：${error.message}`);
-  },prepareVoices:args.prepareVoices??(!args.detailsOnly&&!args.focusItem)}).then(async result=>{
+  },onAssociationPending:(entry,error)=>pendingAssociations.set(entry.id,`${entry.label} 提示词：${error.message}`),
+   prepareVoices:args.prepareVoices??(!args.detailsOnly&&!args.focusItem)}).then(async result=>{
    errors.push(...result);
    if(job.cancelled)return;
    if(terminalError||record.analysisIncomplete&&!args.detailsOnly&&!args.mapOnly&&!args.focusItem){
@@ -220,12 +231,13 @@ export async function runArtAnalysisPipeline(args){
  }
  await Promise.all(downstream);
  if(checkpointError)throw checkpointError;
- if(!job.cancelled&&!pausedEpisode)errors.push(...await control.autoAssociate({isStopped:()=>job.cancelled}));
+ if(!job.cancelled&&!versionUnchanged())errors.push('提示词来源版本已变化，请继续未完成的关联');
+ if(!job.cancelled&&!pausedEpisode&&!pendingAssociations.size&&versionUnchanged())errors.push(...await control.autoAssociate({isStopped:()=>job.cancelled||!versionUnchanged()}));
  let automaticPublication;
- if(!job.cancelled&&!pausedEpisode&&store.snapshot().workflow==='auto-publish'&&!args.targetEpisodeNumbers?.length&&!args.mapOnly&&!args.detailsOnly&&!args.focusItem){
-  const guard=()=>{if(job.cancelled||store.snapshot().workflow!=='auto-publish'||control.status().paused)throw Error('自动发布已停止');};
+ if(!job.cancelled&&!pausedEpisode&&!pendingAssociations.size&&versionUnchanged()&&store.snapshot().workflow==='auto-publish'&&!args.targetEpisodeNumbers?.length&&!args.mapOnly&&!args.detailsOnly&&!args.focusItem){
+  const guard=()=>{if(job.cancelled||!versionUnchanged()||store.snapshot().workflow!=='auto-publish'||control.status().paused)throw Error('自动发布已停止');};
   try{
-   const service=getPromptDistributionService({api,projectId:project.id,accountId,getContext:()=>({project,ledger:store.snapshot(),assets:args.existingAssets||[]}),onSaved:args.onBindingSaved,onPublished:args.onPublished});
+   const service=getPromptDistributionService({api,projectId:project.id,accountId,onPublished:args.onPublished});
    automaticPublication=await automaticallyPublishPrompts({api,projectId:project.id,accountId,service,store,guard});
    if(!automaticPublication.remaining&&!automaticPublication.problems.length&&!automaticPublication.failures.length){job.notice=`全剧 ${automaticPublication.published} 条提示词已自动核实发布`;errors.length=0;}
    else errors.push(...automaticPublication.failures,...automaticPublication.problems);
@@ -236,8 +248,9 @@ export async function runArtAnalysisPipeline(args){
  if(!job.cancelled&&workflow.phase==='generate'&&!errors.length){
   pausedEpisode=workflow.episodeNumber;pausedReason=workflow.message;errors.push(pausedReason);
  }
+ if(!pausedReason&&pendingAssociations.size&&!job.cancelled)errors.unshift(...pendingAssociations.values());
  if(pausedReason){const index=errors.indexOf(pausedReason);if(index>=0)errors.splice(index,1);errors.unshift(pausedReason);}
- await store.setAnalysisRun({status:job.cancelled?'stopped':errors.length?'paused':workflow.phase==='review'?'awaiting-review':'complete',
+ await store.setAnalysisRun({status:job.cancelled?'stopped':pausedEpisode?'paused':errors.length?'pending':workflow.phase==='review'?'awaiting-review':'complete',
   error:errors[0]||'',episodeNumber:pausedEpisode||null,updatedAt:Date.now(),modelDriven:true});
- return {...summarizeArtReview(store.snapshot(),project),automaticPublication,pausedEpisode,errors:[...new Set(errors)]};
+ return {...summarizeArtReview(store.snapshot(),project),automaticPublication,pausedEpisode,associationPending:!job.cancelled&&(pendingAssociations.size>0||!versionUnchanged()),errors:[...new Set(errors)]};
 }

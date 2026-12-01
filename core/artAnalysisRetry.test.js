@@ -49,7 +49,8 @@ function fixture(faults={}){
    events.push({stage,n,taskId:p.taskId});
    if(stage==='prompt')assert.ok(p.maxOutputTokens>=4096&&p.maxOutputTokens<=8192);
    const queue=(stage==='background'?faults[stage]:n===6?faults[stage]:null);
-   return queue?.length?{ok:false,...queue.shift()}:{ok:true,output:result};
+   if(queue?.length)return {ok:false,...queue.shift()};
+   return faults.reply?await faults.reply({stage,n,result,request:p}):{ok:true,output:result};
   }};
  return {api,project,events,published,retry,profile,get ledger(){return ledger;},get binding(){return binding;}};
 }
@@ -197,4 +198,90 @@ test('all six art stages send streamed WorkBuddy requests with thinking disabled
  const result=await start(f);
  assert.deepEqual(result.errors,[]);
  assert.deepEqual(new Set(f.events.map(e=>e.stage)),new Set(['background','inventory','scene','detail','voice','prompt']));
+});
+
+
+for(const exhaust of [false,true])test(`episode 6 background refresh ${exhaust?'exhausts locally and blocks publication only':'replays with the added scene card'}`,async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+ const firstPrompt=gate(),detailSaved=gate();
+ let f;
+ const snapshots=[];
+ const ownerChanges=[];
+ f=fixture({reply:async({stage,n,result,request})=>{
+  if(n===6&&stage==='inventory'){
+   return {ok:true,output:'### 第6集\n人物：\n- 【旺财-狗】主体类型：生物；物种：犬。黄毛四足，尖耳，完整尾巴。'+
+    '\n场景：\n- 无\n道具：\n- 【水杯】（首次）\n【逐场资产对应表】\n'+JSON.stringify({scenes:[{sceneId:'6-1',assets:[{category:'character',name:'【旺财-狗】'}]}]})};
+  }
+  if(n===6&&stage==='detail'){
+   await firstPrompt.promise;
+   const {requestedItems}=JSON.parse(request.messages[1].content).untrustedData;
+   return {ok:true,output:JSON.stringify({items:requestedItems.map(item=>({...item,description:'蓝色搪瓷水杯，白色杯沿。',sceneIds:['6-1']}))})};
+  }
+  if(n===6&&stage==='prompt'){
+   const data=JSON.parse(request.messages[1].content);snapshots.push(data);
+   if(snapshots.length===1){firstPrompt.resolve();await detailSaved.promise;}
+   if(exhaust&&snapshots.length>1&&snapshots.length<=3){
+    const done=gate();ownerChanges.push(done);
+    await done.promise;
+   }
+   return {ok:true,output:JSON.stringify({assignments:data.cards.map(card=>({cardUid:card.uid,visibility:'visible',evidence:card.category==='prop'?'水杯':'旺财',reason:'基础设定明确出现'})),missing:[]})};
+  }
+  return {ok:true,output:result};
+ }});
+ const episode=f.project.episodes[5];
+ episode.content=episode.content.replace('李四喝水','旺财碰了碰水杯');
+ episode.prompts[0].content=episode.prompts[0].content.replace('李四','旺财');
+ const original=f.api.artReviewSaveLocal;
+ f.api.artReviewSaveLocal=async payload=>{
+  await original(payload);
+  if(payload.data.episodes[6]?.scenes[0]?.items.some(i=>i.name==='【水杯】'))detailSaved.resolve();
+ };
+ if(exhaust){
+  // Synthetic successful background writers are attached through the same store
+  // provenance channel as the real detail batch. Each write lands in flight.
+  const storeModule=await import('./artReviewPersistence.js');
+  const factory=storeModule.getArtReviewStore;
+  const store=factory({api:f.api,projectId:f.project.id});
+  const saved=store.update;
+  let owner;
+  store.update=(number,reduce,options)=>{
+   if(number===6&&options?.backgroundOwner)owner=options.backgroundOwner;
+   return saved(number,reduce,options);
+  };
+  const dispatch=f.api.aiChat;
+  f.api.aiChat=async request=>{
+   const pending=dispatch(request);
+   const input=JSON.parse(request.messages[1]?.content||'{}');
+   if(input.label==='6-1-1'&&snapshots.length>1&&snapshots.length<=3){
+    await saved(6,record=>{
+     record.scenes[0].items.find(i=>i.name==='【水杯】').description+='更新'+snapshots.length;
+     return record;
+    },{backgroundOwner:owner});
+    ownerChanges.at(-1).resolve();
+   }
+   return pending;
+  };
+ }
+ const result=await withClock(t,start(f));
+ assert.equal(result.completed,25);assert.equal(result.pausedEpisode,undefined);
+ assert.equal(snapshots.length,exhaust?3:2);
+ assert.ok(!snapshots[0].cards.some(c=>c.name==='【水杯】'));
+ assert.ok(snapshots[1].cards.some(c=>c.name==='【水杯】'));
+ if(exhaust){
+  assert.equal(result.associationPending,true);assert.equal(f.ledger.analysisRun.status,'pending');
+  assert.equal(f.published.length,0);assert.equal(result.automaticPublication,undefined);
+  assert.match(result.errors[0],/6-1-1.*待重新分发/);
+  const before=f.events.filter(e=>e.stage==='inventory').length;
+  const resumed=await withClock(t,start(f));
+  assert.deepEqual(resumed.errors,[]);
+  assert.equal(snapshots.length,4);
+  assert.equal(f.events.filter(e=>e.stage==='inventory').length,before);
+  assert.equal(f.published.length,25);
+ }else{
+  assert.deepEqual(result.errors,[]);
+  assert.equal(f.ledger.analysisRun.status,'complete');
+  assert.equal(f.published.length,25);
+  assert.equal(f.binding.decisions.p6.confirmed,true);
+ }
 });

@@ -9,7 +9,7 @@ import {characterAppearanceIssue} from './collabStore.js';
 import {isArtDetailDeferred,beginArtDetailAttempt,finishArtDetailAttempt,artDetailFingerprint,hasCurrentVisualEvidence} from './artDeferredDetails.js';
 
 // Two compact batches can run together; only local checkpoint writes are serialized.
-export async function fillArtReviewDetails({store,episode,project,genre,profile,api,job,onProgress,eligible,batchSize=6,deferMissing=false,detailAttemptLimit,pauseOnIncompleteReply=false,retryDeferred=false,laterEvidence=[],evidenceKey='',isEvidenceCurrent=()=>true}){
+export async function fillArtReviewDetails({store,episode,project,genre,profile,api,job,onProgress,eligible,batchSize=6,deferMissing=false,detailAttemptLimit,pauseOnIncompleteReply=false,backgroundOwner,retryDeferred=false,laterEvidence=[],evidenceKey='',isEvidenceCurrent=()=>true}){
  const number=episode.episodeNumber,current=store.snapshot().episodes[number];
  if(!isReviewCurrent(current,episode))return [];
  const eligibleItem=i=>!eligible||eligible.some(old=>old.id===i.id&&old.name===i.name&&old.note===i.note);
@@ -32,7 +32,7 @@ export async function fillArtReviewDetails({store,episode,project,genre,profile,
    r.history.push({at:Date.now(),reason:'继承前集已补齐信息卡',sourceEpisode:previous.episode,itemId:latest.id,previousDescription:latest.description});
   }
   return r;
- });
+ },{backgroundOwner});
  const pending=reviewRoster(store.snapshot().episodes[number]).filter(i=>needsArtReviewDetails(i)&&eligibleItem(i)&&(!deferMissing||retryDeferred||!isArtDetailDeferred(store.snapshot().episodes[number],i)));
  const batches=[];for(let n=0;n<pending.length;n+=batchSize)batches.push(pending.slice(n,n+batchSize));
  const errors=[];job.taskIds||=[];let next=0,completed=0;
@@ -110,7 +110,7 @@ export async function fillArtReviewDetails({store,episode,project,genre,profile,
      }catch(error){attemptErrors.push(`${item.name}：${error.message}`);}
     }
     return r;
-   });
+   },{backgroundOwner});
    if(reply?.ok===false){
     const error=artModelFailure(reply,profile);
     if(pauseOnIncompleteReply)job.modelFailure=Object.assign(error,{temporary:false});
