@@ -21,6 +21,7 @@ const guard = (value) => (value === null || value === undefined ? null : value);
 const COLLAB_SENTINEL = '[COLLAB_PROJECT]';
 const DIRECTOR_SENTINEL = '[DIRECTOR_PROJECT]';
 const ordinaryCollab = row => Boolean(row && !isPendingLocalShare(row) && !String(row.genre || '').includes(DIRECTOR_SENTINEL));
+const recycled=row=>Boolean(row?.deleted_at||String(row?.genre||'').includes('[RECYCLE_UNTIL:'));
 const LOCK_SENTINEL = '[PROJECT_LOCKED]';
 const recycleUntil = (genre) => (String(genre || '').match(/\[RECYCLE_UNTIL:([^\]]+)\]/) || [])[1] || '';
 const collabSource = (genre) => (String(genre || '').match(/\[COLLAB_SOURCE:([^\]]+)\]/) || [])[1] || '';
@@ -34,7 +35,9 @@ function present(row, myRole) {
   const legacyPurge = recycleUntil(row.genre);
   const marked = String(row.genre||'').includes('[RECYCLE_UNTIL:');
   const parseDate = value => value ? new Date(value).getTime() : NaN;
-  const purgeTime = parseDate(row.purge_after ?? legacyPurge);
+  const removedAt=parseDate(row.deleted_at);
+  const explicit=parseDate(row.purge_after ?? legacyPurge);
+  const purgeTime=Number.isFinite(explicit)?explicit:removedAt+3*86400000;
   const legacyDeleted = purgeTime - 3 * 86400000;
   return {
     ...fields,
@@ -45,7 +48,7 @@ function present(row, myRole) {
     // 客户端靠 deleted_at 显示“恢复项目”，靠 purge_after 显示到期时间。
     deleted_at: Number.isFinite(parseDate(row.deleted_at)) ? row.deleted_at
       : marked ? new Date(Number.isFinite(legacyDeleted) && Math.abs(legacyDeleted) <= 8.64e15 ? legacyDeleted : 0).toISOString() : null,
-    purge_after: Number.isFinite(purgeTime) ? row.purge_after || legacyPurge : null,
+    purge_after: Number.isFinite(purgeTime) ? new Date(purgeTime).toISOString() : null,
     myRole,
   };
 }
@@ -76,14 +79,14 @@ function storyboardReceipt(row,payload) {
 async function handleAction(action, payload, user, repo, signer = null, imagePreview = null, {readOnly=false} = {}) {
   if (!user) return { status: 401, body: { error: '请先登录账号' } };
   const projectId = payload.projectId || payload.id;
-  if (action === 'project-restore' && (typeof projectId !== 'string' || !projectId.trim())) {
+  if (['project-restore','project-purge'].includes(action) && (typeof projectId !== 'string' || !projectId.trim())) {
     return {status:400,body:{error:'缺少要恢复的项目编号'}};
   }
   const producer = user.is_producer === true || user.is_admin === true;
 
   if (action === 'producer-status') return ok({ isProducer: producer });
 
-  const COLLAB_ACTIONS = ['project-get','project-update','project-delete','project-restore','project-lock','project-link-director','stats-get',
+  const COLLAB_ACTIONS = ['project-get','project-update','project-delete','project-restore','project-purge','project-lock','project-link-director','stats-get',
     'episode-identity-resolve','art-episode-append','analysis-publish','prompt-binding-save','art-review-save','art-review-publish','storyboard-patch','assets-list','asset-create','asset-update','asset-reference-image-preference','asset-image-record','asset-image-url','asset-image-delete','asset-images-clear',
     'tasks-list','task-assign','task-update','task-delete','messages-list','message-send'];
   let collabRow;
@@ -92,7 +95,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     collabRow=action==='asset-image-url'&&repo.getAssetImageProjectAccess
       ? await repo.getAssetImageProjectAccess(projectId,user.id)
       : await (repo.getProjectAccess || repo.getProject).call(repo,projectId,user.id);
-    if(!ordinaryCollab(collabRow))return action==='project-get'?NOT_FOUND:DENY;
+    if(!ordinaryCollab(collabRow)||recycled(collabRow)&&collabRow.owner_id!==user.id)return action==='project-get'?NOT_FOUND:DENY;
   }
 
   // Ordinary writes fail closed. Restore may reactivate a recycled project;
@@ -139,6 +142,12 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     }
   }
 
+  if (action === 'project-purge') {
+    if(collabRow.owner_id!==user.id||!recycled(collabRow))return DENY;
+    const removed=await repo.purgeProject(projectId,user.id);
+    return removed?ok({ok:true}):DENY;
+  }
+
   // ---- 协作项目 ----
   if (action === 'project-create') {
     try {
@@ -150,7 +159,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     // 只返回“协作项目”（非导演文档）；含回收站中的项目，客户端据 deleted_at 显示恢复入口。
     const rows = (await repo.listProjects(user.id, {summary:payload.summary===true})) || [];
     const collabOnly = rows.filter((row) => !String(row.genre || '').includes(DIRECTOR_SENTINEL) && !String(row.genre || '').includes('[LOCAL_SHARE_PENDING:'));
-    const projects = await Promise.all(collabOnly.map((row) => attachRole(row, user, repo))).then(rows=>rows.filter(Boolean));
+    const projects = await Promise.all(collabOnly.map((row) => attachRole(row, user, repo))).then(rows=>rows.filter(row=>row&&(!row.deleted_at||row.owner_id===user.id)));
     return ok(payload.summary ? projects.map(({script, episodes, analysis_output, analysis_progress, episode_count, ...row}) => ({
       ...row, episodeCount: episode_count ?? (Array.isArray(episodes) ? episodes.length : 0),
     })) : projects);
@@ -172,7 +181,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     return receipt?ok(receipt):NOT_FOUND;
   }
   if (action === 'project-get') {
-    try {const r = !readOnly && repo.refreshDirectorPrompts ? await repo.refreshDirectorPrompts(projectId,user.id) : await repo.getProject(projectId, user.id); const result=ordinaryCollab(r)&&await attachRole(r,user,repo);return result?ok(result):NOT_FOUND;}
+    try {const r = !readOnly && repo.refreshDirectorPrompts ? await repo.refreshDirectorPrompts(projectId,user.id) : await repo.getProject(projectId, user.id); const result=ordinaryCollab(r)&&(!recycled(r)||r.owner_id===user.id)&&await attachRole(r,user,repo);return result?ok(result):NOT_FOUND;}
     catch(error){if(error.status)return {status:error.status,body:{error:error.message}};throw error;}
   }
   if (action === 'episode-identity-resolve') {
@@ -213,11 +222,11 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
   if (action === 'storyboard-patch') {
     if(await repo.isProjectLocked(projectId))return LOCKED;
     const role=await roleOf(projectId,user,repo);
-    if(!(payload.operation==='publish'?['producer','artist','artist_collaborator']:['producer','collaborator','artist_collaborator']).includes(role))return DENY;
+    if(!(['publish','publish-partial'].includes(payload.operation)?['producer','artist','artist_collaborator']:['producer','collaborator','artist_collaborator']).includes(role))return DENY;
     try{
       const saved=await repo.patchStoryboard(projectId,payload,user.id);
       if(!saved)return DENY;
-      if(payload.ackOnly===true&&payload.operation==='publish')return ok({id:saved.id,publicationReceipt:{publicationId:payload.publicationId,episodeNumber:payload.episodeNumber,sceneIds:payload.sceneIds,updatedAt:saved.updated_at}});
+      if(payload.ackOnly===true&&['publish','publish-partial'].includes(payload.operation))return ok({id:saved.id,publicationReceipt:{publicationId:payload.publicationId,episodeNumber:payload.episodeNumber,sceneIds:payload.sceneIds,updatedAt:saved.updated_at}});
       if(payload.ackOnly===true&&!payload.operation){
         const receipt=storyboardReceipt(saved,payload);
         return receipt?ok(receipt):NOT_FOUND;
@@ -252,10 +261,12 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
   if (action === 'project-delete') { const r = guard(await repo.softDeleteProject(projectId, user.id)); return r ? ok({ ok: true, purgeAfter: r.purge_after }) : DENY; }
   if (action === 'project-restore') {
     if(collabRow.owner_id!==user.id)return DENY;
-    if(sourceProtection(collabRow)==='expired')return {status:410,body:{error:'云端三天恢复期已到期',code:'RECYCLE_EXPIRED'}};
+    if(!recycled(collabRow))return {status:409,body:{error:'项目不在回收站'}};
+    const expired=()=>sourceProtection(collabRow)==='expired'||Date.parse(present(collabRow,'producer').purge_after)<=Date.now();
+    if(expired())return {status:410,body:{error:'云端三天恢复期已到期',code:'RECYCLE_EXPIRED'}};
     const r=guard(await repo.restoreProject(projectId,user.id));
     if(r)return ok({ok:true});
-    if(sourceProtection(collabRow)==='expired')return {status:410,body:{error:'云端三天恢复期已到期',code:'RECYCLE_EXPIRED'}};
+    if(expired())return {status:410,body:{error:'云端三天恢复期已到期',code:'RECYCLE_EXPIRED'}};
     return {status:409,body:{error:'关联导演源已不可用或无权访问，项目尚未恢复，请核对源项目和权限',code:'DIRECTOR_SOURCE_UNAVAILABLE'}};
   }
   if (action === 'project-lock') { const r = guard(await repo.setProjectLocked(projectId, payload.locked !== false, user.id)); return r ? ok({ ok: true }) : DENY; }

@@ -7,7 +7,7 @@ import './temporary-references.css';
 import {initializeClientDistribution} from '../core/clientDistribution.js';
 import {migrateDirectorReplies,retireDirectorReplies} from '../core/directorLegacyReplies.js';
 import {ProjectRecycleBin} from './components/ProjectRecycleBin.jsx';
-import {cleanupRecycle} from '../core/projectRecycle.js';
+import {cleanupRecycle,recycleState} from '../core/projectRecycle.js';
 import {commitDirectoryChange} from '../core/dataDirectoryCommit.js';
 import {beginAssetImageDirectorySwitch,finishAssetImageDirectorySwitch,pauseAssetImageBatches,revokeAssetImageActivities} from '../core/assetImageActivity.js';
 import {createPortal} from 'react-dom';
@@ -450,6 +450,12 @@ function App() {
   }, [initialized]);
 
   useEffect(()=>{if(!initialized)return;const check=()=>setState(s=>cleanupRecycle(s));check();const timer=setInterval(check,60*60*1000);return()=>clearInterval(timer);},[initialized,setState]);
+  const {automatic:trashAutomatic,retentionDays:trashDays}=recycleState(state).policy;
+  useEffect(()=>{
+    if(!initialized||!account?.id||!api.collabCleanupRecycle)return;
+    const check=()=>void api.collabCleanupRecycle({accountId:account.id,policy:{automatic:trashAutomatic,retentionDays:trashDays}}).catch(()=>{});
+    check();const timer=setInterval(check,60*60*1000);return()=>clearInterval(timer);
+  },[initialized,account?.id,dataDirectory,directoryEpoch,trashAutomatic,trashDays]);
 
   // 角色选择
   const enterRole = (r) => {
@@ -567,7 +573,7 @@ function App() {
         {(visitedWorkspaces.skills||nav==='skills')&&<WorkspacePresence active={!!role&&nav==='skills'}><SkillLibrary state={state} setState={setState}/></WorkspacePresence>}
         {(visitedWorkspaces.apis||nav==='apis')&&<WorkspacePresence active={!!role&&nav==='apis'}><ApiLibrary state={state} setState={setState}/></WorkspacePresence>}
         {!!role&&nav==='winai'&&<WinAIWorkspace key={account?.id} account={account}/>}
-        {(visitedWorkspaces.recycle||nav==='recycle')&&<WorkspacePresence active={!!role&&nav==='recycle'}><SaveStatusOutlet store={saveStatus}>{status=><ProjectRecycleBin state={state} setState={setState} saveStatus={status} onNavigate={setNav}/>}</SaveStatusOutlet></WorkspacePresence>}
+        {(visitedWorkspaces.recycle||nav==='recycle')&&<WorkspacePresence active={!!role&&nav==='recycle'}><SaveStatusOutlet store={saveStatus}>{status=><ProjectRecycleBin key={JSON.stringify([account?.id,dataDirectory,directoryEpoch])} api={api} account={account} active={nav==='recycle'} state={state} setState={setState} saveStatus={status} onNavigate={setNav}/>}</SaveStatusOutlet></WorkspacePresence>}
         {(visitedWorkspaces.settings||nav==='settings')&&<WorkspacePresence active={!!role&&nav==='settings'}><SettingsPage state={state} setState={setState} getState={getState} beforeSelectDataDir={quickGeneration.prepareDirectorySwitch} afterSelectDataDir={quickGeneration.finishDirectorySwitch} onDataDirectoryChange={setDataDirectory}/></WorkspacePresence>}
         {account?.isAdmin && (visitedWorkspaces.admin || nav === 'admin') && <WorkspacePresence active={!!role&&nav==='admin'}><AdminPanel key={account.id} account={account} active={!!role&&nav==='admin'}/></WorkspacePresence>}
         {(visitedWorkspaces.generation || nav === 'generation') && <WorkspacePresence active={!!role&&nav==='generation'}><GenerationWorkspace key={account?.id} state={state} setState={setState} getState={getState} saveLocal={saveLocal} api={api} account={account} /></WorkspacePresence>}

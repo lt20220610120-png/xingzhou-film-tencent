@@ -135,7 +135,8 @@ function createRepository(databaseUrl, deps = {}) {
       const sql = 'select '+fields+',m.role as viewer_role from ('+
         'select id from collab_projects where owner_id=$1 union select project_id from collab_members where user_id=$1'+
         ') accessible join collab_projects p on p.id=accessible.id left join collab_members m on m.project_id=p.id and m.user_id=$1 '+
-        `where (p.purge_after is null or p.purge_after > now()) and position('[DIRECTOR_PROJECT]' in coalesce(p.genre,''))=0 and ${VISIBLE_PROJECT_SQL} order by p.updated_at desc`;
+        `where (coalesce(p.purge_after,p.deleted_at+interval '3 days') is null or coalesce(p.purge_after,p.deleted_at+interval '3 days') > now())
+        and (p.owner_id=$1 or (p.deleted_at is null and coalesce(p.genre,'') not like '%[RECYCLE_UNTIL:%')) and position('[DIRECTOR_PROJECT]' in coalesce(p.genre,''))=0 and ${VISIBLE_PROJECT_SQL} order by p.updated_at desc`;
       const r = await pool.query(sql, [uid]);
       return r.rows;
     },

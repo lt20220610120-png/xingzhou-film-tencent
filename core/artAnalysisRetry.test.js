@@ -81,7 +81,7 @@ test('25 episodes automatically recover six independent model stages and publish
  assert.equal(f.ledger.analysisRun.status,'complete');
  assert.equal(result.completed,25);
  assert.equal(result.automaticPublication.published,25);
- assert.equal(f.published.length,25);
+ assert.equal(new Set(f.published).size,25);
  assert.ok(f.binding.decisions.p6.confirmed);
  assert.equal(f.ledger.episodes[6].detailDeferrals[reviewItemId(f)].attempts,1);
  for(const [stage,retries] of Object.entries({background:2,inventory:3,scene:2,detail:1,voice:1,prompt:2})){
@@ -271,18 +271,18 @@ for(const exhaust of [false,true])test(`episode 6 background refresh ${exhaust?'
  assert.ok(snapshots[1].cards.some(c=>c.name==='【水杯】'));
  if(exhaust){
   assert.equal(result.associationPending,true);assert.equal(f.ledger.analysisRun.status,'pending');
-  assert.equal(f.published.length,0);assert.equal(result.automaticPublication,undefined);
+  assert.equal(f.published.length,24);assert.equal(result.automaticPublication.remaining,1);
   assert.match(result.errors[0],/6-1-1.*待重新分发/);
   const before=f.events.filter(e=>e.stage==='inventory').length;
   const resumed=await withClock(t,start(f));
   assert.deepEqual(resumed.errors,[]);
   assert.equal(snapshots.length,4);
   assert.equal(f.events.filter(e=>e.stage==='inventory').length,before);
-  assert.equal(f.published.length,25);
+  assert.equal(new Set(f.published).size,25);
  }else{
   assert.deepEqual(result.errors,[]);
   assert.equal(f.ledger.analysisRun.status,'complete');
-  assert.equal(f.published.length,25);
+  assert.equal(new Set(f.published).size,25);
   assert.equal(f.binding.decisions.p6.confirmed,true);
  }
 });
@@ -307,7 +307,7 @@ for(const kind of ['voice','scene','prompt'])test(`episode 4 ${kind} validation 
  assert.equal(result.pausedEpisode,undefined);
  assert.equal(f.ledger.analysisRun.status,'pending');
  assert.ok(f.ledger.analysisRun.errors.some(error=>/第 4 集|4-1/.test(error)));
- assert.equal(f.published.length,0);
+ assert.equal(f.published.length,kind==='prompt'?24:25);
  assert.equal(f.events.filter(row=>row.stage===kind&&row.n===4).length,kind==='prompt'?1:2);
  if(kind==='voice'){
   assert.ok(f.ledger.episodes[4].voiceError);
@@ -331,7 +331,7 @@ test('continuing a failed voice read preserves visual bindings and fills only so
  episode.prompts[0].content+='\n【连续台词】\nD01｜李四｜现场对白｜分镜01：『'+quote+'』';
  episode.prompts.push({id:'p4-no-speech',label:'4-1-2',content:episode.prompts[0].content.split('【连续台词】')[0]});
  const pending=await withClock(t,start(f));assert.equal(pending.analysisRun.status,'pending');
- assert.ok(f.ledger.episodes[4].voiceError);assert.equal(f.published.length,0);
+ assert.ok(f.ledger.episodes[4].voiceError);assert.equal(f.published.length,26);
  const before=f.events.length;
  const saved=f.binding,prior=saved.decisions.p4;
  assert.ok(prior&&!prior.speakers?.length);
@@ -344,7 +344,7 @@ test('continuing a failed voice read preserves visual bindings and fills only so
  assert.equal(f.binding.decisions.p4.needs.find(need=>need.cardUid).locked,true);
  assert.deepEqual(f.binding.decisions.p4.speakers.map(row=>row.voiceUid),['voice:李四']);
  assert.deepEqual(f.binding.decisions['p4-no-speech'].speakers,[]);
- assert.equal(f.published.length,26);
+ assert.equal(new Set(f.published).size,26);
 });
 
 for(const truncated of [false,true])test(`detail batch ${truncated?'unparseable truncation':'five verified cards'} remains local`,async t=>{
@@ -366,7 +366,7 @@ for(const truncated of [false,true])test(`detail batch ${truncated?'unparseable 
  }});
  const outcome=await withClock(t,start(f)),record=f.ledger.episodes[4];
  assert.equal(outcome.completed,25);assert.equal(outcome.analysisRun.status,'pending');
- assert.equal(f.published.length,0);
+ assert.equal(new Set(f.published).size,25);
  const props=record.roster.filter(item=>item.category==='prop');
  assert.equal(props.length,6);
  assert.equal(props.filter(item=>item.ready).length,truncated?0:5);
@@ -429,7 +429,7 @@ test('a single scene validation defect is corrected locally without changing oth
  }});
  const result=await withClock(t,start(f));
  assert.equal(corrections,2);assert.deepEqual(result.errors,[]);
- assert.equal(result.analysisRun.status,'complete');assert.equal(f.published.length,25);
+ assert.equal(result.analysisRun.status,'complete');assert.equal(new Set(f.published).size,25);
 });
 
 test('guided review and user stop have the same normal state when restored',async t=>{
@@ -447,4 +447,43 @@ test('guided review and user stop have the same normal state when restored',asyn
  assert.equal(stopped.analysisRun.status,'stopped');
  assert.match(artAnalysisRunView(stopped,JSON.parse(JSON.stringify(f.ledger.analysisRun))).notice,/分析已停止/);
  assert.equal(artAnalysisRunView(stopped,f.ledger.analysisRun).error,'');
+});
+
+test('102 prompts publish the ready 73 and 29 interrupted prompts resume with live downstream counts',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const blocked=new Set(),notices=[];let recovered=false;
+ const f=fixture({reply:payload=>{
+  const {stage,n,result,request}=payload;
+  if(stage==='prompt'&&!recovered&&blocked.has(JSON.parse(request.messages[1].content).label))
+   return {ok:false,code:'OUTPUT_TRUNCATED',error:'模拟单条未完成'};
+  if(stage==='voice'&&n===1){
+   const speakers=['甲一','甲二','甲三','甲四','甲五'].map((name,i)=>({name,quote:i<4?'我来了。':'虚构台词',evidence:name+'：我来了。',kind:'dialogue',language:'Chinese',ageStage:'default'}));
+   return {ok:true,output:JSON.stringify({scenes:[{sceneId:'1-1',speakers}]})};
+  }
+  return {ok:true,output:result};
+ }});
+ const example=f.project.episodes[0].prompts[0];
+ for(let n=26;n<=30;n++)f.project.episodes.push({id:'ep'+n,episodeNumber:n,title:'第'+n+'集',content:n+'-1 客厅 日 内\n张三喝水。',prompts:[{...example,id:'p'+n,label:n+'-1-1'}]});
+ f.project.episodes[0].content+='\n'+['甲一','甲二','甲三','甲四','甲五'].map(name=>name+'：我来了。').join('\n');
+ for(const episode of f.project.episodes){
+  const n=episode.episodeNumber;
+  for(let i=2;i<=(n<=12?4:3);i++)episode.prompts.push({...episode.prompts[0],id:`p${n}-${i}`,label:`${n}-1-${i}`});
+  for(const prompt of episode.prompts.slice(1))if(blocked.size<29)blocked.add(prompt.label);
+ }
+ const first=await withClock(t,start(f));
+ assert.equal(first.completed,30);assert.equal(first.automaticPublication.remaining,29);
+ assert.equal(new Set(f.published).size,73);assert.ok(![...blocked].some(label=>f.published.includes(label)));
+ assert.equal(f.ledger.episodes[1].voiceAnalysis.scenes[0].speakers.length,4);
+ assert.equal(f.ledger.episodes[1].voiceAnalysis.issues.length,1);
+ assert.ok(f.published.includes('1-1-1'));recovered=true;
+ f.events.length=0;
+ const job={};
+ const next=await withClock(t,runContinuousArtAnalysis({project:f.project,api:f.api,profile:f.profile,pipeline:true,job,
+  onProgress:()=>notices.push(job.stageNotice||job.notice)}));
+ assert.equal(next.automaticPublication.remaining,0);
+ assert.equal(new Set(f.published).size,102);
+ assert.equal(f.events.length,29);
+ assert.ok(f.events.every(row=>row.stage==='prompt'));
+ assert.ok(notices.some(notice=>/已关联 0\//.test(notice)));
+ assert.ok(notices.some(notice=>/已关联 [1-9]/.test(notice)));
 });

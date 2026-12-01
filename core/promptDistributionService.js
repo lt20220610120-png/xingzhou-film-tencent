@@ -62,9 +62,9 @@ export function createPromptDistributionService({api,projectId,accountId,getCont
   invalidateVersionSelection(){viewVersionEpoch++;},
   versionFence(){const initial=viewVersionEpoch;return ()=>initial===viewVersionEpoch;},
   focusScene(sceneId=''){focusedSceneId=sceneId;lane.reprioritize();modelQueue.notify();},
-  async publishStoryboards(state,entries){
+  async publishStoryboards(state,entries,options){
    if(!api.collabPatchStoryboard)return;
-   const project=await api.collabPatchStoryboard({projectId,ackOnly:true,...storyboardPublicationPayload(state.snapshot,state.decisions,entries)});
+   const project=await api.collabPatchStoryboard({projectId,ackOnly:true,...storyboardPublicationPayload(state.snapshot,state.decisions,entries,options)});
    if(!project?.publicationReceipt)publishedListener?.(project);
   },
   async withSceneMaintenance(sceneId,fn){

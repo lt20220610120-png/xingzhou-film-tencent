@@ -16,6 +16,17 @@ const {matchesMediaReference}=require('./reference-upload-guard.cjs');
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const accountFolder = id => createHash('sha256').update(String(id)).digest('hex');
 const time = () => new Date().toISOString();
+const defaultTrashPolicy={automatic:true,retentionDays:3};
+function trashPolicy(value=defaultTrashPolicy){
+ if(typeof value?.automatic!=='boolean'||!Number.isInteger(value.retentionDays)||value.retentionDays<1||value.retentionDays>365)throw error('保留时间需要 1—365 天');
+ return value;
+}
+function deletedDates(value,policy){
+ const parsed=Date.parse(value);
+ const deleted=Number.isFinite(parsed)&&parsed>=Date.UTC(2000,0,1)?parsed:Date.now();
+ return {deleted_at:new Date(deleted).toISOString(),purge_after:policy.automatic?new Date(deleted+policy.retentionDays*86400000).toISOString():null};
+}
+
 const {COLLAB_MEMBER}=require('../cloud-backend/shared/collab-access.cjs');
 const categories = new Set(['character', 'scene', 'prop']);
 const error = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -212,6 +223,39 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
       if(record.removedMedia?.length)await cleanRemovedMedia(record,current);
       return result;
     });
+  }
+  async function purgeLocal(current,record){
+    const id=record.project.id;
+    if(!record.project.deleted_at||record.share?.committing||projectBusy(id))throw error('项目不在回收站，或仍有任务正在运行',409);
+    assertScope(current,true);
+    await fs.unlink(file(current,id));
+    const cache=presenceFor(current);
+    cache.epoch++;cache.any=null;cache.projects.delete(id);
+    record.removedMedia=record.media||[];
+    await cleanRemovedMedia({...record,project:{id},assets:[],media:[],messages:[],tasks:[]},current);
+    return {ok:true};
+  }
+  async function localRecycle(current,policy){
+    const records=(await allRecords(current)).filter(record=>record&&!record.shared&&record.project.deleted_at);
+    const rows=[];
+    for(const snapshot of records){
+      const id=snapshot.project.id;
+      const row=await serial(current,id,async()=>{
+        const record=await stored(current,id);
+        if(!record||record.shared||!record.project.deleted_at)return null;
+        const dates=deletedDates(record.project.deleted_at,policy);
+        if(dates.deleted_at!==record.project.deleted_at||dates.purge_after!==record.project.purge_after){
+          Object.assign(record.project,dates);await save(current,record);
+        }
+        if(dates.purge_after&&Date.parse(dates.purge_after)<=Date.now()&&!record.share?.committing&&!projectBusy(id)){
+          await purgeLocal(current,record);return null;
+        }
+        return {...summarize(record.project),storageMode:'local'};
+      });
+      if(row)rows.push(row);
+    }
+    assertScope(current);
+    return rows;
   }
   async function read(method, payload, select) {
     const current = scope();
@@ -531,8 +575,49 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
       return record.project;
     }),
     setProjectLocked: p => write('setProjectLocked', p, record => { record.project.locked = p.locked !== false; return { ok: true }; }, { allowLocked: true }),
-    deleteProject: p => write('deleteProject', p, record => { record.project.deleted_at = time(); return { ok: true }; }),
-    restoreProject: p => write('restoreProject', p, record => { record.project.deleted_at = null; return { ok: true }; }, { allowDeleted: true }),
+    deleteProject: p => write('deleteProject', p, record => {
+      Object.assign(record.project,deletedDates(time(),trashPolicy(p.policy)));return {ok:true};
+    }),
+    restoreProject: p => write('restoreProject', p, record => {
+      if(!record.project.deleted_at)throw error('项目不在回收站',409);
+      record.project.deleted_at=null;record.project.purge_after=null;return {ok:true};
+    }, {allowDeleted:true}),
+    async cleanupRecycle(p={}){
+      const current=scope();
+      if(p.accountId!==current.account.id)throw error('账号已切换，请重新操作',403);
+      await localRecycle(current,trashPolicy(p.policy));return {ok:true};
+    },
+    async listRecycle(p={}){
+      const current=scope();
+      if(p.accountId!==current.account.id)throw error('账号已切换，请重新操作',403);
+      const local=await localRecycle(current,trashPolicy(p.policy));
+      let remote=[],cloudError='';
+      try{
+        remote=(await cloud.listProjects()||[]).filter(row=>row.deleted_at&&row.owner_id===current.account.id)
+          .map(row=>({...row,storageMode:'cloud'}));
+      }catch(cause){cloudError=cause.message||'暂时无法读取云端回收站';}
+      assertScope(current);
+      const localIds=new Set(local.map(row=>row.id));
+      return {items:[...local,...remote.filter(row=>!localIds.has(row.id))],cloudError};
+    },
+    async purgeProject(p){
+      const current=scope(),id=p.projectId;
+      if(p.accountId!==current.account.id||!UUID.test(String(id||'')))throw error('无权清理此项目',403);
+      return serial(current,id,async()=>{
+        const record=await stored(current,id);
+        if(record&&!record.shared)return purgeLocal(current,record);
+        const result=await cloud.purgeProject(p);
+        await indexReads.get(current.root)?.catch(()=>{});
+        assertScope(current,true);
+        if(record?.shared)await fs.unlink(file(current,id));
+        const index=path.join(current.root,'cloud-index.json'),rows=await readJson(index);
+        if(Array.isArray(rows)&&rows.some(row=>row.id===id)){
+          assertScope(current,true);
+          await writeJsonAtomic(index,rows.filter(row=>row.id!==id));
+        }
+        return result;
+      });
+    },
     listAssets: p => read('listAssets', p, record => record.assets),
     createAsset: p => write('createAsset', p, record => {
       const next = localAsset(record.project.id, p);

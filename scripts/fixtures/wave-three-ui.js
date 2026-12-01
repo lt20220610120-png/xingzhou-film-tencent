@@ -76,6 +76,16 @@ const answers = {
   generationList: ({includeArchived}={})=>includeArchived?[]:jobs, generationClear: {removed:1,bytesFreed:0},
   localProjectHas: false,
 };
+if(fixture.has('recycle-unified')){
+ const deletedAt=new Date().toISOString(),purgeAfter=new Date(Date.now()+3*86400000).toISOString();
+ saved.projectRecycle={version:1,items:[{id:'director-trash',kind:'director',projectId:'director-deleted',name:'隔离导演回收项',project:{...director,id:'director-deleted'},deletedAt},
+  {id:'legacy-trash',kind:'script',projectId:'legacy-deleted',name:'隔离历史剧本',project:{id:'legacy-deleted',episodes:[]},deletedAt}]};
+ let rows=[{id:'local-trash',name:'隔离本机协作回收项',storageMode:'local',deleted_at:deletedAt,purge_after:purgeAfter},
+  {id:'cloud-trash',name:'隔离云端协作回收项',storageMode:'cloud',deleted_at:deletedAt,purge_after:purgeAfter}];
+ const remove=(method,payload)=>{qa.operations.push({method,...payload});rows=rows.filter(row=>row.id!==payload.projectId);return {ok:true};};
+ Object.assign(answers,{collabListRecycle:()=>({items:rows}),collabCleanupRecycle:()=>({ok:true}),
+  collabRestoreProject:p=>remove('restore',p),collabPurgeProject:p=>remove('purge',p)});
+}
 if(versionFixture){
  const original='original:qa-director',alternate='test-short';
  const makeShots=(scope,count)=>Array.from({length:count},(_,index)=>({
@@ -256,7 +266,8 @@ if(backgroundFixture){
        if(!n&&text.includes('你是剧本场记')){
         const data=JSON.parse(p.messages[1].content);qa.voiceCalls.push(data.episodeNumber);
         if(qa.voiceMode==='invalid'&&data.episodeNumber===2)return '对白回包缺少合法 JSON';
-        return JSON.stringify({scenes:data.scenes.map(scene=>({sceneId:scene.sceneId,speakers:[]}))});
+        const result=JSON.stringify({scenes:data.scenes.map(scene=>({sceneId:scene.sceneId,speakers:[]}))});
+        return qa.voiceDelay?new Promise(resolve=>setTimeout(()=>resolve(result),qa.voiceDelay)):result;
        }
        if(!n)throw Error('隔离验收：未配置此分析请求');
        qa.episodeCalls.push({n,usesManual:text.includes('人工补充：1982 年深秋')});

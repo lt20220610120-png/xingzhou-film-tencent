@@ -28,7 +28,7 @@ test('all ordinary collaboration writes fail closed when lock lookup errors or r
 });
 
 test('deleted and legacy recycled projects reject ordinary writes but retain the explicit restore exception', async () => {
-  for (const extra of [{deleted_at:'2026-01-01'}, {genre:'[COLLAB_PROJECT]\n[RECYCLE_UNTIL:2099-01-01]'}]) {
+  for (const extra of [{deleted_at:new Date().toISOString()}, {genre:'[COLLAB_PROJECT]\n[RECYCLE_UNTIL:2099-01-01]'}]) {
     for (const action of [...writes, 'project-lock']) {
       const {repo, mutations} = guardRepo({id:'copy', owner_id:'owner', genre:'[COLLAB_PROJECT]', ...extra}, async()=>false);
       assert.equal((await handleAction(action, {projectId:'copy', assetId:'asset'}, {id:'owner'}, repo)).status, 410, action);

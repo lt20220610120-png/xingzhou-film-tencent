@@ -5,6 +5,9 @@ export function artAnalysisCounts(summary){
 // Restored and live runs use the same checkpoint and labels.
 export function artAnalysisRunView(summary,run){
  const counts=artAnalysisCounts(summary),workflow=summary.workflow;
+ const publication=Number.isInteger(run?.remainingPrompts)&&Number.isInteger(run?.publishedPrompts)?
+  `已发布 ${run.publishedPrompts}/${run.publishedPrompts+run.remainingPrompts} 条提示词。`:'';
+
  const errors=Array.isArray(run?.errors)?run.errors:run?.error?[run.error]:[];
  const base={errors,backgroundError:run?.backgroundError||'',error:'',notice:counts};
  switch(run?.status){
@@ -13,7 +16,7 @@ export function artAnalysisRunView(summary,run){
    return {...base,status:'paused',error:/暂停/.test(detail.slice(0,16))?detail:`分析暂停 · ${detail}`};
   }
   case 'pending':
-   return {...base,status:'pending',notice:`本轮分析已跑完 · 尚有局部待核对／待补项。 ${counts}`,error:errors[0]||''};
+   return {...base,status:'pending',notice:`本轮分析已跑完 · 尚有局部待核对／待补项。 ${publication} ${counts}`,error:errors[0]||''};
   case 'stopped':
    return {...base,status:'stopped',notice:`分析已停止，已完成清单已保存。 ${counts}`};
   case 'awaiting-review':

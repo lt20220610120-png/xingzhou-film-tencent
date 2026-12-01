@@ -21,7 +21,7 @@ export async function ensureEpisodeVoices({episode,store,api,profile,job={},onPr
     const data=parseArtContentJson(raw,'对白回包必须是完整 JSON');
     try{
      analysis=validateEpisodeVoices(episode,record.scenes,data);
-     if(!analysis.prepared)throw Error('对白已识别，但人物对白或语言尚未补全');
+     if(analysis.issues?.length&&!analysis.scenes.some(scene=>scene.speakers.length))throw Error(analysis.issues[0].reason);
     }catch(error){throw artLocalFailure(error);}
     break;
    }catch(e){if(job.cancelled)return;if(artFailureScope(e,job)!=='local')throw e;lastError=e;analysis=null;}
@@ -30,7 +30,7 @@ export async function ensureEpisodeVoices({episode,store,api,profile,job={},onPr
   if(!analysis)throw lastError;
   await store.update(n,r=>{if(job.cancelled)return r;if(r.sourceContent!==analysis.sourceContent)throw artLocalFailure('正文已变化，旧对白结果未应用');return {...r,voiceAnalysis:analysis,voiceError:''};});
   onProgress();
-  return {analysis,recovered:Boolean(record.voiceError)};
+  return {analysis,recovered:Boolean(record.voiceError||record.voiceAnalysis?.issues?.length)};
   }finally{job.taskIds=job.taskIds.filter(id=>id!==taskId);}
 }
 export async function readProjectVoices({project,store,api,profile,job={},onProgress=()=>{},targetEpisodeNumbers}){

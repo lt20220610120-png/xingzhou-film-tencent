@@ -25,7 +25,8 @@ test('episode voice inventory includes only actual local speakers, retains minor
 test('voice extraction requires scene evidence and only normal dialogue',()=>{
  const a=v.validateEpisodeVoices(ep(1),[scene(1)],{scenes:[{sceneId:'1-1',speakers:[{name:'小林',ageStage:'default',language:'Chinese',quote:'我回来了。',evidence:'小林：我回来了。',kind:'dialogue'},{name:'小林',quote:'别怕。',evidence:'小林（心声）：别怕。',kind:'thought'}]}]});
  assert.equal(a.scenes[0].speakers.length,1);
- assert.throws(()=>v.validateEpisodeVoices(ep(1),[scene(1)],{scenes:[{sceneId:'1-1',speakers:[{name:'小林',quote:'编造',evidence:'编造',kind:'dialogue'}]}]}),/原文/);
+ const partial=v.validateEpisodeVoices(ep(1),[scene(1)],{scenes:[{sceneId:'1-1',speakers:[{name:'小林',quote:'编造',evidence:'编造',kind:'dialogue'}]}]});
+ assert.equal(partial.scenes[0].speakers.length,0);assert.match(partial.issues[0].reason,/原文/);
  assert.throws(()=>v.validateEpisodeVoices(ep(1),[scene(1)],{scenes:[{sceneId:'2-1',speakers:[]}]}),/场景/);
 });
 test('major voices count unique appearance episodes and invalidate changed sources',()=>{
@@ -68,8 +69,19 @@ test('dialogue evidence allows harmless formatting and belongs to exactly one na
   ['李四','凭空说的话。','李四：「张三，把门关上。」'],
   ['张三','把门关上。','李四：「张三，把门关上。」'],
   ['李四','把门关上。','李四：「张三，把门关上。」\n张三：好。'],
-  ['李四','快走。','李四：快走。'],
+
   ['张三','我不去。','张三（心声）：我不去。'],
   ['张三','别过来。','张三 VO：别过来。']
- ])assert.throws(()=>validate(name,quote,evidence),/逐字原文依据/);
+ ])assert.deepEqual(validate(name,quote,evidence),[]);
+ assert.equal(validate('李四','快走。','李四：快走。').length,1);
+});
+
+test('voice rows support cast aliases, directions and same-line excerpts and retain other speakers',()=>{
+ const source='1-1 家中 日 内\n△ 房门合上。\n△ 周婶（低声）：这就来。你先坐。\n韩守义（温和）：慢些。\n杏儿：我懂。\n满仓：能行。\n王五：我回来了。';
+ const episode={episodeNumber:1,content:source};
+ const scene={id:'1-1',source,items:['周玉芹/周婶','韩守义','韩杏儿/杏儿','赵满仓/满仓','王五'].map(name=>({category:'character',name}))};
+ const input=[['周玉芹','你先坐。','周婶：你先坐。'],['韩守义','慢些。','韩守义：慢些。'],['杏儿','我懂。','我懂。'],['赵满仓','能行。','满仓：能行。'],['王五','编造的话。','王五：我回来了。']];
+ const result=v.validateEpisodeVoices(episode,[scene],{scenes:[{sceneId:'1-1',speakers:input.map(([name,quote,evidence])=>({name,quote,evidence,kind:'dialogue'}))}]});
+ assert.deepEqual(result.scenes[0].speakers.map(row=>row.name),['周玉芹','韩守义','韩杏儿','赵满仓']);
+ assert.equal(result.issues.length,1);assert.equal(result.issues[0].name,'王五');
 });

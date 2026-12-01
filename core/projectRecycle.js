@@ -12,7 +12,8 @@ export function recycleState(state){
  for(const field of ['items','audit','tombstones'])if(raw[field]!==undefined&&(!Array.isArray(raw[field])||raw[field].some(row=>!row||typeof row!=='object'||Array.isArray(row))))malformed();
  if(raw.items?.some(i=>!i.id||!Object.hasOwn(RECYCLE_COLLECTIONS,i.kind)||!i.projectId||i.project?.id!==i.projectId))malformed();
  if(raw.tombstones?.some(t=>typeof t.key!=='string'))malformed();
- return {version:1,...raw,policy:raw.policy||{automatic:true,retentionDays:7},items:raw.items||[],audit:raw.audit||[],tombstones:raw.tombstones||[]};
+ const legacyDefault=raw.policy?.automatic&&raw.policy.retentionDays===7&&!raw.audit?.some(row=>row.action==='policy')&&!raw.policyExplicit;
+ return {version:1,...raw,policy:!raw.policy||legacyDefault?{automatic:true,retentionDays:3}:raw.policy,items:raw.items||[],audit:raw.audit||[],tombstones:raw.tombstones||[]};
 }
 const key=(kind,id)=>JSON.stringify([kind,id]);
 export function isRecycled(state,kind,id){return recycleState(state).tombstones.some(t=>t.key===key(kind,id));}
@@ -46,7 +47,7 @@ export function purgeRecycledProjects(state,ids,{now,reason='purged'}={}){
 }
 export function setRecyclePolicy(state,policy,{now}={}){
  if(typeof policy.automatic!=='boolean'||!Number.isInteger(policy.retentionDays)||policy.retentionDays<1||policy.retentionDays>365)fail('保留时间需要1—365天');
- const bin=recycleState(state),time=stamp(now);return save(state,{...bin,policy:{automatic:policy.automatic,retentionDays:policy.retentionDays}},[{id:crypto.randomUUID(),action:'policy',name:'回收站清理规则',time,policy:{...policy}}],time);
+ const bin=recycleState(state),time=stamp(now);return save(state,{...bin,policyExplicit:true,policy:{automatic:policy.automatic,retentionDays:policy.retentionDays}},[{id:crypto.randomUUID(),action:'policy',name:'回收站清理规则',time,policy:{...policy}}],time);
 }
 export function recycleExpiry(item,policy){const time=Date.parse(item.deletedAt);return policy.automatic&&Number.isFinite(time)?time+policy.retentionDays*86400000:null;}
 export function cleanupRecycle(state,{now=Date.now()}={}){

@@ -113,7 +113,9 @@ app.whenReady().then(async()=>{
   await open('cloud','&persist-art-run');
   await wait(localNotice+' && '+localError);
   assert.equal(await run("document.body.innerText.includes('分析暂停')"),false);
+  await run('waveThree.voiceDelay=500');
   await start();
+  await wait("document.body.innerText.includes('读取第 2 集正常对白')");
   await wait("waveThree.backgroundCheckpoint().analysisRun?.status==='complete'");
   assert.deepEqual(await run('waveThree.voiceCalls'),[2]);
   assert.deepEqual(await run('waveThree.episodeCalls'),[]);

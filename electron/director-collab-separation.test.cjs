@@ -42,5 +42,5 @@ test('项目协作删除记录回收时间并保留三天恢复窗口', () => {
   const remove = repository.match(/async softDeleteProject\([\s\S]*?(?=\n    async )/)?.[0] || '';
   assert.match(remove, /3\s*\*\s*86400000/);
   assert.match(remove, /deleted_at=now\(\),purge_after=\$2/);
-  assert.match(repository, /async purgeExpiredProjects[\s\S]*purge_after <= now\(\)/);
+  assert.match(repository, /async purgeExpiredProjects[\s\S]*purge_after[\s\S]*<= now\(\)/);
 });

@@ -3,7 +3,8 @@ const {episodeNumber,unitHeaders,sceneHeadingPattern}=require('./collab-episodes
 const {isDeepStrictEqual}=require('node:util');
 const {createHash}=require('node:crypto');
 const {originalStoryboardVersion,storyboardVersionKey,storyboardWorkspaceFields,migrateStoryboardWorkspaces,originalStoryboardSources,storyboardWorkspaceEpisode}=require('../shared/storyboard-workspaces.cjs');
-const workspaceForPayload=payload=>storyboardVersionKey(payload.workspaceVersionId??(payload.operation==='publish'&&String(payload.versionId||'').startsWith('edition:')?payload.versionId:null));
+const isPublication=payload=>['publish','publish-partial'].includes(payload.operation);
+const workspaceForPayload=payload=>storyboardVersionKey(payload.workspaceVersionId??(isPublication(payload)&&String(payload.versionId||'').startsWith('edition:')?payload.versionId:null));
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const {applySettings,settingsFor,generationDefaults}=require('./storyboard-settings.cjs');
 const {recommendedStoryboardTiming,promptTimingMetadata,validatedDurationEstimate,markStoryboardTimingStale}=require('./prompt-duration.cjs');
@@ -115,7 +116,7 @@ function patchShot(episodes,payload) {
   return next.map((result,index)=>({...result,prompts:original[index].prompts}));
  }
  const views=original.map(ep=>storyboardWorkspaceEpisode(ep,version));
- const next=patchShotInWorkspace(views,{...payload,...(payload.operation==='publish'||payload.operation==='settings'?{}:{editPolicy:'direct'})},version);
+ const next=patchShotInWorkspace(views,{...payload,...(isPublication(payload)||payload.operation==='settings'?{}:{editPolicy:'direct'})},version);
  return original.map((ep,index)=>{
   const view=views[index],result=next[index];
   if(storyboardWorkspaceFields.every(field=>isDeepStrictEqual(view[field],result[field])))return ep;
@@ -127,12 +128,35 @@ function patchShot(episodes,payload) {
 function patchShotInWorkspace(episodes,payload,version) {
  const next=structuredClone(episodes);
  if(payload.operation==='settings')return applySettings(next,payload);
- const ep=next.find(e=>payload.operation==='publish'?episodeNumber(e)===Number(payload.episodeNumber):e.id===String(payload.episodeId));
+ const ep=next.find(e=>isPublication(payload)?episodeNumber(e)===Number(payload.episodeNumber):e.id===String(payload.episodeId));
  if(!ep)throw Object.assign(new Error('分集已变更，请刷新后重试'),{status:409});
- if(payload.operation==='publish'){
+ if(isPublication(payload)){
   const scenes=payload.sceneIds,prompts=payload.prompts;
   if(!payload.publicationId||!Array.isArray(scenes)||!scenes.length||!Array.isArray(prompts)||!prompts.length||new Set(prompts.map(p=>p.id)).size!==prompts.length||new Set(prompts.map(p=>p.label)).size!==prompts.length||scenes.some(id=>!new RegExp('^'+episodeNumber(ep)+'-\\d+$').test(id))||prompts.some(p=>!p.id||typeof p.content!=='string'||!/^\d+-\d+-\d+$/.test(p.label)||!scenes.includes(p.label.split('-').slice(0,2).join('-')))||scenes.some(id=>!prompts.some(p=>p.label.startsWith(id+'-'))))throw Object.assign(Error('发布的提示词或场景无效'),{status:400});
+  const partial=payload.operation==='publish-partial';
   const previous=ep.storyboardPrompts||ep.prompts||[];
+  const current=partial?(ep.storyboardPrompts||previous.filter(shot=>shot.manual||shot.storyboardPublicationId)):previous;
+  if(partial){
+   const matching=(shot,prompt)=>shot.sourcePromptId===prompt.id||shot.id===prompt.id||shot.label===prompt.label;
+   const deleted=new Set(ep.storyboardDeletedPromptIds||[]);
+   if(prompts.some(prompt=>deleted.has(prompt.id)||deleted.has('source-label:'+prompt.label)||current.some(shot=>matching(shot,prompt)&&shot.sourcePromptId&&shot.sourcePromptId!==prompt.id)))
+    throw Object.assign(Error('已保存的分镜身份或删除记录已变化，请先核对'),{status:409});
+   const sameBinding=(shot,prompt)=>shot.sourceContent===prompt.content&&
+    ['bindingCompiledPrompt','bindingExpectedReferences','bindingAssetIds'].every(key=>equal(shot.generationConfig?.[key]??null,prompt.generationConfig?.[key]??null));
+   const retained=current.filter(shot=>shot.manual||shot.edited_at||!prompts.some(prompt=>matching(shot,prompt)&&!sameBinding(shot,prompt)));
+   const incoming=prompts.filter(prompt=>!retained.some(shot=>matching(shot,prompt)));
+   const merged=incoming.length?patchShotInWorkspace(next,{...payload,operation:'publish',sceneIds:[...new Set(incoming.map(p=>p.label.split('-').slice(0,2).join('-')))],prompts:incoming},version):next;
+   const target=merged.find(e=>episodeNumber(e)===Number(payload.episodeNumber));
+   const updated=(target.storyboardPrompts||[]).filter(shot=>incoming.some(prompt=>matching(shot,prompt)));
+   target.storyboardPrompts=[...retained,...updated].sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+   if(new Set(target.storyboardPrompts.map(shot=>shot.id)).size!==target.storyboardPrompts.length||
+      new Set(target.storyboardPrompts.map(shot=>shot.label)).size!==target.storyboardPrompts.length)
+     throw Object.assign(Error('分镜身份重复，请先核对'),{status:409});
+   target.storyboardWorkspacePolicy='published';
+   // Partial publication never clears tombstones or changes a hand-edited sibling.
+   target.deletedPromptIds=ep.deletedPromptIds;
+   return merged;
+  }
   if(prompts.every(p=>previous.some(s=>s.sourcePromptId===p.id&&s.storyboardPublicationId===payload.publicationId&&s.sourceContent===p.content)))return next;
   const retained=previous.filter(p=>!scenes.includes(String(p.label).split('-').slice(0,2).join('-')));
   const rows=prompts.map(p=>{const old=previous.find(s=>s.sourcePromptId===p.id||s.id===p.id)||previous.find(s=>s.label===p.label);

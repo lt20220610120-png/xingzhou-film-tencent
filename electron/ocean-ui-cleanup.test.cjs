@@ -4,10 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 
-test('项目协作已删除项目只出现在最近删除，不占用正常项目网格', () => {
+test('项目协作已删除项目只出现在统一回收站，不占用正常项目网格', () => {
   const ui = read('src/v06/CollabWorkspace.jsx');
   assert.match(ui, /projects\.filter\(\(p\) => !p\.deleted_at\)\.map/);
-  assert.match(ui, /<DeletedProjects projects=\{projects\.filter\(\(p\) => p\.deleted_at\)\}/);
+  assert.doesNotMatch(ui, /最近删除|<DeletedProjects/);
   assert.doesNotMatch(ui, /collab-project-card\$\{p\.deleted_at/);
 });
 

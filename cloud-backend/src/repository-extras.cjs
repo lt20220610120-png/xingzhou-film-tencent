@@ -69,6 +69,17 @@ function extendRepository(pool) {
     return auth?row:null;
   };
 
+  async function purgeRecycledRow(client,row){
+    const id=row.id;
+    const media=await client.query(`select object_path as candidate from collab_media where project_id=$1
+      union select url from collab_media where project_id=$1
+      union select image_url from collab_assets where project_id=$1
+      union select image_url from collab_messages where project_id=$1`,[id]);
+    await enqueueAssetImageCleanup(client,id,media.rows.map(item=>item.candidate));
+    await client.query("delete from collab_projects where id=$1 and (deleted_at is not null or genre like '%[RECYCLE_UNTIL:%')",[id]);
+    return id;
+  }
+
   return {
     ...directorLive,
     ...require('./director-versions.cjs').directorVersionRepository(pool,{onPublish:directorLive.resetDirectorLive}),
@@ -461,8 +472,8 @@ function extendRepository(pool) {
       try {
         await client.query('BEGIN');
         const row = (await client.query('select p.* from collab_projects p where p.id=$1 for update', [pid])).rows[0];
-        if (!row || row.owner_id !== uid || String(row.genre||'').includes(DIRECTOR_SENTINEL)) {await client.query('ROLLBACK'); return null;}
-        const deadlines = [row.purge_after, ...[...String(row.genre||'').matchAll(/\[RECYCLE_UNTIL:([^\]]+)\]/g)].map(m=>m[1])].filter(Boolean);
+        if (!row || row.owner_id !== uid || isPendingLocalShare(row) || String(row.genre||'').includes(DIRECTOR_SENTINEL) || !row.deleted_at&&!String(row.genre||'').includes('[RECYCLE_UNTIL:')) {await client.query('ROLLBACK'); return null;}
+        const deadlines = [row.purge_after || (row.deleted_at ? new Date(new Date(row.deleted_at).getTime()+3*86400000) : null), ...[...String(row.genre||'').matchAll(/\[RECYCLE_UNTIL:([^\]]+)\]/g)].map(m=>m[1])].filter(Boolean);
         if (deadlines.some(value => !Number.isFinite(new Date(value).getTime()) || new Date(value).getTime() <= Date.now())
           || !await lockDirectorReferences(client, row, uid)) {await client.query('ROLLBACK'); return null;}
         const cleaned = String(row.genre || '').replace(/\n?\[RECYCLE_UNTIL:[^\]]+\]/g, '').trim();
@@ -511,9 +522,22 @@ function extendRepository(pool) {
       const sql = 'update app_users set is_producer=$1, updated_at=now() where id=$2 returning id, is_producer';
       return one(sql, [Boolean(isProducer), userId]);
     },
+    async purgeProject(id,uid) {
+      if(!uid||typeof id!=='string'||!/^[0-9a-f-]{36}$/i.test(id))return null;
+      return transaction(async client=>{
+        const row=(await client.query(`select p.id from collab_projects p where p.id::text=$1 and p.owner_id=$2
+          and (p.deleted_at is not null or p.genre like '%[RECYCLE_UNTIL:%') and coalesce(p.genre,'') not like '%[DIRECTOR_PROJECT]%' and ${VISIBLE_PROJECT_SQL} for update`,[id,uid])).rows[0];
+        return row?purgeRecycledRow(client,row):null;
+      });
+    },
     async purgeExpiredProjects() {
-      const r = await pool.query('delete from collab_projects where purge_after is not null and purge_after <= now() returning id');
-      return { deleted: r.rowCount, ids: r.rows.map((x) => x.id) };
+      return transaction(async client=>{
+        const {rows}=await client.query(`select p.id from collab_projects p where (p.deleted_at is not null or p.genre like '%[RECYCLE_UNTIL:%')
+          and coalesce(p.purge_after,p.deleted_at+interval '3 days') <= now() and coalesce(p.genre,'') not like '%[DIRECTOR_PROJECT]%' and ${VISIBLE_PROJECT_SQL} for update skip locked`);
+        const ids=[];
+        for(const row of rows)ids.push(await purgeRecycledRow(client,row));
+        return {deleted:ids.length,ids};
+      });
     },
   };
 }

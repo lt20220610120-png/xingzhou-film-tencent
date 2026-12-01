@@ -8,9 +8,9 @@ export function explicitDialogueLines(text,{prompt=false}={}){
   const structured=/^\s*D\s*\d+\s*[｜|]\s*([^｜|]+)\s*[｜|]\s*(现场对白|正常对白|对白)\s*[｜|].+?[『「“]([^』」”]+)[』」”]/u.exec(line);
   if(structured){if(!nonDialogueVoiceLabel.test(structured[1]))rows.push({name:structured[1].trim(),quote:structured[3],evidence:line.trim()});continue;}
   if(!dialogueSection)continue;
-  const labelled=/^\s*(?:[-•]\s*)?([^：:｜|]{1,40})\s*[：:]\s*(.+)\s*$/u.exec(line);if(!labelled||nonDialogueVoiceLabel.test(labelled[1]))continue;
+  const labelled=/^\s*(?:[-•△]\s*)?([^：:｜|△]{1,40})\s*[：:]\s*(.+)\s*$/u.exec(line);if(!labelled||nonDialogueVoiceLabel.test(labelled[1]))continue;
   const name=labelled[1].replace(/[（(][^）)]*[）)]/g,'').trim();
-  if(!name||/[，,。！？；;【】]/.test(name))continue;
+  if(!name||/[，,。！？；;【】]/.test(name)||/^\s*△/.test(line)&&/\s/.test(name))continue;
   rows.push({name,quote:labelled[2].trim(),evidence:line.trim()});
  }
  return rows;

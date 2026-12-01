@@ -569,3 +569,34 @@ test('local version workspaces survive restart, legacy updates and separate gene
  assert.equal(restored.storyboardEditions['edition:15-second'].storyboardPrompts[0].generationConfig.duration,15);
  assert.deepEqual(f.calls,[]);
 });
+
+test('local collaboration trash migrates missing dates, purges after three days and protects active projects',async t=>{
+ const f=fixture(t,{listProjects:()=>[{id:'other',owner_id:'outsider',deleted_at:new Date().toISOString()}]});
+ const svc=f.setup(),scope={accountId:'owner'},id=(await svc.createProject(source)).id;
+ const live=(await svc.createProject({...source,name:'活动项目'})).id;
+ await assert.rejects(svc.purgeProject({projectId:live,...scope}),/不在回收站/);
+ await svc.deleteProject({projectId:id,...scope});
+ let trash=await svc.listRecycle(scope);
+ assert.equal(trash.items.length,1);assert.equal(trash.items[0].id,id);
+ assert.equal(Date.parse(trash.items[0].purge_after)-Date.parse(trash.items[0].deleted_at),3*86400000);
+ const filename=f.storedFile(id),record=JSON.parse(fs.readFileSync(filename,'utf8'));
+ record.project.deleted_at='1970-01-01T00:00:00.000Z';delete record.project.purge_after;
+ fs.writeFileSync(filename,JSON.stringify(record));
+ trash=await svc.listRecycle(scope);
+ assert.ok(Date.parse(trash.items[0].deleted_at)>Date.UTC(2000,0,1));
+ await svc.restoreProject({projectId:id,...scope});
+ assert.equal((await svc.getProject({projectId:id})).deleted_at,null);
+ await svc.deleteProject({projectId:id,...scope});
+ const expired=JSON.parse(fs.readFileSync(filename,'utf8'));
+ expired.project.deleted_at=new Date(Date.now()-3*86400000-1000).toISOString();
+ fs.writeFileSync(filename,JSON.stringify(expired));
+ await svc.cleanupRecycle({...scope,policy:{automatic:false,retentionDays:3}});
+ assert.equal(fs.existsSync(filename),true);
+ await svc.cleanupRecycle(scope);
+ assert.equal(fs.existsSync(filename),false);
+ assert.ok(fs.existsSync(f.storedFile(live)));
+ await svc.deleteProject({projectId:live,...scope});
+ await assert.rejects(svc.purgeProject({projectId:live,accountId:'other'}),/无权/);
+ await svc.purgeProject({projectId:live,...scope});
+ assert.equal(fs.existsSync(f.storedFile(live)),false);
+});

@@ -1,4 +1,4 @@
-const {assetImageObject,objectFromLink}=require('./project-media-policy.cjs');
+const {assetImageObject,validProjectObject,objectFromLink}=require('./project-media-policy.cjs');
 
 async function enqueueAssetImageCleanup(client,projectId,values) {
   const candidates=[...new Set(values.filter(value=>typeof value==='string'&&value.length>0&&value.length<=2048))];
@@ -14,22 +14,22 @@ async function processAssetImageCleanup({query,transaction,signer,fetchFn=fetch}
     await transaction(async client=>{
       await client.query("set local lock_timeout='2s'");
       // Asset and media writes take this same project lock before changing references.
-      await client.query('select id from collab_projects where id=$1 for update',[projectId]);
+      const project=(await client.query('select id from collab_projects where id=$1 for update',[projectId])).rows[0];
       const args=[projectId,candidate];
       const job=(await client.query(`select attempts from collab_asset_image_cleanup
         where project_id=$1 and candidate=$2 and next_attempt_at<=now() for update skip locked`,args)).rows[0];
       if (!job) return;
       const key=objectFromLink(candidate,signer);
-      if (assetImageObject(key,projectId)) {
+      if (assetImageObject(key,projectId)||!project&&validProjectObject(key,projectId)) {
         // Retain shared pointers, including legacy URL fields and references inside
         // published scene snapshots. Object filenames are generated server-side.
         const reference=(await client.query(`select 1 from collab_media where object_path=$2
-          or (project_id=$1 and (url=$2 or right(split_part(url,'?',1),length($2)+1)='/'||$2))
-          union all select 1 from collab_assets where project_id=$1 and (image_url=$2 or right(split_part(image_url,'?',1),length($2)+1)='/'||$2)
-          union all select 1 from collab_messages where project_id=$1 and (image_url=$2 or right(split_part(image_url,'?',1),length($2)+1)='/'||$2)
-          union all select 1 from collab_projects where id=$1 and (
+          or ((project_id=$1 or $3::boolean) and (url=$2 or right(split_part(url,'?',1),length($2)+1)='/'||$2))
+          union all select 1 from collab_assets where (project_id=$1 or $3::boolean) and (image_url=$2 or right(split_part(image_url,'?',1),length($2)+1)='/'||$2)
+          union all select 1 from collab_messages where (project_id=$1 or $3::boolean) and (image_url=$2 or right(split_part(image_url,'?',1),length($2)+1)='/'||$2)
+          union all select 1 from collab_projects where (id=$1 or $3::boolean) and (
             strpos(episodes::text,$2)>0 or strpos(analysis_progress::text,$2)>0)
-          limit 1`,[projectId,key])).rows[0];
+          limit 1`,[projectId,key,!project])).rows[0];
         if (reference) {
           await client.query("update collab_asset_image_cleanup set next_attempt_at=now()+interval '1 day' where project_id=$1 and candidate=$2",args);
           return;
