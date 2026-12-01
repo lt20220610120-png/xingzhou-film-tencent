@@ -57,12 +57,13 @@ app.whenReady().then(async()=>{
    win.setContentSize(width,920);
    await open('cloud',width===1280?'&explicit-context':'');
    await start();
-   await wait("document.querySelector('.art-config-execution [role=alert]')?.textContent.includes('HTTP 503')");
+   await wait("document.querySelector('.art-config-execution [role=alert]')?.textContent.includes('ECONNREFUSED')");
    assert.equal(await run('waveThree.backgroundCalls.length'),1);
    assert.equal(await run('waveThree.episodeCalls.length'),0);
-   assert.match(await run("document.querySelector('.art-config-execution [role=alert]').textContent"),/模拟 WorkBuddy 无可用账号/);
-   await run("waveThree.backgroundMode='success';waveThree.inventoryMode='unauthorized'");
+   assert.match(await run("document.querySelector('.art-config-execution [role=alert]').textContent"),/模拟 WorkBuddy 未启动/);
+   await run("waveThree.backgroundMode='success';waveThree.backgroundRetries=1;waveThree.inventoryMode='unauthorized'");
    await start();
+   await wait("document.querySelector('.art-config-status [role=status]')?.textContent.includes('自动重试 1/4 · HTTP 503')");
    await wait("document.querySelector('.art-config-execution [role=alert]')?.textContent.includes('模拟模型密钥不可用')");
    assert.deepEqual(await run('waveThree.episodeCalls.map(row=>row.n)'),[1,2]);
    const context=await run('waveThree.backgroundCheckpoint().scriptContext');
@@ -70,10 +71,19 @@ app.whenReady().then(async()=>{
    assert.match(context.genre,/上海港/);
    if(width===1280)assert.match(context.genre,/大兴安岭/);
    await wait("document.body.innerText.includes('本机已保存 1 集候选清单')");
-   await run("waveThree.inventoryMode='success'");
+   await run("waveThree.inventoryMode='success';waveThree.transientInventory=1");
    await start();
+   await wait("document.querySelector('.art-config-status [role=status]')?.textContent.includes('自动重试 1/4 · HTTP 502')");
+   if(width===1280){
+    await click('.collab-analysis-actions button','停止分析');
+    await wait("document.body.innerText.includes('分析已停止，已完成清单已保存')");
+    await pause(2500);
+    assert.deepEqual(await run('waveThree.episodeCalls.map(row=>row.n)'),[1,2,2]);
+    await run("waveThree.transientInventory=1");
+    await start();
+   }
    await wait("document.body.innerText.includes('本机已保存 3 集候选清单')");
-   assert.deepEqual(await run('waveThree.episodeCalls.map(row=>row.n)'),[1,2,2,3]);
+   assert.deepEqual(await run('waveThree.episodeCalls.map(row=>row.n)'),width===1280?[1,2,2,2,2,3]:[1,2,2,2,3]);
    await click('.art-background-recovery summary','查看／补充全剧背景');
    assert.equal(await run("document.querySelector('.art-background-recovery textarea').value.includes('上海港')"),true);
    assert.equal(await run("document.querySelector('.art-analysis-info').scrollWidth<=document.querySelector('.art-analysis-info').clientWidth+1"),true);
@@ -116,7 +126,7 @@ app.whenReady().then(async()=>{
   assert.equal(await run("document.querySelector('#app-sidebar').textContent.includes('管理后台')"),false);
   assert.equal(await run("Boolean(document.querySelector('.admin-panel'))"),false);
   assert.deepEqual(external,[]);
-  console.log(JSON.stringify({widths:[1280,1600,1920],adminTabs:4,mixedRoles:48,backgroundErrors:true,manualBackground:true,invalidInventoryStop:true,successfulResume:true,paidCalls:0}));
+  console.log(JSON.stringify({widths:[1280,1600,1920],adminTabs:4,mixedRoles:48,backgroundErrors:true,manualBackground:true,invalidInventoryStop:true,successfulResume:true,automaticRetry:true,stopDuringRetry:true,paidCalls:0}));
  }catch(error){
   console.error(error);
   if(win&&!win.isDestroyed())console.error(await win.webContents.executeJavaScript('document.body.innerText.slice(0,2300)').catch(()=>null));

@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {runContinuousArtAnalysis} from './artContinuousAnalysis.js';
+import {cancelArtModelJob} from './artModelQueue.js';
 import {artScriptFingerprint} from './artScriptContext.js';
 function fixture(){
  const job={},project={id:crypto.randomUUID(),genre:'旧手填题材',episodes:[1,2].map(n=>({episodeNumber:n,title:`第${n}集`,content:`${n}-1 街道 日 外\n林舟牵着狗。`}))};
@@ -8,11 +9,14 @@ function fixture(){
  const api={artReviewLoadLocal:async()=>disk,artReviewSaveLocal:async p=>{disk=structuredClone(p.data)},analysisLoad:async()=>null,collabUpdateProject:async()=>project,aiChat:async p=>{calls.push(p);const n=Number(p.messages.map(m=>m.content).join('').match(/当前输出只包含第(\d+)集/)?.[1]||1);return {ok:true,output:inventory(n)}}};
  return {project,api,calls,inventory,job,profile:{id:'model',model:'mock'},waitForRetry:async()=>{if(calls.length>12){job.cancelled=true;throw Error('test retry guard exceeded')}},get disk(){return disk}};
 }
-test('continuous run automatically retries a failed episode then completes the entire script without another click',async()=>{
+test('continuous run automatically retries a failed episode then completes the entire script without another click',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
  const f=fixture(),original=f.api.aiChat;let once=true;
  f.api.aiChat=async p=>{if(once){once=false;f.calls.push(p);throw Error('模型连接暂时失败')}return original(p)};
- const result=await runContinuousArtAnalysis(f);assert.deepEqual(result.errors,[]);assert.equal(result.workflow.phase,'complete');assert.equal(f.calls.length,3);
- assert.match(f.calls[1].messages.map(m=>m.content).join(''),/模型连接暂时失败/);assert.match(f.calls[1].messages.map(m=>m.content).join(''),/现代纽约/);assert.ok(result.warnings.some(w=>w.includes('自动修复')));
+ const work=runContinuousArtAnalysis(f);
+ await new Promise(r=>setImmediate(r));t.mock.timers.tick(2500);
+ const result=await work;assert.deepEqual(result.errors,[]);assert.equal(result.workflow.phase,'complete');assert.equal(f.calls.length,3);
+ assert.deepEqual(f.calls[1].messages,f.calls[0].messages);assert.match(f.calls[1].messages.map(m=>m.content).join(''),/现代纽约/);
  const count=f.calls.length;await runContinuousArtAnalysis(f);assert.equal(f.calls.length,count,'complete episodes incur no new model calls');
 });
 test('bad scene mapping is repaired before next episode and missing descriptions are retried automatically',async()=>{
@@ -27,8 +31,8 @@ test('bad scene mapping is repaired before next episode and missing descriptions
  const result=await runContinuousArtAnalysis(f);assert.equal(result.workflow.phase,'complete');assert.deepEqual(result.errors,[]);assert.ok(f.calls.length>=5);assert.equal(f.disk.episodes[2].status,'generated');
 });
 test('waiting can be stopped and resumes without claiming complete or retrying during checkpoint failure',async()=>{
- const f=fixture(),job={};f.api.aiChat=async()=>{throw Error('模型连接暂时失败')};
- const result=await runContinuousArtAnalysis({...f,job,waitForRetry:async()=>{job.cancelled=true}});assert.notEqual(result.workflow.phase,'complete');assert.equal(f.disk.analysisRun.status,'stopped');
+ const f=fixture(),job={onModelRetry:status=>{if(status)cancelArtModelJob(f.api,job);}};f.api.aiChat=async()=>{throw Error('模型连接暂时失败')};
+ const result=await runContinuousArtAnalysis({...f,job});assert.notEqual(result.workflow.phase,'complete');assert.equal(f.disk.analysisRun.status,'stopped');
  const broken=fixture();broken.api.artReviewSaveLocal=async()=>{throw Error('disk full')};await assert.rejects(runContinuousArtAnalysis(broken),/disk full/);assert.equal(broken.calls.length,0);
 });
 test('persistent background failure stops and a confirmed manual background resumes downstream analysis',async()=>{

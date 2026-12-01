@@ -1,0 +1,151 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {runContinuousArtAnalysis} from './artContinuousAnalysis.js';
+import {getArtDistributionController} from './artAnalysisPipeline.js';
+import {cancelArtModelJob} from './artModelQueue.js';
+
+const description='成年男性，短黑发，方脸、灰色短袖和深色长裤。';
+const name=n=>n===6?'李四':'张三';
+const assets=n=>[{category:'character',name:'【'+name(n)+'】'}];
+
+function fixture(faults={}){
+ const project={id:crypto.randomUUID(),episodes:Array.from({length:25},(_,i)=>{
+  const n=i+1;
+  return {id:'ep'+n,episodeNumber:n,title:'第'+n+'集',content:n+'-1 客厅 日 内\n'+name(n)+'喝水。',prompts:[{id:'p'+n,label:n+'-1-1',
+   content:'【基础设定】\n人物：'+name(n)+'（参考@），肤色偏深、短黑发。\n场景：客厅\n道具：水杯'}]};
+ })};
+ let ledger={workflow:'auto-publish',episodes:{}},binding=null;
+ const events=[],published=[],retry=[],remote={},profile={id:'m',model:'mock'};
+ const api={artReviewLoadLocal:async()=>ledger,artReviewSaveLocal:async({data})=>{ledger=structuredClone(data)},analysisLoad:async()=>null,
+  promptArtStatus:async()=>({enabled:true}),promptArtLoad:async()=>structuredClone(binding),
+  promptArtSave:async p=>{assert.equal(p.baseRevision,binding?.revision||0);binding={...structuredClone(p.data),revision:(binding?.revision||0)+1};return structuredClone(binding);},
+  collabPatchStoryboard:async p=>{published.push(...p.prompts.map(row=>row.label));return project;},
+  collabArtReviewSave:async p=>remote[p.episodeNumber]={...structuredClone(p.data),version:1},
+  collabArtReviewPublish:async p=>({...remote[p.episodeNumber],version:2}),
+  aiChat:async p=>{
+   const initial=p.messages[0].content,last=p.messages[1].content;
+   let stage,n,result;
+   if(p.artBackground){
+    stage='background';
+    result=JSON.stringify({background:'家中日常',era:'当代',tone:'生活写实'});
+   }else if(initial.includes('并发场景关联')){
+    stage='scene';const {sceneId}=JSON.parse(last);n=Number(sceneId.split('-')[0]);
+    result=JSON.stringify({scenes:[{sceneId,assets:assets(n)}]});
+   }else if(initial.includes('影视场景清单分发助手')){
+    stage='prompt';const {label,cards}=JSON.parse(last);n=Number(label.split('-')[0]);
+    result=JSON.stringify({assignments:cards.map(card=>({cardUid:card.uid,visibility:'visible',evidence:name(n),reason:'本条基础设定明确出现'+name(n)})),missing:[{category:'prop',text:'水杯',reason:'本场清单缺少水杯'}]});
+   }else if(initial.includes('你是剧本场记')){
+    stage='voice';const input=JSON.parse(last);n=input.episodeNumber;
+    result=JSON.stringify({scenes:input.scenes.map(scene=>({sceneId:scene.sceneId,speakers:[]}))});
+   }else if(last.includes('requestedItems')){
+    stage='detail';const data=JSON.parse(last).untrustedData;n=Number(data.sceneIds[0].split('-')[0]);
+    result=JSON.stringify({items:data.requestedItems.map(item=>({...item,description}))});
+   }else{
+    stage='inventory';n=Number(p.messages.map(m=>m.content).join('').match(/当前输出只包含第(\d+)集/)?.[1]);
+    assert.ok(n,'请求必须属于隔离的分集分析');
+    result='### 第'+n+'集\n人物：\n- 【'+name(n)+'】'+(n===6?'（首次）':description)+'\n场景：\n- 无\n道具：\n- 无\n【逐场资产对应表】\n'+JSON.stringify({scenes:n===6?[]:[{sceneId:n+'-1',assets:assets(n)}]});
+   }
+   events.push({stage,n,taskId:p.taskId});
+   const queue=(stage==='background'?faults[stage]:n===6?faults[stage]:null);
+   return queue?.length?{ok:false,...queue.shift()}:{ok:true,output:result};
+  }};
+ return {api,project,events,published,retry,profile,get ledger(){return ledger;},get binding(){return binding;}};
+}
+function start(f,job={onModelRetry:status=>{if(status)f.retry.push(status);}}){
+ return runContinuousArtAnalysis({project:f.project,api:f.api,profile:f.profile,pipeline:true,job});
+}
+async function withClock(t,operation){
+ let done=false;
+ const result=operation.finally(()=>{done=true;});result.catch(()=>{});
+ for(let i=0;i<1800&&!done;i++){await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(500);}
+ assert.ok(done,'模拟任务应在限时内结束');
+ return result;
+}
+const failure=(httpStatus,error='模拟 WorkBuddy · 上游不可用')=>({httpStatus,error});
+test('25 episodes automatically recover six independent model stages and publish every storyboard',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const f=fixture({
+  background:[failure(502),failure(503)],
+  inventory:[failure(502),failure(504),failure(500)],
+  scene:[failure(429),failure(408)],
+  detail:[{code:'STREAM_INCOMPLETE',error:'流式回包中断',partialText:'不可提交的半份详情'}],
+  voice:[{transportCode:'ECONNRESET',error:'短暂断连'}],
+  prompt:[failure(502),{code:'ART_ANALYSIS_TIMEOUT',error:'单次超时'}]
+ });
+ const result=await withClock(t,start(f));
+ assert.deepEqual(result.errors,[]);
+ assert.equal(f.ledger.analysisRun.status,'complete');
+ assert.equal(result.completed,25);
+ assert.equal(result.automaticPublication.published,25);
+ assert.equal(f.published.length,25);
+ assert.ok(f.binding.decisions.p6.confirmed);
+ assert.equal(f.ledger.episodes[6].detailDeferrals[reviewItemId(f)].attempts,1);
+ for(const [stage,retries] of Object.entries({background:2,inventory:3,scene:2,detail:1,voice:1,prompt:2})){
+  const calls=f.events.filter(row=>row.stage===stage&&(stage==='background'||row.n===6));
+  const counts=new Map();
+  for(const call of calls)counts.set(call.taskId,(counts.get(call.taskId)||0)+1);
+  assert.ok([...counts.values()].includes(retries+1),JSON.stringify({stage,calls}));
+ }
+ assert.equal(f.retry.length,11);
+});
+function reviewItemId(f){return f.ledger.episodes[6].roster.find(row=>row.name==='【李四】').id;}
+
+test('a persistent episode-6 502 stops once after four retries, then resumes from the saved five episodes',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const f=fixture({inventory:Array.from({length:5},()=>failure(502))});
+ const paused=await withClock(t,start(f));
+ assert.match(paused.errors[0],/第 6 集.*HTTP 502.*4 次自动重试/);
+ assert.equal(paused.pausedEpisode,6);
+ assert.equal(paused.completed,5);
+ assert.equal(paused.pending,5);
+ assert.ok(!paused.pendingEpisodes.includes(6));
+ assert.deepEqual(f.events.filter(row=>row.stage==='inventory').map(row=>row.n),[1,2,3,4,5,6,6,6,6,6]);
+ assert.equal(f.published.length,0);
+ const resumed=await withClock(t,start(f));
+ assert.deepEqual(resumed.errors,[]);
+ assert.equal(resumed.completed,25);
+ assert.equal(resumed.automaticPublication.published,25);
+ assert.equal(f.events.filter(row=>row.stage==='inventory'&&row.n<6).length,5);
+});
+
+test('a failed detail service retains prior evidence and retries the unfinished card after continue',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const f=fixture({detail:Array.from({length:5},()=>failure(503))});
+ const paused=await withClock(t,start(f));
+ assert.match(paused.errors[0],/第 6 集.*HTTP 503.*4 次自动重试/);
+ assert.equal(paused.pausedEpisode,6);
+ assert.equal(f.ledger.episodes[6].detailDeferrals?.[reviewItemId(f)],undefined);
+ assert.equal(f.published.length,0);
+ const resumed=await withClock(t,start(f));
+ assert.deepEqual(resumed.errors,[]);
+ assert.equal(resumed.automaticPublication.published,25);
+ assert.equal(f.events.filter(row=>row.stage==='detail'&&row.n===6).length,6);
+});
+
+test('stopping during a downstream retry immediately ends its wait and aborts another in-flight model task',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const f=fixture({voice:[failure(502)]}),normal=f.api.aiChat;
+ const cancelled=[];
+ const inFlight=new Map();
+ f.api.cancelAiTask=({taskId})=>{cancelled.push(taskId);inFlight.get(taskId)?.({ok:false,code:'STOPPED',error:'任务已停止'});};
+ f.api.aiChat=p=>{
+  if(!p.artBackground&&p.messages[1].content.includes('requestedItems')&&JSON.parse(p.messages[1].content).untrustedData.sceneIds.includes('6-1')){
+   f.events.push({stage:'detail-hold',taskId:p.taskId});
+   return new Promise(resolve=>{inFlight.set(p.taskId,resolve);stopWhenReady();});
+  }
+  return normal(p);
+ };
+ let retrying=false;
+ const stopWhenReady=()=>{
+  if(!retrying||!inFlight.size)return;
+  cancelArtModelJob(f.api,job);
+  getArtDistributionController({api:f.api,projectId:f.project.id}).stopOwned(job);
+ };
+ const job={onModelRetry:status=>{if(status){retrying=true;stopWhenReady();}}};
+ const result=await withClock(t,start(f,job));
+ assert.equal(f.ledger.analysisRun.status,'stopped');
+ assert.deepEqual(result.errors,[]);
+ assert.ok(cancelled.some(taskId=>inFlight.has(taskId)));
+ assert.equal(f.events.filter(row=>row.stage==='voice'&&row.n===6).length,1);
+ assert.equal(f.published.length,0);
+});

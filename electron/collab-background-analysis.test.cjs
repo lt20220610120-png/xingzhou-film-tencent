@@ -17,5 +17,7 @@ test('项目协作分析任务保存在组件外，切换功能栏不会销毁',
   const ui = read('src/v06/CollabWorkspace.jsx');
   assert.match(ui, /const collabAnalysisJobs = new Map\(\)/);
   assert.match(ui, /停止分析/);
-  assert.match(ui, /cancelAiTask/);
+  assert.match(ui, /cancelArtModelJob\(api,job\)/);
+  assert.match(ui, /distribution\.stopOwned\(job\)/);
+  assert.match(read('core/artModelQueue.js'), /api\.cancelAiTask\?/);
 });

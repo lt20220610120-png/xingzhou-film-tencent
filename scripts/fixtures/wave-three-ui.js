@@ -241,7 +241,7 @@ if(adminFixture){
 }
 if(backgroundFixture){
   let checkpoint={episodes:{}};
-  qa.backgroundCalls=[];qa.episodeCalls=[];qa.inventoryMode='success';
+  qa.backgroundCalls=[];qa.episodeCalls=[];qa.inventoryMode='success';qa.transientInventory=0;qa.backgroundRetries=0;
   qa.backgroundCheckpoint=()=>checkpoint;
   qa.backgroundMode='fail';
   Object.assign(answers,{
@@ -259,13 +259,15 @@ if(backgroundFixture){
        if(!n)throw Error('隔离验收：未配置此分析请求');
        qa.episodeCalls.push({n,usesManual:text.includes('人工补充：1982 年深秋')});
        if(qa.inventoryMode==='invalid')return '乱码，未生成候选';
+       if(n===2&&qa.transientInventory>0){qa.transientInventory--;return {ok:false,httpStatus:502,error:'WorkBuddy · 模拟上游不可用'};}
        if(qa.inventoryMode==='unauthorized'&&n===2)return {ok:false,httpStatus:401,error:'模拟模型密钥不可用'};
        return {ok:true,output:`### 第${n}集\n人物：\n- 无\n场景：\n- 【码头】日间木栈桥与仓库。\n道具：\n- 无\n【逐场资产对应表】\n`+
         JSON.stringify({scenes:[{sceneId:n+'-1',assets:[{category:'scene',name:'【码头】'}],speakers:[]}]})};
       }
       const input=JSON.parse(p.messages[1].content);
       qa.backgroundCalls.push({input,correction:p.messages[0].content.includes('纠偏')});
-      if(qa.backgroundMode==='fail')return {ok:false,httpStatus:503,error:'模拟 WorkBuddy 无可用账号'};
+      if(qa.backgroundMode==='fail')return {ok:false,transportCode:'ECONNREFUSED',error:'模拟 WorkBuddy 未启动'};
+      if(qa.backgroundRetries>0){qa.backgroundRetries--;return {ok:false,httpStatus:503,error:'模拟 WorkBuddy 正在切号'};}
       if(qa.backgroundMode==='invalid')return '缺失背景结构';
       if(input.untrustedScript)return JSON.stringify(input.untrustedScript.includes('大兴安岭')?{era:'1982 年深秋',regions:'大兴安岭，剧本明示'}:input.untrustedScript.includes('一九八八年')?{era:'1988 年上海港，依据装卸日历'}:{background:'码头工人搬运木箱'});
       return JSON.stringify({background:'上海港码头工人',era:'1988 年上海港',tone:'港口劳动纪实',...(fixture.has('explicit-context')?{era:'1982 年深秋',regions:'大兴安岭与上海港'}:{})});

@@ -7,7 +7,7 @@ import {createTaskPool} from './asyncTaskPool.js';
 import {getPromptDistributionService,sceneReadyForPromptDistribution} from './promptDistributionService.js';
 import {runBindingRepair} from './importedArtBinding.js';
 import {artWorkflowState} from './artWorkflow.js';
-import {readArtModelOutput,requestArtModel,getArtModelQueue} from './artModelQueue.js';
+import {cancelArtModelJob,readArtModelOutput,requestArtModel,getArtModelQueue} from './artModelQueue.js';
 import {bindingProblems} from './promptArtBinding.js';
 import {hasProductionAssociation} from './productionBindingState.js';
 import {automaticSceneAssociation} from './automaticArtAssociation.js';
@@ -18,8 +18,8 @@ const registries=new WeakMap();
 const inventoryLanes=new WeakMap();
 function inventoryLane(api,key){let lanes=inventoryLanes.get(api);if(!lanes){lanes=new Map();inventoryLanes.set(api,lanes);}if(!lanes.has(key))lanes.set(key,createTaskPool(1));return lanes.get(key);}
 
-// This controller owns downstream jobs. Stopping information reading never owns
-// or cancels these tasks. Mounting a view only configures/subscribes to it.
+// Standalone distribution and information reading share queues. Each run
+// can stop the work it created, while view navigation just subscribes.
 export function getArtDistributionController(options){
  const {api,projectId,accountId=''}=options;let registry=registries.get(api);
  if(!registry){registry=new Map();registries.set(api,registry);}const key=accountId+':'+projectId;
@@ -35,7 +35,7 @@ export function getArtDistributionController(options){
  const processEpisode=async(episode,job,settings)=>{
   const {store,project,genre}=config,profile=settings.profile||config.profile,errors=[],scheduled=new Set(),prompts=new Set();
   const args={...config,...settings,project,api,store,genre,profile,job,accountId,onProgress:emit};
-  const failed=error=>{if(error.modelFailure&&!error.temporary){job.modelFailure=error;settings.onModelFailure?.(error);}};
+  const failed=error=>{if(!job.cancelled&&!job.modelFailure&&error.modelFailure&&!error.temporary){job.modelFailure=error;settings.onModelFailure?.(error);}};
   if(!hasArtCandidates(store.snapshot().episodes[episode.episodeNumber]))return errors;
   // Visual work can advance while dialogue is read. Only prompt decisions join
   // the voice branch, so a late voice identity cannot invalidate their reply.
@@ -50,13 +50,17 @@ export function getArtDistributionController(options){
    if(!service||job.cancelled||job.modelFailure||!sceneReadyForPromptDistribution(project,store.snapshot(),sceneId))return;
    if(scheduled.has(sceneId))return;scheduled.add(sceneId);
    const task=(async()=>{
-    await voices;if(job.cancelled)return;
+    await voices;if(job.cancelled||job.modelFailure)return;
     await service.autoAssociate({versionId:settings.versionId,sceneId,voiceEnabled:settings.voiceEnabled!==false,confirmedOnly:true,isStopped:()=>job.cancelled});
     const state=await service.read(settings.versionId);if(job.cancelled)return;
     const entries=state.snapshot.entries.filter(e=>e.sceneId===sceneId&&(!state.decisions[e.id]?.confirmed||bindingProblems(state.snapshot,e,state.decisions[e.id],{voiceEnabled:settings.voiceEnabled!==false}).length)&&(!settings.preserveExisting||!hasProductionAssociation(state.snapshot,e,state.decisions[e.id],{voiceEnabled:settings.voiceEnabled!==false})));
-    const results=await Promise.allSettled(entries.map(entry=>service.run(entry.id,{profile,job,versionId:settings.versionId,voiceEnabled:settings.voiceEnabled!==false})));
-    for(const result of results)if(result.status==='rejected'&&!job.cancelled){failed(result.reason);errors.push(`${sceneId} 提示词：${result.reason.message}`);}
-    const checked=await service.read(settings.versionId),scheduledIds=new Set(entries.map(e=>e.id));for(const entry of checked.snapshot.entries.filter(e=>scheduledIds.has(e.id)))errors.push(...bindingProblems(checked.snapshot,entry,checked.decisions[entry.id],{voiceEnabled:settings.voiceEnabled!==false}).map(problem=>`${entry.label}：${problem}`));
+    const scheduledIds=new Set();
+    await Promise.all(entries.map(async entry=>{
+     try{await service.run(entry.id,{profile,job,versionId:settings.versionId,voiceEnabled:settings.voiceEnabled!==false});scheduledIds.add(entry.id);}
+     catch(error){if(!job.cancelled){failed(error);errors.push(`${entry.label} 提示词：${error.message}`);}}
+    }));
+    if(job.cancelled||!scheduledIds.size)return;
+    const checked=await service.read(settings.versionId);for(const entry of checked.snapshot.entries.filter(e=>scheduledIds.has(e.id)))errors.push(...bindingProblems(checked.snapshot,entry,checked.decisions[entry.id],{voiceEnabled:settings.voiceEnabled!==false}).map(problem=>`${entry.label}：${problem}`));
    })();prompts.add(task);task.then(()=>prompts.delete(task),e=>{prompts.delete(task);errors.push(e.message)});
   };
   const launchReady=()=>{for(const scene of store.snapshot().episodes[episode.episodeNumber]?.scenes||[])launchPrompts(scene.id);emit();};
@@ -91,12 +95,12 @@ export function getArtDistributionController(options){
     const mappings=settings.detailsOnly?[]:scenes.map(s=>scenePool.run(()=>mapScene(s.id),{priority:()=>s.id===focusedSceneId?6:0}).catch(e=>{failed(e);if(!job.cancelled)errors.push(`${s.id}：${e.message}`)}));
     const details=detailPool.run(async()=>{
      const failures=await fillArtReviewDetails({...args,episode,deferMissing:true,detailAttemptLimit:1,retryDeferred:settings.rescan===true,onProgress:launchReady});
-     if(job.modelFailure)failed(job.modelFailure);
+     if(job.modelFailure)settings.onModelFailure?.(job.modelFailure);
      errors.push(...failures.map(message=>`第 ${episode.episodeNumber} 集：${message}`));launchReady();
     },{priority:job.priority});await Promise.all([...mappings,details]);launchReady();
    }
    await voices;while(prompts.size)await Promise.allSettled([...prompts]);
-  }catch(error){if(error.artCheckpointFailure){job.cancelled=true;getArtModelQueue(api).notify();await Promise.allSettled(job.taskIds.map(taskId=>api.cancelAiTask?.({taskId})));throw error;}if(!job.cancelled)errors.push(error.message);}
+  }catch(error){if(error.artCheckpointFailure){cancelArtModelJob(api,job);throw error;}if(!job.cancelled)errors.push(error.message);}
   return errors;
  };
  const control={
@@ -125,7 +129,7 @@ export function getArtDistributionController(options){
     return jobs.get(number).promise.then(()=>{if(paused||token!==generation)throw Error('任务已停止');return control.enqueueEpisode(episode,next);});
    }
    const record=config.store.snapshot().episodes[number];if(!record||!isReviewCurrent(record,episode)||['empty','inventory-pending'].includes(record.status))return Promise.resolve(settings.rescan?[`第 ${number} 集清单尚未读取完成，请先完成信息读取`]:[]);
-   const job={cancelled:false,taskIds:[],generation,priority:()=>Number(focusedSceneId.split('-')[0])===number?2:0};jobs.set(number,job);emit();
+   const job={cancelled:false,taskIds:[],generation,retryOwner:settings.job,priority:()=>Number(focusedSceneId.split('-')[0])===number?2:0};jobs.set(number,job);emit();
    job.promise=processEpisode(episode,job,settings).then(errors=>{if(!job.cancelled)notice=errors.length?errors[0]:`第 ${number} 集已有清单分发完成`;return errors;}).finally(()=>{if(jobs.get(number)===job)jobs.delete(number);emit();});
    return job.promise;
   },
@@ -136,13 +140,14 @@ export function getArtDistributionController(options){
    const token=generation;return control.autoAssociate({versionId:next.versionId,isStopped:()=>paused||token!==generation});
   },
   async idle(){while(jobs.size)await Promise.allSettled([...jobs.values()].map(j=>j.promise));},
-  async stop(){paused=true;generation++;for(const job of jobs.values())job.cancelled=true;getArtModelQueue(api).notify();emit();await Promise.allSettled([service?.stop(),...([...jobs.values()].flatMap(j=>[...j.taskIds,j.taskId].filter(Boolean)).map(taskId=>api.cancelAiTask?.({taskId})))]);},
+  stopOwned(owner){for(const job of jobs.values())if(job.retryOwner===owner)cancelArtModelJob(api,job);emit();},
+  async stop(){paused=true;generation++;for(const job of jobs.values())cancelArtModelJob(api,job);emit();await service?.stop();},
  };
  registry.set(key,control);return control;
 }
 
-// Explicit information reading starts the downstream controller, but owns only
-// inventory requests. Downstream can be stopped/restarted from its own toolbar.
+// Information reading can stop its own pipeline without stopping separately
+// started distribution work for the project.
 export async function runArtAnalysisPipeline(args){
  const {project,api,store,profile,job={},accountId='',onProgress}=args;
  const errors=[],pending=[],activeDistribution=new Set();let pausedEpisode,pausedReason;
@@ -168,12 +173,11 @@ export async function runArtAnalysisPipeline(args){
       result=await runArtReviewAnalysis({...args,job,targetEpisodeNumbers:[number],inventoryOnly:true,repairFeedback:result.errors});
      }
      if(!job.cancelled&&result.errors.length){pause(number,result.errors[0]);errors.push(...result.errors);}
-    }catch(error){if(error.artCheckpointFailure){job.cancelled=true;job.pipelineFailure=error.message;throw error;}if(!job.cancelled){const message=`第 ${number} 集：${error.message}`;pause(number,message);errors.push(message);}}
+    }catch(error){if(error.artCheckpointFailure){cancelArtModelJob(api,job);control.stopOwned(job);job.pipelineFailure=error.message;throw error;}if(!job.cancelled){const message=`第 ${number} 集：${error.message}`;pause(number,message);errors.push(message);}}
     finally{job.activeEpisodes=job.activeEpisodes.filter(n=>n!==number);onProgress?.();}
    });
   }
-  if(pausedEpisode)break;
-  // A successful inventory remains owned by distribution, including on user stop.
+  if(job.cancelled||pausedEpisode)break;
   if(!hasArtCandidates(store.snapshot().episodes[number]))continue;
   const distributed=control.enqueueEpisode(episode,{...args,onModelFailure:error=>pause(number,`第 ${number} 集：${error.message}`),
    prepareVoices:args.prepareVoices??(!args.detailsOnly&&!args.focusItem)});
@@ -182,7 +186,9 @@ export async function runArtAnalysisPipeline(args){
   distributed.then(()=>activeDistribution.delete(distributed),()=>activeDistribution.delete(distributed));
 
  }
- const results=await Promise.all(pending);for(const result of results)errors.push(...result);
+ const results=await Promise.all(pending);
+ if(job.cancelled){errors.length=0;pausedReason=undefined;pausedEpisode=undefined;}
+ else for(const result of results)errors.push(...result);
  if(!job.cancelled&&!pausedEpisode)errors.push(...await control.autoAssociate());
  let automaticPublication;
  if(!job.cancelled&&!pausedEpisode&&store.snapshot().workflow==='auto-publish'&&!args.targetEpisodeNumbers?.length&&!args.mapOnly&&!args.detailsOnly&&!args.focusItem){

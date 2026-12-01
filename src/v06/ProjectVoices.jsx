@@ -1,3 +1,4 @@
+import {cancelArtModelJob} from '../../core/artModelQueue.js';
 import {getVoiceGenerationQueue} from '../../core/voiceGenerationQueue.js';
 import {AudioLines,Plus} from 'lucide-react';
 import {existingVoiceSelection} from '../../core/voiceSelection.js';
@@ -59,7 +60,7 @@ export default function ProjectVoices({project,assets,api,state,accountId,canEdi
  const [concurrencySelection,setConcurrencySelection]=useState(()=>({scope:concurrencyScope,value:readConcurrency()}));
  const concurrency=concurrencySelection.scope===concurrencyScope?concurrencySelection.value:readConcurrency(),validConcurrency=Number.isSafeInteger(Number(concurrency))&&Number(concurrency)>0;
  const changeConcurrency=value=>{setConcurrencySelection({scope:concurrencyScope,value});if(Number.isSafeInteger(Number(value))&&Number(value)>0)try{localStorage.setItem(concurrencyScope,value);}catch{}};
- useEffect(()=>{alive.current=true;const unsub=store.subscribe(()=>alive.current&&setLedger(store.snapshot()));return()=>{alive.current=false;unsub();if(job.current){job.current.cancelled=true;for(const taskId of job.current.taskIds||[])api.cancelAiTask?.({taskId});}};},[store,api]);
+ useEffect(()=>{alive.current=true;const unsub=store.subscribe(()=>alive.current&&setLedger(store.snapshot()));return()=>{alive.current=false;unsub();if(job.current)cancelArtModelJob(api,job.current);};},[store,api]);
  useEffect(()=>{let current=true;store.load(project,assets).then(async()=>{if(canEdit)await recoverCharacterVoiceResults({characters:projectVoiceRoster(project,store.snapshot()).characters,store,api,projectId:project.id,accountId});if(current)setLoaded(true);}).catch(e=>current&&setError(e.message));return()=>{current=false;};},[store,project,assets,api,canEdit,accountId]);
  useEffect(()=>{if(validConcurrency)generationQueue.setLimit(Number(concurrency));},[generationQueue,concurrency,validConcurrency]);
  const enqueue=(character,fields,selected)=>{
@@ -115,7 +116,7 @@ export default function ProjectVoices({project,assets,api,state,accountId,canEdi
    </div>
    <div className="voice-toolbar-row voice-toolbar-secondary">
     <div className="voice-reading-actions"><ModelSelect profiles={state.apiProfiles||[]} value={modelId} onChange={setModelId} label="信息补全模型" disabled={busy}/><button className="secondary" disabled={disabled||!model} onClick={read}>一键补全</button><button className="secondary" disabled={disabled} onClick={()=>execute(async()=>{const count=await recoverCharacterVoiceResults({characters:roster.characters,store,api,projectId:project.id,accountId,allowLegacy:true});setNotice(count?`已找回 ${count} 条语音`:'没有可匹配的已有语音');})}>找回已有语音</button></div>
-    {(busy||generating)&&<button className="ghost voice-stop" onClick={()=>{generationQueue.stop();if(job.current){job.current.cancelled=true;for(const id of job.current.taskIds||[])api.cancelAiTask?.({taskId:id});setNotice('已停止排队任务，正在生成的音频完成后会保留');}}}>停止</button>}
+    {(busy||generating)&&<button className="ghost voice-stop" onClick={()=>{generationQueue.stop();if(job.current){cancelArtModelJob(api,job.current);setNotice('已停止排队任务，正在生成的音频完成后会保留');}}}>停止</button>}
    </div>
   </div>
   <div className="voice-locator-row"><button aria-label="向左浏览人物" onClick={()=>nav.current?.scrollBy({left:-320,behavior:'smooth'})}>‹</button><nav ref={nav} aria-label="按出场集数快速定位人物">{characters.map(c=><button key={c.key} onClick={()=>locate(c.key)} title={`${c.name} · ${ledger.voiceProfiles?.[c.key]?.confirmed?'已采用':'待配置'}`}>{c.name}<small>{c.episodes.length}集</small></button>)}</nav><button aria-label="向右浏览人物" onClick={()=>nav.current?.scrollBy({left:320,behavior:'smooth'})}>›</button><input type="search" aria-label="搜索人物音色" placeholder="搜索人物 / 音色" value={search} onChange={e=>setSearch(e.target.value)}/></div>

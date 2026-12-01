@@ -29,6 +29,7 @@ import { uniqueAssetImages, ungeneratedAssets, reconcileAssetSelection,visibleAr
 import {assetHasAdoptedImage,assetSkipsReferenceImage} from '../../core/assetReferencePolicy.js';
 import {runContinuousArtAnalysis} from '../../core/artContinuousAnalysis.js';
 import {getArtDistributionController} from '../../core/artAnalysisPipeline.js';
+import {cancelArtModelJob} from '../../core/artModelQueue.js';
 import AssetSceneLinks from './AssetSceneLinks.jsx';
 import {getArtReviewStore,summarizeArtReview} from '../../core/artReviewPersistence.js';
 import {artReviewFailureSummary} from '../../core/artReviewBatch.js';
@@ -93,9 +94,12 @@ const runAnalysis = args => runContinuousArtAnalysis(args);
 
 const stopAnalysis = async ({projectId,api,accountId}) => {
  const key=analysisJobKey(accountId,projectId),jobs=[...(collabAnalysisRuns.get(key)||[])];
- for(const job of jobs){job.cancelled=true;job.wakeRetry?.();job.status='stopped';job.notice='已停止信息读取，已有清单继续分发';}
+ const distribution=getArtDistributionController({api,projectId,accountId});
+ for(const job of jobs){
+  job.status='stopping';job.notice='正在停止分析…';
+  cancelArtModelJob(api,job);distribution.stopOwned(job);
+ }
  analysisChanged(key);
- await Promise.allSettled([...new Set(jobs.flatMap(job=>[job.taskId,...(job.taskIds||[])]).filter(Boolean))].map(taskId=>api.cancelAiTask?.({taskId})));
 };
 
 function useCollabAnalysisJob(project,api,accountId,assets=[]) {
@@ -136,13 +140,20 @@ async function startCollabArtAnalysis({ project, assets, genre, profile, api, re
   if (!allEpisodes.length) throw new Error('没有识别到可分析的剧本分集，请先添加剧本分集');
   const scope = targetEpisodeNumbers?.length ? `第 ${targetEpisodeNumbers.join('、')} 集` : '全部分集';
   const job = { status: 'running', error: '', notice: `${scope}美术分析准备中…`, cancelled: false, taskId: '', targetEpisodeNumbers,activeEpisodes:[] };
+  const retries=new Map();
+  job.onModelRetry=(status,request)=>{
+    if(status)retries.set(request,status);else retries.delete(request);
+    const retry=[...retries.values()].at(-1);
+    job.retryNotice=retry&&!job.cancelled?`自动重试 ${retry.attempt}/${retry.maxAttempts}${retry.httpStatus?` · HTTP ${retry.httpStatus}`:''}`:'';
+    analysisChanged(key);
+  };
   collabAnalysisJobs.set(key, job);runs.add(job);analysisChanged(key);
   try {
     const result = await runAnalysis({ project, genre, profile, api, job, manualBackground,
       targetEpisodeNumbers, existingAssets: assets, force, mapOnly, focusItem, detailsOnly, accountId,
       pipeline:true,onPublished:published=>window.dispatchEvent(new CustomEvent('xingzhou-storyboard-published',{detail:{accountId,project:published}})),onBindingSaved:data=>notifyBindingSaved(project.id,accountId,data),onProgress: () => analysisChanged(key) });
     job.status = job.cancelled ? 'stopped' : result.errors?.length ? 'paused' : result.workflow?.phase==='review' ? 'awaiting-review' : 'completed'; job.taskId = '';
-    Object.assign(job,result);job.notice = result.automaticPublication&&!result.automaticPublication.remaining&&!result.errors?.length?`全剧 ${result.automaticPublication.published} 条提示词已自动核实发布`:`${artSyncNotice(result)} ${result.workflow?.message||''}`;job.error=result.errors?.length?('分析暂停 · '+result.errors[0]+(result.errors.length>1?`（另有 ${result.errors.length-1} 项待核对）`:'')):'';
+    Object.assign(job,result);job.notice = job.cancelled?'分析已停止，已完成清单已保存':result.automaticPublication&&!result.automaticPublication.remaining&&!result.errors?.length?`全剧 ${result.automaticPublication.published} 条提示词已自动核实发布`:`${artSyncNotice(result)} ${result.workflow?.message||''}`;job.error=!job.cancelled&&result.errors?.length?'分析暂停 · '+result.errors[0]:'';
   } catch (error) {
     job.taskId = '';
     if (job.cancelled&&!job.pipelineFailure || String(error.message || '').includes('任务已停止')) {
@@ -303,7 +314,8 @@ function InfoSection({ project, assets, refresh, api, state, canEdit, accountId,
         </div>
         <div className="art-config-status" aria-live="polite">
         <AnalysisSyncDetails job={analysisJob}/>
-        {(notice || analysisJob?.notice) && <div className="collab-notice">{notice || analysisJob.notice}</div>}
+        {(notice || analysisJob?.notice || analysisJob?.retryNotice) && <div className="collab-notice" role="status">{analysisJob?.retryNotice || notice || analysisJob?.notice}</div>}
+        {analysisJob?.error&&analysisJob?.errors?.length>1&&<details className="collab-notice"><summary>其他分析问题（{analysisJob.errors.length-1}）</summary><ul>{analysisJob.errors.slice(1).map(message=><li key={message}>{message}</li>)}</ul></details>}
         </div>
       </aside>
       <section className="collab-info-script">

@@ -4,7 +4,7 @@ import {applySceneDistribution,sceneDistributionMessages,sceneDistributionStamp,
 import {isReviewCurrent,needsArtReviewDetails} from './artReview.js';
 import {isArtDetailDeferred} from './artDeferredDetails.js';
 import {runBindingRepair} from './importedArtBinding.js';
-import {getArtModelQueue,requestArtModel} from './artModelQueue.js';
+import {artModelSignal,cancelArtModelJob,getArtModelQueue,readArtModelOutput,requestArtModel} from './artModelQueue.js';
 import {createTaskPool} from './asyncTaskPool.js';
 import {taskPriority} from './taskPriority.js';
 import {analysisEpisodes} from './collabEpisodes.js';
@@ -92,7 +92,7 @@ export function createPromptDistributionService({api,projectId,accountId,getCont
     return changed?{...saveBindingVersion(state.saved,state.snapshot,decisions),sceneDistributionAttempts:attempts}:null;
    });
   },
-  async stop(){paused=true;generation++;modelQueue.notify();const ids=[...tasks.values()].filter(t=>!t.manual).flatMap(t=>t.taskIds);await Promise.allSettled(ids.map(taskId=>api.cancelAiTask?.({taskId})));emit();},
+  async stop(){paused=true;generation++;for(const task of tasks.values())if(!task.manual)cancelArtModelJob(api,task);emit();},
   run(entryId,{profile,manual=false,versionId,job={},voiceEnabled=true}={}){
    const sceneId=entrySceneId(entryId);
    if(maintenance.has(sceneId))return Promise.reject(Error('本场正在补充，请完成后再分发'));
@@ -129,10 +129,11 @@ export function createPromptDistributionService({api,projectId,accountId,getCont
      const seeded=currentEntryBinding(state.snapshot,entry,state.decisions[entryId]);
      const seed={...seeded,needs:state.decisions[entryId]?.signature===seeded.signature?state.decisions[entryId].needs:seeded.needs.filter(n=>n.locked),issue:''};
      notice=`${manual?'重新':'自动'}分发 ${entry.label}`;emit();
-     const result=await runBindingRepair({maxAttempts:1,messages:sceneDistributionMessages(state.snapshot,entry,seed,sceneSource(state.ctx,entry.sceneId),{voiceEnabled}),onAttempt:attempt=>{task.attempt=attempt;phase('waiting');},call:messages=>{
+     const result=await runBindingRepair({maxAttempts:1,messages:sceneDistributionMessages(state.snapshot,entry,seed,sceneSource(state.ctx,entry.sceneId),{voiceEnabled}),onAttempt:attempt=>{task.attempt=attempt;phase('waiting');},call:async messages=>{
       const taskId=crypto.randomUUID();task.taskIds.push(taskId);job.taskIds||=[];job.taskIds.push(taskId);
       const cardCount=state.snapshot.entries.find(e=>e.id===entryId)?sceneCards(state.snapshot,state.snapshot.entries.find(e=>e.id===entryId)).length:0;
-      return requestArtModel(api,{...structuredClone(profile),profileId:profile.id,messages,taskId,maxOutputTokens:Math.min(8192,Math.max(2048,512+cardCount*64)),analysisMode:true},{manual,job,priority,isStopped:stopped,onStart:()=>{task.startedAt=Date.now();task.receivedBytes=0;phase('requesting');},onProgress:status=>{if(stopped())return;if(status.receivedBytes>task.receivedBytes){task.receivedBytes=status.receivedBytes;phase('receiving');}}});
+      const reply=await requestArtModel(api,{...structuredClone(profile),profileId:profile.id,messages,taskId,maxOutputTokens:Math.min(8192,Math.max(2048,512+cardCount*64)),analysisMode:true,resultEnvelope:true},{manual,job,priority,signal:artModelSignal(task),isStopped:stopped,onStart:()=>{task.startedAt=Date.now();task.receivedBytes=0;phase('requesting');},onProgress:status=>{if(stopped())return;if(status.receivedBytes>task.receivedBytes){task.receivedBytes=status.receivedBytes;phase('receiving');}}});
+      return readArtModelOutput(reply,profile);
      },isStopped:stopped,validate:raw=>calibratedEntryAssociation(state.snapshot,entry,seed,raw,sceneSource(state.ctx,entry.sceneId),{voiceEnabled})});
      if(stopped())throw Error('任务已停止');
      phase('saving');

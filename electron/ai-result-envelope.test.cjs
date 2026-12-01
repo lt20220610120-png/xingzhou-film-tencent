@@ -11,7 +11,7 @@ function ipcBridge(requestText){
  const handlers=new Map();
  const main=fs.readFileSync(path.join(__dirname,'main.cjs'),'utf8');
  const source=main.slice(main.indexOf('const activeAiRequests='),main.indexOf('const analysisStore='));
- vm.runInNewContext(source,{requestText,assertTextProviderAvailable,chatgptRun:async()=>{throw new Error('browser must not start in serializer tests');},geminiRun:async()=>{throw new Error('browser must not start in serializer tests');},AbortController,ipcMain:{handle:(channel,handler)=>handlers.set(channel,handler)}});
+ vm.runInNewContext(source,{requestText,assertTextProviderAvailable,chatgptRun:async()=>{throw new Error('browser must not start in serializer tests');},geminiRun:async()=>{throw new Error('browser must not start in serializer tests');},AbortController,setTimeout,clearTimeout,ipcMain:{handle:(channel,handler)=>handlers.set(channel,handler)}});
  return payload=>handlers.get('ai-chat')(null,payload);
 }
 
@@ -89,4 +89,13 @@ test('desktop IPC through Skill execution pauses a throttled real batch and leav
  assert.equal(paused.phase,'paused');assert.equal(started.length,1);
  assert.equal(paused.targets[1].status,'pending');
  assert.equal(paused.errors[0].code,'RATE_LIMITED');
+});
+
+test('art IPC keeps a safe retry delay and socket code for the renderer',async()=>{
+ const bridge=ipcBridge(async()=>{throw Object.assign(Error('connection did not complete'),{httpStatus:429,retryAfterMs:17000,cause:{code:'ECONNRESET',private:'mock-secret'}});});
+ const reply=await bridge({artAnalysis:true,resultEnvelope:true});
+ assert.equal(reply.retryAfterMs,17000);
+ assert.equal(reply.transportCode,'ECONNRESET');
+ assert.equal('cause' in reply,false);
+ assert.equal((await bridge({resultEnvelope:true})).retryAfterMs,undefined);
 });

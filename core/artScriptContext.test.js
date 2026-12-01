@@ -47,7 +47,7 @@ test('malformed responses receive targeted corrections and never exceed three at
 });
 
 test('background keeps an API refusal distinct from missing script evidence',async()=>{
- for(const [httpStatus,error] of [[400,'unsupported parameter thinking'],[401,'token invalid'],[429,'upstream limit'],[503,'WorkBuddy 无可用账号']]){
+ for(const [httpStatus,error] of [[400,'unsupported parameter thinking'],[401,'token invalid'],[403,'access denied'],[404,'model not found']]){
   const f=fixture();
   f.api.aiChat=async p=>{f.calls.push(p);return {ok:false,httpStatus,error}};
   await assert.rejects(ensureArtScriptContext({...f,project:{script:'时代背景：1982 年深秋。'},waitForRetry:async()=>{}}),
