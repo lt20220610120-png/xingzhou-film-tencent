@@ -49,7 +49,7 @@ export function MediaPreview({ item, onClose, onDownload }) {
   };
   const download = async () => {
     setDownloading(true); setMessage('');
-    try { if (await onDownload(item)) setMessage('文件已保存'); }
+    try { const result=await onDownload(item);if(result)setMessage(typeof result==='string'?'文件已保存 · '+result:'文件已保存'); }
     catch (error) { setMessage(error.message || '下载失败，请重试'); }
     finally { setDownloading(false); }
   };

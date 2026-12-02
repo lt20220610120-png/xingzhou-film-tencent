@@ -580,7 +580,7 @@ function App() {
         {(visitedWorkspaces.collab || nav === 'collab') && <WorkspacePresence active={!!role&&nav==='collab'}><CollabWorkspace key={JSON.stringify([account?.id,dataDirectory,directoryEpoch])} state={state} api={api} account={account} dataDirectory={dataDirectory} /></WorkspacePresence>}
         {(canvasVisited || nav === 'canvas') && <div className="canvas-preserved" hidden={nav !== 'canvas'}>{window.xingzhou
           ? <iframe ref={canvasFrameRef} className="canvas-embed" src={`xzapp://canvas/index.html?v=${packageInfo.version}${initialCanvasRoute.current}`} title="无限画布" allow="clipboard-read; clipboard-write" />
-          : <CanvasWorkspace state={state} setState={setState} api={api} />}</div>}
+          : <CanvasWorkspace state={state} setState={setState} api={api} accountId={account?.id} />}</div>}
         {(visitedWorkspaces.director || nav === 'director') && <WorkspacePresence active={!!role&&nav==='director'}>
           <DirectorWorkspace
             key={account?.id}

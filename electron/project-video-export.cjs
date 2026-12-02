@@ -37,10 +37,10 @@ async function copyExport(input,destination,guard){
   }
  }finally{await fs.unlink(temporary).catch(missing);}
 }
-async function exportProjectVideos({project,ids,jobs,media,folder,mediaRoot,download,layout='episodes',guard=async()=>{}}){
+async function exportProjectVideos({project,ids,jobs,media,folder,mediaRoot,download,localizeLibTV,layout='episodes',guard=async()=>{}}){
  if(!['episodes','flat'].includes(layout))throw Error('请选择有效的视频下载方式');
  if(!Array.isArray(ids)||ids.length>20000)throw Error('请选择有效的视频范围');
- const [base,root]=await Promise.all([fs.realpath(mediaRoot),fs.realpath(folder)]),errors=[],seen=new Set();let completed=0;
+ const [base,root]=await Promise.all([fs.realpath(mediaRoot),fs.realpath(folder)]),errors=[],seen=new Set(),notices=new Set();let completed=0;
  for(const item of ids){const key=JSON.stringify([item.jobId,item.mediaId]);if(seen.has(key))continue;seen.add(key);try{
   await guard();const job=item.jobId?jobs.find(j=>j.id===item.jobId&&j.projectId===project.id&&j.kind==='video'&&j.status==='success'&&!j.projectVideoDeleted):null;
   const source=item.mediaId?media.find(m=>m.id===item.mediaId&&m.kind==='video'):job;
@@ -49,7 +49,12 @@ async function exportProjectVideos({project,ids,jobs,media,folder,mediaRoot,down
   const shotId=source.shotId||String(source.note||'').match(/\[shot:([^\]]+)\]/)?.[1],shot=shotId?(project.episodes||[]).flatMap(e=>e.storyboardPrompts||e.prompts||[]).find(s=>s.id===shotId||s.sourcePromptId===shotId):null;
   const label=shot?.label||source.shotLabel||source.promptLabel||source.note||source.scene||source.id;
   let input=source.filePath;
-  if(!input||!await fs.stat(input).catch(()=>null)){if(!/^https?:\/\//i.test(source.url||''))throw Error('视频下载地址不可用');input=await download(source.url,base,videoDownloadExtension(source));}
+  if(source===job&&job.provider==='libtv'&&(!input||!await fs.stat(input).catch(()=>null))){
+   const local=await localizeLibTV(job);
+   input=local.filePath;
+   if(local.watermarkNotice)notices.add(local.watermarkNotice);
+   if(!input)throw Error('LibTV 原视频尚未下载');
+  }else if(!input||!await fs.stat(input).catch(()=>null)){if(!/^https?:\/\//i.test(source.url||''))throw Error('视频下载地址不可用');input=await download(source.url,base,videoDownloadExtension(source));}
   input=await fs.realpath(input);const rel=path.relative(base,input);if(!rel||rel.startsWith('..')||path.isAbsolute(rel))throw Error('视频不在素材目录');
   if(!(await fs.stat(input)).size)throw Error('视频文件为空');
   await guard();
@@ -59,6 +64,6 @@ async function exportProjectVideos({project,ids,jobs,media,folder,mediaRoot,down
   await copyExport(input,dest,guard);
   completed++;
  }catch(e){errors.push(e.message);}}
- return {completed,errors};
+ return {completed,errors,...(notices.size?{watermarkNotice:[...notices].join(' · ')}:{})};
 }
 module.exports={exportProjectVideos};

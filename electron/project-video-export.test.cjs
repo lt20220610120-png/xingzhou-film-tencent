@@ -67,3 +67,24 @@ test('flat download leaves all episodes in one project folder and rejects unknow
  assert.deepEqual(fs.readdirSync(path.join(folder,'剧')).sort(),['1-1-1-ai.mp4','2-1-1-import.mov']);
  await assert.rejects(exportProjectVideos({...options,layout:'unknown'}),/下载方式/);
 });
+
+test('pool export of a linked LibTV result retrieves only its official original receipt and carries the community watermark notice',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-pool-libtv-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const folder=path.join(root,'export'),mediaRoot=path.join(root,'media');
+ fs.mkdirSync(folder);fs.mkdirSync(mediaRoot);
+ const job={id:'lib-result',kind:'video',status:'success',provider:'libtv',storage:'link',projectId:'project',episode:2,shotLabel:'2-1-1',
+  referenceAccountId:'owner',libtvIdentity:'original-space',libtvProjectId:'original-canvas',libtvNodeId:'original-node',url:'https://fixture.invalid/preview'};
+ const saved=path.join(mediaRoot,'official.mp4'),notice='当前账号为非会员，已按 LibTV 规则下载带水印结果';
+ const bytes=fs.readFileSync(path.join(__dirname,'fixtures/preview-seek.mp4'));
+ let officialReads=0,rawDownloads=0;
+ const options={project:{id:'project',name:'测试'},ids:[{jobId:job.id},{jobId:job.id}],jobs:[job],media:[],folder,mediaRoot,
+  download:async()=>{rawDownloads++;throw Error('unexpected direct download');},
+  localizeLibTV:async original=>{assert.equal(original,job);officialReads++;fs.writeFileSync(saved,bytes);return{filePath:saved,watermarkNotice:notice};}};
+ const result=await exportProjectVideos(options);
+ assert.deepEqual(result,{completed:1,errors:[],watermarkNotice:notice});
+ assert.deepEqual([officialReads,rawDownloads],[1,0]);
+ assert.deepEqual(fs.readFileSync(path.join(folder,'测试','第2集','2-1-1-lib-result.mp4')),bytes);
+ const unavailable=await exportProjectVideos({...options,localizeLibTV:async()=>{throw Error('无法确认会员态');}});
+ assert.equal(unavailable.completed,0);assert.match(unavailable.errors[0],/会员态/);assert.equal(rawDownloads,0);
+});

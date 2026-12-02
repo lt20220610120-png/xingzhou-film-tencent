@@ -5,6 +5,7 @@ const {setTimeout:delay}=require('node:timers/promises');
 const {createLibTVNetwork,acceptsHost,untilAbort,normalizeLibTVNetworkOptions}=require('./libtv-network.cjs');
 const {failure:networkFailure,codeFromCLI}=require('./libtv-network-error.cjs');
 const {writeJsonAtomic}=require('./atomic-json.cjs');
+const {downloadResult,downloadDiagnostic}=require('./libtv-download.cjs');
 const PREPARE_RETRY_DELAYS=[1_500,4_000];
 const READ_TIMEOUT=45_000,READ_ATTEMPT_TIMEOUT=12_000,UPLOAD_TIMEOUT=90_000,PREPARE_TIMEOUT=240_000;
 const stopped=()=>Error('LibTV 本机连接已停止');
@@ -49,12 +50,27 @@ function parseCLIJSON(text){
 function loginURL(text){
  for(const match of String(text).matchAll(/https:\/\/[^\s<>"']+/g))try{
   const u=new URL(match[0]),callback=new URL(u.searchParams.get('callback_url'));
-  if(u.origin==='https://www.liblib.tv'&&!u.username&&!u.password&&callback.protocol==='http:'&&callback.hostname==='127.0.0.1'&&callback.port&&callback.pathname==='/callback'&&!callback.username&&!callback.password)return u.href;
+  if(u.origin==='https://www.liblib.tv'&&u.pathname==='/zh'&&u.searchParams.size===1&&!u.hash&&!u.username&&!u.password&&!callback.search&&!callback.hash&&callback.protocol==='http:'&&callback.hostname==='127.0.0.1'&&callback.port&&callback.pathname==='/callback'&&!callback.username&&!callback.password)return u.href;
  }catch{}
  return null;
 }
 const digest=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
-function libtvResultURLs(raw){const rows=raw?.nodes||raw?.data?.nodes||[raw?.node||raw];const urls=[];for(const n of rows){const d=n?.data||n;for(const value of [d?.url,d?.urls,...(d?.results||[]).flatMap(r=>[r.url,r.urls])])for(const u of Array.isArray(value)?value:[value])if(typeof u==='string'&&/^https:\/\//i.test(u))urls.push(u);}return [...new Set(urls)];}
+function libtvNodes(raw,nodeId){
+ const candidates=Array.isArray(raw)?raw:raw?.matches||raw?.nodes||raw?.data?.nodes||[raw?.node||raw];
+ return candidates.filter(row=>!nodeId||row?.nodeKey===nodeId||row?.id===nodeId||candidates.length===1&&!row?.nodeKey&&!row?.id);
+}
+function libtvResultURLs(raw,nodeId){
+ const urls=new Set();
+ for(const node of libtvNodes(raw,nodeId)){
+  const data=node?.data||node;
+  for(const item of [node,data,...(Array.isArray(data?.results)?data.results:[])]){
+   for(const value of [item?.url,item?.urls,item?.resultUrls])for(const url of Array.isArray(value)?value:[value]){
+    if(typeof url==='string'&&/^https:\/\//i.test(url))urls.add(url);
+   }
+  }
+ }
+ return [...urls];
+}
 const {sha256File}=require('./file-digest.cjs');
 async function installBinary(root,fetchFn=fetch,external){
  const tools=path.join(root,'tools'),dest=path.join(tools,VERSION,'libtv.exe');
@@ -88,31 +104,35 @@ async function installBinary(root,fetchFn=fetch,external){
  }
 }
 function cliFailure(text, operation){
+ if(operation==='download'){const diagnostic=downloadDiagnostic(text);if(diagnostic)return diagnostic;}
  if(operation==='upload'&&/\bENOENT\b|no such file or directory|找不到.*文件/i.test(text))return Error('参考文件已移动或当前电脑无法读取，请从项目素材重新载入');
  const code=codeFromCLI(text);
+ if(code!=='HTTP_429'&&operation==='node'&&require('./libtv-slot-store.cjs').isInsufficient(text))return Object.assign(Error('LibTV 当前空间积分不足'),{code:'LIBTV_QUOTA'});
  const authStatus=code==='HTTP_401'||code==='HTTP_403';
  if(authStatus||/unauthorized|未登录|登录.*失效/i.test(text))return Object.assign(Error('LibTV 登录失效或账号无权限，请重新连接'),{code:'LIBTV_AUTH'});
- if(/余额|积分|算力|credit/i.test(text))return Error('LibTV 积分或账号额度不足，请在官网核对');
  if(code){
   const candidate=/\b(?:host|hostname)\s*:\s*['"]([a-z0-9.-]+)['"]/i.exec(text)?.[1]||/attempted address(?:es)?:\s*([a-z0-9.-]+)(?::443|,|\s|\))/i.exec(text)?.[1];
   return networkFailure(code,{host:candidate&&acceptsHost(candidate)?candidate:''});
  }
  return Error(/schema|parameter|参数|model|模型/i.test(text)?'LibTV 拒绝了模型参数，请刷新模型与参数后核对':'LibTV 命令未完成，请检查网络、账号或原画布任务');
 }
-function spawnCLI(binary,args,{configDir,cwd,onStderr,signal,children,networkEnv={}}){
+function spawnCLI(binary,args,{configDir,cwd,cacheDir,authToken,onStderr,signal,children,networkEnv={}}){
  if(args.join(' ').length>28000)throw Error('LibTV 本机命令长度超限，请缩短当前镜头提示词或参考路径');
- const env={...process.env,...networkEnv};for(const key of Object.keys(env))if(env[key]==null)delete env[key];for(const k of Object.keys(env))if(/^LIBTV_/i.test(k))delete env[k];env.LIBTV_CONFIG_DIR=configDir;
+ const env={...process.env,...networkEnv};for(const key of Object.keys(env))if(env[key]==null)delete env[key];for(const k of Object.keys(env))if(/^LIBTV_/i.test(k))delete env[k];env.LIBTV_CONFIG_DIR=configDir;env.LIBTV_DISABLE_REPORT='1';if(authToken)env.LIBTV_TOKEN=authToken;
+ if(cacheDir){fs.mkdirSync(cacheDir,{recursive:true});env.TEMP=env.TMP=env.TMPDIR=cacheDir;}
  for(const k of ['LIBTV_LOGIN_WEB_URL','LIBTV_LOGIN_WEB_PATH','LIBTV_ACCESS_KEY','LIBLIB_ACCESS_KEY','LIBLIB_SECRET_KEY','NODE_OPTIONS'])delete env[k];
  return new Promise((resolve,reject)=>{
   const child=spawn(binary,args,{cwd,env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']});children.add(child);
-  let stdout='',errorText='';const abort=()=>child.kill();
+  child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+  let stdout='',errorText='',oversize=false;const abort=()=>child.kill();
   if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
-  child.stdout.on('data',b=>{stdout+=b.toString('utf8');if(stdout.length>12*1024*1024)child.kill();});
+  child.stdout.on('data',b=>{stdout+=b.toString('utf8');if(stdout.length>32*1024*1024){oversize=true;child.kill();}});
   child.stderr.on('data',b=>{const chunk=b.toString('utf8');errorText=(errorText+chunk).slice(-16000);onStderr?.(chunk);});
   child.on('error',()=>reject(Error('LibTV 连接器无法启动，请重新安装连接器')));
   child.on('close',code=>{children.delete(child);signal?.removeEventListener('abort',abort);
    if(signal?.aborted)return reject(Error('本地等待已停止，官方任务可能仍在运行；请查询原画布，不要重复生成'));
-   if(code!==0){try{const terminal=parseCLIJSON(stdout);if(terminal.status===3)return resolve(terminal);}catch{}return reject(cliFailure(errorText,args[0]));}
+   if(oversize)return reject(Error('LibTV 原画布节点响应超过读取大小限制'));
+   if(code!==0){try{const terminal=parseCLIJSON(stdout);if(args.includes('--run')&&[3,4].includes(Number(terminal.status)))return resolve(terminal);}catch{}return reject(cliFailure(errorText,args[0]));}
    if(args[0]==='download')return resolve({ok:true});
    try{resolve(parseCLIJSON(stdout));}catch{if(args[0]==='login'||args[0]==='logout')resolve({ok:true});else reject(Error('LibTV 返回格式暂无法识别，请查看官方画布'));}
   });
@@ -188,14 +208,14 @@ async function processReferencePhase(entries,signal,abort,withReferenceSlot,work
  if(signal.aborted)throw stopped();
 }
 function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,fetchFn=fetch,readReference,network,clock=Date.now,onCredentialError=()=>{},
- readAttemptTimeout=READ_ATTEMPT_TIMEOUT,retryDelays=PREPARE_RETRY_DELAYS}={}){
+ loginTimeout=180_000,readAttemptTimeout=READ_ATTEMPT_TIMEOUT,queryAttemptTimeout=60_000,downloadAttemptTimeout=120_000,validateDownloadMedia,retryDelays=PREPARE_RETRY_DELAYS}={}){
  const networkSettingsFile=path.join(root,'network-settings.json');
  let settings={mode:'system',proxyUrl:''};
  try{settings=normalizeLibTVNetworkOptions(JSON.parse(fs.readFileSync(networkSettingsFile,'utf8')));}catch{}
  const createTransport=()=>createLibTVNetwork({getSettings:()=>settings});
  let transport=network||(runCLI?null:createTransport()),lifetime=new AbortController(),settingsWrite=Promise.resolve(),changingNetwork=false;
  const diagnostics=new Map();
- const children=new Set(),sessions=new Map(),preparations=new Set(),withReferenceSlot=createReferenceScheduler(),withMetadataSlot=createReferenceScheduler();let installer;
+ const children=new Set(),preparations=new Set(),withReferenceSlot=createReferenceScheduler(),withMetadataSlot=createReferenceScheduler();let installer;
  async function binary(signal){
   if(ensureBinary)return untilAbort(ensureBinary(),signal);
   if(!installer){
@@ -212,14 +232,19 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    if(!--entry.users&&!entry.done&&installer===entry){installer=null;entry.controller.abort(stopped());}
   }
  }
- const ownerKey=id=>{if(typeof id!=='string'||!id)throw Error('请先登录行舟影视账号');return digest(id).slice(0,32);};
- const session=id=>{const key=ownerKey(id);if(!sessions.has(key)){const dir=path.join(root,'accounts',key);fs.mkdirSync(dir,{recursive:true});sessions.set(key,{key,dir,leases:0,runs:0,login:null,pendingLogin:false});}return sessions.get(key);};
- const canEncrypt=()=>{if(!safeStorage?.isEncryptionAvailable())throw Error('系统凭据加密暂不可用，无法连接 LibTV');};
- const {atomicWriteSync}=require('./atomic-json.cjs');
- function unseal(s){canEncrypt();const plain=path.join(s.dir,'credentials.json'),sealed=path.join(s.dir,'credentials.enc');if(!fs.existsSync(plain)&&fs.existsSync(sealed))atomicWriteSync(plain,safeStorage.decryptString(fs.readFileSync(sealed)));}
- function seal(s){if(s.leases)return;const plain=path.join(s.dir,'credentials.json');if(!fs.existsSync(plain))return;canEncrypt();const bytes=safeStorage.encryptString(fs.readFileSync(plain,'utf8'));atomicWriteSync(path.join(s.dir,'credentials.enc'),bytes);fs.unlinkSync(plain);}
  const credentialFailure=error=>{try{onCredentialError(error);}catch{}};
- const accountRoot=path.join(root,'accounts');if(fs.existsSync(accountRoot)&&safeStorage?.isEncryptionAvailable())for(const entry of fs.readdirSync(accountRoot,{withFileTypes:true}))if(entry.isDirectory()&&!entry.isSymbolicLink()&&/^[a-f0-9]{32}$/.test(entry.name)){const s={key:entry.name,dir:path.join(accountRoot,entry.name),leases:0,runs:0,login:null,pendingLogin:false};sessions.set(entry.name,s);try{seal(s);}catch(error){credentialFailure(error);}}
+ const vault=require('./libtv-slot-store.cjs').createSlotStore(root,safeStorage,credentialFailure);
+ const {ownerKey,session,seal,unseal}=vault,sessions=vault.contexts;
+ const authorizations=new Map();
+ const issuedLoginPorts=path.join(root,'authorization-ports.json');
+ function reserveCallback(url){
+  // 1.2.0 identifies its callback by an ephemeral port and a fixed /callback path.
+  // Never give a second authorization the endpoint of a previously displayed link.
+  const port=new URL(new URL(url).searchParams.get('callback_url')).port;
+  const used=fs.existsSync(issuedLoginPorts)?JSON.parse(fs.readFileSync(issuedLoginPorts,'utf8')):[];
+  if(used.includes(port))return false;
+  used.push(port);require('./atomic-json.cjs').atomicWriteSync(issuedLoginPorts,JSON.stringify(used));return true;
+ }
  function clearMetadata(scope,prefix='',completedOnly=false){
   for(const [key,entry] of scope.metadata||[]){
    if(key.startsWith(prefix)&&(!completedOnly||entry.expiresAt!==null&&!entry.borrowers)){scope.metadata.delete(key);entry.controller.abort(stopped());}
@@ -279,11 +304,12 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
  }
  async function retryCommand(id,args,request,signal,upload){
   request.executable=await binary(signal);
-  const deadline=AbortSignal.timeout(upload?UPLOAD_TIMEOUT:READ_TIMEOUT);
+  const largeCanvasRead=args[0]==='node';
+  const deadline=AbortSignal.timeout(upload?UPLOAD_TIMEOUT:largeCanvasRead?180_000:READ_TIMEOUT);
   const budget=operationSignal(signal,deadline);
   try{
    for(let attempt=0;;attempt++){
-    const perAttempt=upload?null:AbortSignal.timeout(readAttemptTimeout);
+    const perAttempt=upload?null:AbortSignal.timeout(largeCanvasRead?queryAttemptTimeout:readAttemptTimeout);
     const attemptOptions={...request,signal:operationSignal(budget,perAttempt),attemptDeadline:perAttempt};
     try{return await commandOnce(id,args,attemptOptions);}
     catch(error){
@@ -319,12 +345,15 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    if(signal.aborted)throw stopped();
    const cwd=path.join(s.dir,'work');fs.mkdirSync(cwd,{recursive:true});
    // Keep credentials sealed while proxy and TLS probes are pending.
-   unseal(s);
-   if(!s.leases)s.idle=new Promise(resolve=>{s.resolveIdle=resolve;});
-   s.leases++;leased=true;
+   const authToken=args[0]==='download'?vault.downloadToken(s):null;
+   const configDir=authToken?path.join(s.dir,'token-read'):s.dir;
+   if(authToken)fs.mkdirSync(configDir,{recursive:true});else{
+    unseal(s);if(!s.leases)s.idle=new Promise(resolve=>{s.resolveIdle=resolve;});
+    s.leases++;leased=true;
+   }
     if(signal.aborted)throw stopped();
     options.beforeRun?.();
-   const result=await (runCLI?untilAbort(runCLI(args,{...options,configDir:s.dir,cwd}),signal):spawnCLI(exe,args,{...options,configDir:s.dir,cwd,children,networkEnv:route?.env}));
+   const result=await (runCLI?untilAbort(runCLI(args,{...options,configDir,cwd,authToken}),signal):spawnCLI(exe,args,{...options,configDir,cwd,authToken,cacheDir:path.join(s.dir,'cache',vault.rowFor(s)?.identity||'authorization'),children,networkEnv:route?.env}));
    if(signal.aborted)throw stopped();
    return args[0]==='download'?{ok:true}:parseCLIJSON(result);
   }catch(reason){
@@ -348,8 +377,15 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
  async function readIdentity(id,signal,onRoute){
   const data=await command(id,['account','info'],{signal,onRoute});
   const user=data?.user||{},account=data?.activeAccount||{};
-  if(!user.uuid&&!user.id)throw Error('LibTV 登录信息无法确认，请重新连接');
-  return {loggedIn:true,ownerKey:ownerKey(id),userName:String(user.nickname||'LibTV 用户'),accountName:String(account.accountName||'个人空间'),accountId:String(account.accountId??''),identity:digest(JSON.stringify([user.uuid||user.id,account.accountId,data.teamId??0])),version:VERSION};
+  const validId=value=>typeof value==='string'&&value.trim().length>0&&value.length<=256||Number.isSafeInteger(value)&&value>=0;
+  if(!validId(user.uuid||user.id))throw Error('LibTV 登录信息无法确认，请重新连接');
+  if(!validId(account.accountId))throw Error('LibTV 未返回有效账号空间，请刷新账号后重试');
+  const s=session(id),info={loggedIn:true,ownerKey:s.key,userKey:digest(String(user.uuid||user.id)),userName:String(user.nickname||'LibTV 用户').slice(0,80).replace(/(1\d{2})\d{4}(\d{4})/g,'$1****$2'),accountName:String(account.accountName||'个人空间').slice(0,100),accountId:String(account.accountId??''),identity:digest(JSON.stringify([user.uuid||user.id,account.accountId,data.teamId??0])),version:VERSION};
+  // 1.2.0 passes through activeAccount. An explicit remaining-credit amount is the only admissible balance.
+  const balance=account.remainingCredits??account.availableCredits??account.creditBalance;
+  if(typeof balance==='number'&&Number.isFinite(balance)&&balance>=0)info.balance=balance;
+  s.singlePersonal=data.accountsCount===1&&Number(data.teamId)===0&&data.teamId!=null;
+  vault.remember(s,info);return info;
  }
  function identity(id,signal,onRoute){
   if(onRoute)return readIdentity(id,signal,onRoute);
@@ -426,7 +462,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
   try{await untilAbort(turn,signal);}catch(error){work.catch(()=>{});throw error;}
   return work;
  }
- async function changeProject(id,action){const s=session(id);if(s.runs||s.leases||s.pendingLogin||s.switching)throw Error('任务正在准备或提交，请完成后再切换 LibTV 项目');s.switching=true;try{return await action(await identity(id));}finally{s.switching=false;}}
+ async function changeProject(id,action,selection){const s=session(id);if(s.runs||s.leases||s.pendingLogin||s.switching)throw Error('任务正在准备或提交，请完成后再切换 LibTV 项目');s.switching=true;try{const info=await identity(id);assertSpace(info,selection);return await action(info);}finally{s.switching=false;}}
  const projectName=name=>{const clean=String(name||'').trim();if(!clean||clean.length>80)throw Error('项目名称需为1至80个字');return clean;};
  function projectIdOf(value){let id=String(value||'').trim();if(id.startsWith('https://')){const u=new URL(id);if(u.origin!=='https://www.liblib.tv'||u.pathname!=='/canvas')throw Error('请填写 LibTV 官方画布链接或项目编号');id=u.searchParams.get('projectId')||'';}if(!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,255}$/.test(id))throw Error('LibTV 项目编号无效');return id;}
   async function cancelConnectionTest(id){
@@ -476,7 +512,195 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    diagnostics.set(id,{controller,work});
    return work;
   }
- return {
+ function busy(scope){return scope.runs||scope.leases||scope.switching||scope.pendingLogin||scope.refreshes;}
+ function assertSpace(info,task){
+  if(task?.libtvIdentity&&task.libtvIdentity!==info.identity)throw Error('该任务属于原 LibTV 账号的「'+String(task.libtvSpaceName||'原空间').slice(0,100)+'」，请切回该空间后继续');
+ }
+ function pinned(scope,info){
+  return {libtvOwnerKey:info.ownerKey,libtvIdentity:info.identity,libtvSpaceName:info.accountName,...(vault.rowFor(scope)?{libtvSlotId:scope.slotId}:{})};
+ }
+ function publicAuth(id){
+  const entry=authorizations.get(ownerKey(id));
+  return {pendingLogin:!!entry?.work,loginBatchId:entry?.work?entry.batch:'',loginUrl:entry?.work?entry.url:'',loginError:entry?.error||'',loginNotice:entry?.notice||''};
+ }
+ function beginLogin(owner,target,autoOpen=false){
+  const index=vault.indexFor(owner),targetScope=target?session(owner,{libtvSlotId:target}):null;
+  const previous=authorizations.get(index.key);
+  if(previous?.work)throw Error('已有 LibTV 授权等待确认，请先取消');
+  if(targetScope&&busy(targetScope))throw Error('LibTV 任务运行中，请完成后再重新授权');
+  const stage=vault.stage(owner),controller=new AbortController(),timeout=AbortSignal.timeout(loginTimeout),signal=AbortSignal.any([controller.signal,timeout,lifetime.signal]);
+  const entry={batch:crypto.randomUUID(),controller,url:'',error:'',notice:''};
+  authorizations.set(index.key,entry);stage.pendingLogin=true;
+  const check=()=>{signal.throwIfAborted();if(authorizations.get(index.key)!==entry)throw stopped();};
+  entry.work=(async()=>{
+   if(targetScope)await cancelConnectionTest(targetScope);
+   // Read and bind any unmigrated legacy identity before accepting a replacement.
+   for(const row of index.slots.filter(row=>!row.userKey)){
+    const old=vault.scope(index.key,row.slotId);
+    if(vault.hasCredential(old)){vault.recoverStoredUser(old);if(!row.userKey)await identity(old,signal);}
+   }
+   check();
+   for(let attempt=1;attempt<=5;attempt++){
+    const listener=new AbortController();let buffer='',duplicate=false,linkError;
+    try{
+     await command(stage,['login','web'],{signal:operationSignal(signal,listener.signal),onStderr(chunk){
+      if(signal.aborted||duplicate||entry.url||authorizations.get(index.key)!==entry)return;
+      buffer=(buffer+chunk).slice(-16000);
+      const url=loginURL(buffer);if(!url)return;
+      try{
+       if(!reserveCallback(url)){duplicate=true;listener.abort();return;}
+       entry.url=url;if(autoOpen&&openExternal)Promise.resolve(openExternal(url)).catch(()=>{});
+      }catch{linkError=Error('授权链接状态无法保存，请检查本机资料目录后重试');listener.abort();}
+     }});
+    }catch(error){if(linkError)throw linkError;if(!duplicate)throw error;}
+    check();if(!duplicate&&entry.url)break;
+    if(attempt===5||!duplicate)throw Error('本机回环授权链接未能建立，请重新连接');
+   }
+   const info=await identity(stage,signal);check();
+   const prior=index.slots.find(row=>row.userKey===info.userKey);
+   if(targetScope&&prior?.slotId!==targetScope.slotId)throw Error('检测到浏览器登录的是另一个 LibTV 账号，未替换原账号；请切回原账号浏览器重试，或使用「新增账号」连接该账号');
+   const dest=vault.scope(index.key,prior?.slotId||(index.slots.length?crypto.randomUUID():'primary'));
+   if(busy(dest))throw Error('该 LibTV 账号正在运行任务，请完成后再刷新授权');
+   dest.switching=true;
+   try{
+    let next=info;
+    if(prior?.accountId&&prior.accountId!==info.accountId){
+     await command(stage,['account','use',String(prior.accountId)],{signal});clearMetadata(stage);
+     next=await identity(stage,signal);check();
+     if(next.userKey!==info.userKey||next.accountId!==prior.accountId)throw Error('原 LibTV 空间无法核验，请核对官网空间后重试');
+    }
+    check();
+    if(!fs.existsSync(path.join(stage.dir,'credentials.enc')))throw Error('官方授权未返回可保存的凭据，请重试');
+    require('./atomic-json.cjs').atomicWriteSync(path.join(dest.dir,'credentials.enc'),fs.readFileSync(path.join(stage.dir,'credentials.enc')));
+    dest.pendingSeal=null;clearMetadata(dest);dest.verifiedNames?.clear();vault.remember(dest,next);
+    entry.notice=prior?'已刷新原 LibTV 账号授权':'已连接 LibTV 账号';
+    return dest;
+   }finally{dest.switching=false;}
+  })().catch(error=>{
+   entry.error=timeout.aborted?'LibTV 授权已超时，请重新复制授权链接；浏览器需能访问本机回环地址':controller.signal.aborted?'':error.message;
+   throw error;
+  }).finally(()=>{entry.work=null;entry.url='';stage.pendingLogin=false;vault.cleanup(stage);});
+  entry.work.catch(()=>{});return entry;
+ }
+ async function claim(owner,task,{signal}={}){
+  const key=ownerKey(owner);
+  if(task.libtvOwnerKey&&task.libtvOwnerKey!==key)throw Error('该任务属于其他行舟账号');
+  if(!task.libtvIdentity||!task.libtvNodeId||!task.libtvProjectId)throw Error('缺少原任务 LibTV 身份、画布或节点，请核对原画布或放弃旧结果');
+  let scope;
+  if(task.libtvSlotId)scope=session(owner,task);
+  else{
+   const available=vault.slots(owner);
+   // An unmigrated installation may have only credentials; obtain its verified identity once.
+   for(const row of available.filter(row=>!row.libtvIdentity))await identity(session(owner,row),signal);
+   const matches=vault.slots(owner).filter(row=>row.libtvIdentity===task.libtvIdentity);
+   if(matches.length===1)scope=session(owner,matches[0]);
+   else if(!available.length&&task.libtvOwnerKey===key)scope=session(owner);
+   else throw Error('未找到唯一匹配的原 LibTV 账号与空间，请连接原账号并切回原空间后恢复');
+  }
+  const info=await identity(scope,signal);assertSpace(info,task);
+  return pinned(scope,info);
+ }
+ async function status(owner,selection){
+  const slot=session(owner,selection),index=vault.indexFor(slot),auth=publicAuth(owner);
+  if(auth.pendingLogin)return {...auth,ownerKey:slot.key,defaultSlotId:index.defaultSlotId,slots:vault.slots(owner),configured:vault.hasCredential(slot),loggedIn:false,version:VERSION};
+  const info=await base.status(slot),known=vault.slots(owner);
+  const row=known.find(item=>item.libtvSlotId===slot.slotId);
+  const {userKey,...publicInfo}=info;
+  return {...row,...publicInfo,...(!row?{quota:{state:'disconnected'}}:{}),defaultSlotId:index.defaultSlotId,slots:known,...publicAuth(owner)};
+ }
+ function recordQuota(scope,task,result,currentRun,order){
+  if(task.libtvRunStarted===false||!Number.isFinite(order))return;
+  const nodes=libtvNodes(result,task.libtvNodeId);
+  for(const row of nodes){
+   const info=row?.data?.taskInfo||row?.taskInfo||row;
+   const state=String(info?.status??'').toLowerCase();
+   if(['3','failed','error','4'].includes(state)){
+    if([info?.failedReason,info?.failReason,row?.error?.message,row?.message].some(value=>typeof value==='string'&&require('./libtv-slot-store.cjs').isInsufficient(value))){
+     vault.quota(scope,task.libtvIdentity,true,order);
+     return true;
+    }
+    return;
+   }
+   if(currentRun&&['2','success','completed'].includes(state)||libtvResultURLs(row).some(url=>!(task.libtvInitialUrls||[]).includes(url))){
+    vault.quota(scope,task.libtvIdentity,false,order);
+   }
+  }
+ }
+ function multiAccountAPI(){
+  const wrapTask=method=>async(owner,task,...args)=>{
+   const selection=await claim(owner,task,args.at(-1)||{});
+   const scope=session(owner,selection);
+   const guarded={...task,...selection};
+   if(scope.switching)throw Error('LibTV 空间正在切换，请稍后恢复');
+   scope.runs++;
+   try{
+    const result=await base[method](scope,guarded,...args);
+    if(method==='query')recordQuota(scope,guarded,result,false,Date.parse(task.createdAt));
+    return result;
+   }finally{scope.runs--;}
+  };
+  return {
+   ...base,claim,status,
+   async pin(owner,request={},options={}){const scope=session(owner,request),info=await identity(scope,options.signal);assertSpace(info,request);return pinned(scope,info);},
+   projects:(owner,opts)=>base.projects(session(owner,opts),opts),
+   createProject:(owner,name,opts)=>base.createProject(session(owner,opts),name,opts),
+   useProject:(owner,value,name,opts)=>base.useProject(session(owner,opts),value,name,opts),
+   accounts:(owner,opts)=>base.accounts(session(owner,opts)),
+   async useAccount(owner,accountId,opts){const scope=session(owner,opts);await base.useAccount(scope,accountId,opts);return status(owner,opts);},
+   models:(owner,opts)=>base.models(session(owner,opts),opts),
+   async schema(owner,model,kind,signal,opts){const scope=session(owner,opts),info=await identity(scope,signal);assertSpace(info,opts);return schema(scope,model,kind,signal,info);},
+   refreshModelSchema:(owner,model,kind,opts)=>base.refreshModelSchema(session(owner,opts),model,kind,opts),
+   testConnection:(owner,opts)=>testConnection(session(owner,opts),opts),
+   cancelConnectionTest:(owner,opts)=>cancelConnectionTest(owner===undefined?undefined:session(owner,opts)),
+   prepare:(owner,input)=>base.prepare(session(owner,input),input),
+   query:wrapTask('query'),download:wrapTask('download'),
+   async run(owner,task,options){
+    const scope=session(owner,task),order=Date.parse(task.createdAt)||clock();
+    try{
+     const result=await base.run(scope,task,options);
+     if(recordQuota(scope,task,result,true,order))throw Object.assign(Error('当前空间积分不足'),{code:'LIBTV_QUOTA'});
+     return result;
+    }catch(error){
+     if(error.code==='LIBTV_QUOTA'){
+      vault.quota(scope,task.libtvIdentity,true,order);
+      error.message=(vault.rowFor(scope)?.remark||vault.rowFor(scope)?.userName||'LibTV 账号')+' · '+(task.libtvSpaceName||'原空间')+'积分不足，可手动切换其他账号';
+     }
+     throw error;
+    }
+   },
+   async login(owner){const scope=session(owner);if(busy(scope))throw Error('LibTV 任务运行中，请完成后再授权');const entry=beginLogin(owner,null,true);await entry.work;return status(owner);},
+   async startLogin(owner,opts={}){beginLogin(owner,opts.libtvSlotId);return {...publicAuth(owner),slots:vault.slots(owner),defaultSlotId:vault.indexFor(owner).defaultSlotId,ownerKey:ownerKey(owner)};},
+   async cancelLogin(owner,opts={}){
+    const entry=authorizations.get(ownerKey(owner));
+    if(entry?.work&&opts.loginBatchId===entry.batch){entry.controller.abort(stopped());await entry.work.catch(()=>{});}
+    return status(owner);
+   },
+   async logout(owner,opts={}){
+    const slot=session(owner,opts),index=vault.indexFor(owner);
+    if(publicAuth(owner).pendingLogin)throw Error('请先完成或取消授权后再断开');
+    await base.logout(slot);if(index.defaultSlotId===slot.slotId)index.defaultSlotId=vault.slots(owner)[0]?.libtvSlotId||'';vault.store(index);return status(owner);
+   },
+   async slotAction(owner,opts){
+    const index=vault.indexFor(owner);
+    if(opts.action==='openLogin'){
+     const auth=publicAuth(owner);
+     if(!auth.loginUrl||auth.loginBatchId!==opts.loginBatchId)throw Error('授权链接已过期，请重新连接');
+     await openExternal(auth.loginUrl);return auth;
+    }
+    if(!opts.libtvSlotId)throw Error('请选择 LibTV 账号');
+    const scope=session(owner,opts),row=vault.rowFor(scope);
+    if(opts.action==='default')index.defaultSlotId=scope.slotId;
+    else if(opts.action==='rename'){
+     if(typeof opts.remark!=='string'||opts.remark.length>40||/[\x00-\x1f]/.test(opts.remark))throw Error('备注最多 40 个字');row.remark=opts.remark.trim();
+    }else if(opts.action==='clearQuota'){
+     if(!opts.libtvIdentity||row.identity!==opts.libtvIdentity)throw Error('当前 LibTV 空间已变化，请刷新');
+     vault.quota(scope,row.identity,false,clock(),true);
+    }else throw Error('未知 LibTV 账号操作');
+    vault.store(index);return status(owner,{libtvSlotId:scope.slotId});
+   }
+  };
+ }
+ const base={
    networkSettings:()=>({...settings}),
    saveNetworkSettings(input){
     return settingsWrite=settingsWrite.catch(()=>{}).then(async()=>{
@@ -495,22 +719,21 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    },
    testConnection,cancelConnectionTest,
    async status(id){const s=session(id);if(s.pendingLogin)return{loggedIn:false,pendingLogin:true,ownerKey:s.key,message:'请在浏览器完成 LibTV 授权'};if(!hasCredential(s))return{loggedIn:false,ownerKey:s.key,message:s.loginError||'尚未连接 LibTV',version:VERSION};try{const info=await identity(id),{value}=projectState(id,info);return {...info,configured:true,running:s.runs>0||Boolean(s.switching),currentProject:value.projects.find(p=>p.id===value.selectedId)||null};}catch(e){return{loggedIn:false,configured:true,ownerKey:s.key,message:e.message,version:VERSION};}},
-  async projects(id){const info=await identity(id),{value}=projectState(id,info);return {...value,identity:info.identity};},
-  async createProject(id,name){return changeProject(id,info=>ensureProject(id,info,{name:projectName(name),force:true}));},
-  async useProject(id,value,name){return changeProject(id,async info=>{
+  async projects(id,opts){const info=await identity(id);assertSpace(info,opts);const {value}=projectState(id,info);return {...value,identity:info.identity};},
+  async createProject(id,name,opts){return changeProject(id,info=>ensureProject(id,info,{name:projectName(name),force:true}),opts);},
+  async useProject(id,value,name,opts){return changeProject(id,async info=>{
    const projectId=projectIdOf(value),{file,value:state}=projectState(id,info);
    // Explicit -p checks the current account's access without changing CLI cwd
    // bindings, uploading media, or starting paid generation.
    await command(id,['node','list','-p',projectId]);
    let row=state.projects.find(p=>p.id===projectId);if(!row){row={id:projectId,name:name?projectName(name):projectId,url:taskUrl({libtvProjectId:projectId}),createdAt:Date.now()};state.projects.push(row);}state.selectedId=projectId;saveProjects(file,state);return row;
-  });},
-   async login(id){await cancelConnectionTest(id);const s=session(id);if(s.login)return s.login;if(s.runs||s.leases||s.switching)throw Error('LibTV 任务运行中，请完成后再登录或切换账号');clearMetadata(s);s.pendingLogin=true;
-   let opened=false,buffer='';s.loginError='';s.loginController=new AbortController();s.login=command(id,['login','web'],{signal:s.loginController.signal,onStderr:chunk=>{buffer=(buffer+chunk).slice(-16000);const url=loginURL(buffer);if(url&&!opened){opened=true;Promise.resolve(openExternal(url)).catch(()=>{});}}}).then(()=>identity(id,s.loginController.signal)).finally(()=>{s.pendingLogin=false;s.login=null;s.loginController=null;});return s.login;},
-  async cancelLogin(id){const s=session(id);s.loginController?.abort();if(s.login)await s.login.catch(()=>{});return this.status(id);},
-  async startLogin(id){const s=session(id);if(s.pendingLogin)return{pendingLogin:true,loggedIn:false,ownerKey:s.key};const work=this.login(id);work.catch(e=>{s.loginError=e.message;});return{pendingLogin:true,loggedIn:false,ownerKey:s.key};},
-   async logout(id){await cancelConnectionTest(id);const s=session(id);if(s.runs||s.leases||s.pendingLogin||s.switching)throw Error('LibTV 正在运行或授权，请完成后再断开');for(const name of ['credentials.json','credentials.enc']){const f=path.join(s.dir,name);if(fs.existsSync(f))fs.unlinkSync(f);}clearMetadata(s);return{loggedIn:false,ownerKey:s.key,message:'本机连接已断开，已生成成果保留'};},
+  },opts);},
+   async logout(id){await cancelConnectionTest(id);const s=session(id);if(busy(s))throw Error('LibTV 正在运行或授权，请完成后再断开');
+    for(const name of ['credentials.json','credentials.enc'])require('./libtv-slot-store.cjs').unlink(path.join(s.dir,name));
+    s.pendingSeal=null;clearMetadata(s);
+   },
   async accounts(id){await identity(id);const raw=await command(id,['account','list']);return(raw.accounts||[]).map(a=>({accountId:String(a.accountId),accountName:String(a.accountName),isActive:!!a.isActive}));},
-   async useAccount(id,accountId){await cancelConnectionTest(id);const s=session(id);if(s.runs||s.leases||s.pendingLogin||s.switching)throw Error('任务运行中，请完成后再切换 LibTV 空间');s.switching=true;clearMetadata(s);try{const choices=await this.accounts(id);if(!choices.some(a=>a.accountId===String(accountId)))throw Error('请选择当前 LibTV 账号可用空间');await command(id,['account','use',String(accountId)]);clearMetadata(s);return await identity(id);}finally{s.switching=false;}},
+   async useAccount(id,accountId,opts){await cancelConnectionTest(id);const s=session(id);if(s.runs||s.leases||s.pendingLogin||s.switching)throw Error('任务运行中，请完成后再切换 LibTV 空间');s.switching=true;clearMetadata(s);try{assertSpace(await identity(id),opts);const choices=await this.accounts(id);if(!choices.some(a=>a.accountId===String(accountId)))throw Error('请选择当前 LibTV 账号可用空间');await command(id,['account','use',String(accountId)]);clearMetadata(s);return await identity(id);}finally{s.switching=false;}},
   async models(id,{signal}={}){
    return refreshMetadata(id,signal,async active=>{
     const info=await identity(id,active);
@@ -538,7 +761,13 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    let completed=0;
    try{
     report({stage:'checking'});
-    const info=await identity(id,signal),model=await schema(id,input.model,input.kind,signal,info);
+    const info=await identity(id,signal);
+    assertSpace(info,input);
+    if(input.libtvSlotId || vault.slots(id).length>1){
+     const allowed=await modelDirectory(id,info,input.kind,signal);
+     if(!allowed.some(row=>row.modelKey===input.model))throw Error('所选模型在当前 LibTV 账号空间不可用，请重新选择模型');
+    }
+    const model=await schema(id,input.model,input.kind,signal,info);
     const core=await import('../core/libtv.js'),params=core.libtvGenerationParams(model,input);
     if(signal.aborted)throw stopped();
     const counts={image:0,audio:0,video:0};
@@ -579,7 +808,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
     const created=await command(id,args,{signal}),nodeId=created.nodeKey||created.newNodeKey;
     if(typeof nodeId!=='string'||!nodeId)throw Error('LibTV 节点创建未确认，未提交生成');
     const baseline=await command(id,['node',nodeId,'-p',projectId],{signal});
-    return {libtvOwnerKey:info.ownerKey,libtvIdentity:info.identity,libtvProjectId:projectId,libtvProjectName:project.name,libtvNodeId:nodeId,libtvCanvasUrl:taskUrl({libtvProjectId:projectId}),libtvInitialUrls:libtvResultURLs(baseline),jobId:nodeId};
+    return {...pinned(scope,info),libtvProjectId:projectId,libtvProjectName:project.name,libtvNodeId:nodeId,libtvCanvasUrl:taskUrl({libtvProjectId:projectId}),libtvInitialUrls:libtvResultURLs(baseline),jobId:nodeId};
    }catch(error){
     if(deadline.aborted&&!active.aborted)throw Object.assign(Error('LibTV 准备超时，未提交生成。请检查网络和参考素材后重试'),{beforeSubmission:true});
     if(signal.aborted&&!error?.beforeSubmission)throw Object.assign(stopped(),{beforeSubmission:true});
@@ -608,26 +837,26 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    }finally{s.runs--;}
   },
   query,
-  async download(id,task,destDir,{signal:external}={}){const signal=operationSignal(lifetime.signal,external);signal.throwIfAborted();const scope=session(id);if(scope.pendingLogin||scope.switching)throw Error('LibTV 账号正在切换，请稍后恢复原结果');scope.runs++;try{await authorizeTask(id,task,signal);signal?.throwIfAborted();const dir=path.join(destDir,'libtv-'+task.id);fs.mkdirSync(dir,{recursive:true});await command(id,['download','-n',task.libtvNodeId,'-p',task.libtvProjectId,'-o',dir],{signal});
-   const mediaName=n=>task.kind==='image'?/\.(png|jpe?g|webp)$/i.test(n):/\.(mp4|webm|mov)$/i.test(n);
-   let index=0,total=0;for(const archive of fs.readdirSync(dir).filter(n=>/\.zip$/i.test(n))){
-    const zip=await require('jszip').loadAsync(await fs.promises.readFile(path.join(dir,archive),{signal}));for(const entry of Object.values(zip.files)){
-     if(entry.dir||!mediaName(entry.name))continue;const original=entry.unsafeOriginalName||entry.name;
-     if(/(?:^|[\\/])\.\.(?:[\\/]|$)|^[\\/]|:/.test(original)||index>=128)continue;
-     const file=path.join(dir,`result-${index++}-`+path.basename(entry.name).replace(/[\\/:*?"<>|]/g,'_'));const temporary=file+'.tmp';
-     const {Transform}=require('node:stream'),{pipeline}=require('node:stream/promises');
-     try{await pipeline(entry.nodeStream(),new Transform({transform(chunk,encoding,done){total+=chunk.length;done(total>1024*1024*1024?Error('LibTV 结果解压大小超限'):null,chunk);}}),fs.createWriteStream(temporary),{signal});fs.renameSync(temporary,file);}
-     finally{fs.rmSync(temporary,{force:true});}
-    }
-   }
-   const files=fs.readdirSync(dir).filter(mediaName).map(n=>path.join(dir,n)).filter(file=>fs.lstatSync(file).isFile()&&!fs.lstatSync(file).isSymbolicLink());if(!files.length)throw Error('LibTV 结果尚未可下载，请打开原画布核对后刷新');return{filePath:files[0],files};}finally{scope.runs--;}},
+  async download(id,task,destDir,{signal:external}={}){
+   const signal=operationSignal(lifetime.signal,external);
+   signal.throwIfAborted();
+   const scope=session(id);
+   if(scope.pendingLogin||scope.switching)throw Error('LibTV 账号正在切换，请稍后恢复原结果');
+   scope.runs++;
+   try{
+    await authorizeTask(id,task,signal);
+    return await downloadResult({task,destDir,signal,retryDelays,attemptTimeout:downloadAttemptTimeout,
+     validate:validateDownloadMedia,command:(args,options)=>command(id,args,options)});
+   }finally{scope.runs--;}
+  },
   async close(){
+   const auth=[...authorizations.values()].filter(entry=>entry.work);for(const entry of auth)entry.controller.abort(stopped());
    const tests=[...diagnostics.values()].map(entry=>entry.work);
     const preparing=[...preparations];
    const installation=installer&&!installer.done?installer:null;
    if(installation){installer=null;installation.controller.abort(stopped());}
    lifetime.abort(stopped());lifetime=new AbortController();const oldTransport=transport;transport=null;
-   for(const s of sessions.values()){s.loginController?.abort();clearMetadata(s);}
+   for(const s of sessions.values())clearMetadata(s);
    const exiting=new Promise(resolve=>{
     if(!children.size)return resolve();
     const timer=setTimeout(resolve,5000);let left=children.size;
@@ -637,7 +866,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    // Begin stopping connections immediately; any slow transport can finish
    // independently once the child has released its credential lease.
    const connection=Promise.resolve().then(()=>oldTransport?.close?.()).catch(error=>credentialFailure(error));
-   const phases=await Promise.allSettled([exiting,installation?.work.catch(()=>{}),...leases,...tests,...preparing]);
+   const phases=await Promise.allSettled([exiting,installation?.work.catch(()=>{}),...leases,...tests,...preparing,...auth.map(entry=>entry.work.catch(()=>{}))]);
    const results=await Promise.allSettled([
     ...[...sessions.values()].map(s=>Promise.resolve().then(()=>{if(!s.leases)seal(s);})),
    ]);
@@ -647,5 +876,6 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
   },
   hasRunning:()=>[...sessions.values()].some(s=>s.runs>0||s.leases>0||s.pendingLogin||s.switching),
  };
+ return multiAccountAPI();
 }
-module.exports={createLibTVService,parseCLIJSON,loginURL,installBinary,libtvResultURLs,spawnCLI,cliFailure};
+module.exports={createLibTVService,parseCLIJSON,loginURL,installBinary,libtvNodes,libtvResultURLs,spawnCLI,cliFailure};

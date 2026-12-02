@@ -41,7 +41,7 @@ export default function StoryboardBatchPanel({api,project,accountId,episodeId,sc
     const key=storyboardDraftKey(project.id,{id:item.shotId,storyboardPublicationId:item.publicationId},accountId);
     return [item.shotId,{key,before:JSON.stringify(readDraft(key))}];
    }));
-   setPending({items,drafts,scope,episodeId,sceneId});
+   setPending({items,drafts,scope,episodeId,sceneId,...(settings?.libtvScope?{libtvScope:{...settings.libtvScope}}:{})});
   }catch(e){setError(e.message);}
  };
  const start=async()=>{

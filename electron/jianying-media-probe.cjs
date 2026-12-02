@@ -13,7 +13,7 @@ async function createJianyingMediaProbe({BrowserWindow,dataDir}){
   try{await window.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(page));}
   catch(error){if(!window.isDestroyed())window.destroy();throw error;}
   return {
-    async read(file,kind){
+    async read(file,kind,{decodeFrame=false}={}){
       selectedFile=file;
       const url='xzmedia://local/'+encodeURIComponent(file);
       const code=`new Promise(resolve=>{
@@ -21,12 +21,12 @@ async function createJianyingMediaProbe({BrowserWindow,dataDir}){
         let timer=setTimeout(()=>finish(null),5000);
         function finish(result){
           clearTimeout(timer);
-          media.onloadedmetadata=media.onerror=null;
+          media.onloadeddata=media.onloadedmetadata=media.onerror=null;
           media.removeAttribute('src');media.load();
           resolve(result);
         }
-        media.preload='metadata';
-        media.onloadedmetadata=()=>finish(Number.isFinite(media.duration)?{
+        media.preload=${JSON.stringify(decodeFrame?'auto':'metadata')};
+        media[${JSON.stringify(decodeFrame?'onloadeddata':'onloadedmetadata')}]=()=>finish(Number.isFinite(media.duration)?{
           duration:Math.round(media.duration*1000000),width:media.videoWidth||0,height:media.videoHeight||0
         }:null);
         media.onerror=()=>finish(null);

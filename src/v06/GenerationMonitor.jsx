@@ -17,7 +17,7 @@ export function GenerationMonitor({state,api,account}) {
      if(job.archived&&!job.clearedWhileActive)continue;
      if(job.provider==='libtv'&&!job.libtvNodeId)continue;
      const profile=generationMediaProfiles(current.current.state,job.kind).find(p=>p.id===job.profileId)||historicalMediaProfile(current.current.state,job.profileId);
-     if((['libtv','likeai'].includes(job.provider)||job.downloadReceiptId || ((job.jobId||job.url)&&profile&&(profile.apiKey||profile.videoAdapter?.authMode==='none')))&&!['success','failed'].includes(job.status)&&(job.status!=='uncertain'||job.provider==='likeai')&&(!job.nextPollAt||Date.now()>=job.nextPollAt))job=await api.generationRefresh({id:job.id,apiKey:profile?.apiKey,endpoint:profile?.endpoint});
+     if((['libtv','likeai'].includes(job.provider)||job.downloadReceiptId || ((job.jobId||job.url)&&profile&&(profile.apiKey||profile.videoAdapter?.authMode==='none')))&&!['success','failed'].includes(job.status)&&(job.status!=='uncertain'||job.provider==='likeai')&&(!job.nextPollAt||Date.now()>=job.nextPollAt))job=await api.generationRefresh({id:job.id,apiKey:profile?.apiKey,endpoint:profile?.endpoint,...(job.provider==='libtv'?{background:true}:{})});
      if(active()&&job.status==='success'&&job.kind!=='video'&&job.projectId&&!job.mediaId){
        const existing=await api.collabListMedia({projectId:job.projectId});
        if(!active())break;

@@ -28,7 +28,7 @@ test('connection test verifies account and both model lists with a redacted resu
  const calls=[];
  const {service}=fixture(t,async args=>{
   calls.push(args);
-  if(args[0]==='account')return {user:{uuid:'fixture-private-uuid',nickname:'fixture-private-name'}};
+  if(args[0]==='account')return {user:{uuid:'fixture-private-uuid',nickname:'fixture-private-name'},activeAccount:{accountId:0}};
   return {matches:[{modelKey:'fixture-key',modelName:'Fixture Model'}]};
  },{environment:async()=>({routeReport:()=>({route:'socks5',source:'system-proxy'})})});
  const result=await service.testConnection('fixture');
@@ -39,7 +39,7 @@ test('connection test verifies account and both model lists with a redacted resu
 });
 
 test('a connection test rejects a missing or empty model directory',async t=>{
- const {service}=fixture(t,async args=>args[0]==='account'?{user:{uuid:'fixture'}}:{matches:[]});
+ const {service}=fixture(t,async args=>args[0]==='account'?{user:{uuid:'fixture'},activeAccount:{accountId:0}}:{matches:[]});
  const result=await service.testConnection('fixture');
  assert.equal(result.ok,false);
  assert.equal(result.steps.at(-1).code,'MODELS_UNAVAILABLE');
@@ -54,7 +54,7 @@ test('diagnostics retry read failures with a route hint, redact raw text and can
  };
  const {service,dir}=fixture(t,async()=>{
   if(fail)throw Object.assign(Error('Bearer fixture-private-secret'),{code:'LIBTV_NETWORK',networkCode:'ECONNRESET',retryable:true,routeHint:{host:'api.liblib.tv',mode:'system-proxy'}});
-  return {user:{uuid:'fixture'}};
+  return {user:{uuid:'fixture'},activeAccount:{accountId:0}};
  },network);
  const result=await service.testConnection('fixture');
  assert.equal(result.ok,false);

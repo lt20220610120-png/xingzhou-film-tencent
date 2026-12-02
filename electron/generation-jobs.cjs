@@ -34,9 +34,9 @@ function createGenerationJobs(dir,options={}) {
   }
   const canLink=(url,endpoint)=>{try{const address=new URL(url);return ['https:','http:'].includes(address.protocol)&&!address.username&&!address.password&&!(address.pathname.endsWith('/content')&&endpoint&&address.origin===new URL(endpoint).origin);}catch{return false;}};
   const linkResult=(job,urls,persist=save)=>urls?.every(url=>canLink(url,job.endpoint))&&job.kind==='video'&&!job.storyboardBatchRunId&&!job.workflowRunId&&job.autoDownload!==true&&urls?.length?persist({...job,status:'success',url:urls[0],urls,storage:'link',warning:'',error:''}):null;
-  const save = (job,base) => { const rows = [...read()]; const index = rows.findIndex(r => r.id === job.id); if(index<0&&base)throw Error('任务记录已移除'); if (index < 0) rows.unshift(job); else { if(base)job={...rows[index],...Object.fromEntries(Object.entries(job).filter(([key,value])=>!Object.is(value,base[key])))}; if(rows[index].archived)job={...job,archived:true,archivedAt:rows[index].archivedAt,clearedWhileActive:rows[index].clearedWhileActive,projectVideoDeleted:rows[index].projectVideoDeleted}; rows[index] = job; } write(rows); if(['success','failed'].includes(job.status))Promise.resolve().then(()=>options.referenceLifecycle?.(job)).catch(()=>{}); return job; };
+  const save = (job,base) => { const rows = [...read()]; const index = rows.findIndex(r => r.id === job.id); if(index<0&&base)throw Error('任务记录已移除'); if (index < 0) rows.unshift(job); else { if(base)job={...rows[index],...Object.fromEntries(Object.entries(job).filter(([key,value])=>!Object.is(value,base[key])))}; if(rows[index].archived)job={...job,archived:true,archivedAt:rows[index].archivedAt,clearedWhileActive:rows[index].clearedWhileActive,projectVideoDeleted:rows[index].projectVideoDeleted}; rows[index] = job; } write(rows); if(['success','failed'].includes(job.status))libtvTerminal.get(job.id)?.resolve(); if(['success','failed'].includes(job.status))Promise.resolve().then(()=>options.referenceLifecycle?.(job)).catch(()=>{}); return job; };
   const inFlight = new Map();
-  const libtvRunning=new Map();
+  const libtvRunning=new Map(),libtvRetrieving=new Map(),libtvTerminal=new Map();
   const libtvPreparing=new Map();
   const libtv=()=>typeof options.libtvService==='function'?options.libtvService():options.libtvService;
   const libtvSafeMessage=value=>String(value||'')
@@ -53,26 +53,90 @@ function createGenerationJobs(dir,options={}) {
       beforeSubmission:true,...(network?{code:error.code,networkCode:error.networkCode}:{}),
     });
   };
-  const libtvNodes=raw=>raw?.nodes||raw?.data?.nodes||[raw?.node||raw];
-  const libtvResult=(raw,job)=>require('./libtv-service.cjs').libtvResultURLs(raw).some(u=>!(job.libtvInitialUrls||[]).includes(u));
-  const libtvFailure=raw=>{
-    for(const node of libtvNodes(raw)){
-      const info=node?.data?.taskInfo||node?.taskInfo;
-      const status=String(info?.status??node?.data?.status??node?.status??'').toLowerCase();
-      if(!['3','failed','error','canceled','cancelled'].includes(status))continue;
-      const reason=typeof info?.failedReason==='string'?libtvSafeMessage(info.failedReason).slice(0,240):'';
-      return reason?'LibTV 生成失败 · '+reason:'LibTV 生成失败，请在原画布核对';
+  const {libtvNodes,libtvResultURLs}=require('./libtv-service.cjs');
+  const resultUrls=(raw,job)=>libtvResultURLs(raw,job.libtvNodeId).filter(url=>!(job.libtvInitialUrls||[]).includes(url));
+  const libtvStatus=node=>String(node?.data?.taskInfo?.status??node?.taskInfo?.status??node?.status??node?.data?.status??'').toLowerCase();
+  const generated=(raw,job)=>resultUrls(raw,job).length>0||libtvNodes(raw,job.libtvNodeId).some(node=>['2','success','completed'].includes(libtvStatus(node)));
+  const libtvFailure=(raw,job)=>{
+    for(const node of libtvNodes(raw,job.libtvNodeId)){
+      const status=libtvStatus(node);
+      if(!['3','4','failed','timeout','error','canceled','cancelled'].includes(status))continue;
+      const detail=node?.data?.taskInfo?.failedReason||node?.taskInfo?.failedReason||node?.failedReason;
+      const reason=typeof detail==='string'?libtvSafeMessage(detail).slice(0,240):'';
+      return reason?'LibTV 生成失败 · '+reason:status==='4'?'LibTV 原节点生成超时':'LibTV 生成失败，请在原画布核对';
     }
     return '';
   };
+  const latestLibTV=id=>read().find(row=>row.id===id);
+  const finished=job=>!job||['success','failed'].includes(job.status);
+  function finishLibTV(accountId,id,raw,signal){
+    if(libtvRetrieving.has(id))return libtvRetrieving.get(id);
+    const work=(async()=>{
+      let job=latestLibTV(id);
+      if(finished(job))return job;
+      const linked=linkResult(job,resultUrls(raw,job));
+      if(linked)return linked;
+      job=save({...job,status:'downloading',remoteStatus:'success',libtvRunStarted:true},job);
+      try{
+        const downloaded=await libtv().download(accountId,job,dir,{signal});
+        signal?.throwIfAborted();
+        const current=latestLibTV(id);
+        return finished(current)?current:save({...current,...downloaded,status:'success',warning:downloaded.watermarkNotice||'',error:''},current);
+      }catch(error){
+        signal?.throwIfAborted();
+        const current=latestLibTV(id);
+        return finished(current)?current:save({...current,warning:libtvSafeMessage(error.message)},current);
+      }
+    })();
+    libtvRetrieving.set(id,work);
+    work.finally(()=>libtvRetrieving.delete(id)).catch(()=>{});
+    return work;
+  }
   return {
     list: ({includeArchived=false,includePreparing=false,domain}={}) => [
       ...(includePreparing===true?libtvPreparing.values():[]),
       ...read().filter(j=>includeArchived===true||!j.archived),
     ].filter(job=>domain==='generation'?isGenerationWorkspaceJob(job):domain==='storyboard'?isStoryboardVideoJob(job):true),
+    claimLibTVJob(original, owner, scope){
+      const job=read().find(row=>row.id===original.id);
+      if(!job || job.provider!=='libtv' || job.libtvIdentity!==original.libtvIdentity ||
+         job.libtvProjectId!==original.libtvProjectId || job.libtvNodeId!==original.libtvNodeId ||
+         job.referenceAccountId && String(job.referenceAccountId)!==owner)throw Error('原任务归属已变化，请重新核对');
+      return save({...job,referenceAccountId:owner,libtvOwnerKey:scope.libtvOwnerKey,libtvSlotId:scope.libtvSlotId});
+    },
     recordImportedVideos(rows){write([...rows,...read()]);return rows;},
     hideProjectVideos({projectId,ids}){const selected=new Set(ids),archivedAt=new Date().toISOString();let count=0;const rows=read().map(job=>{if(job.projectId!==projectId||!isStoryboardVideoJob(job)||!selected.has(job.id))return job;count++;return {...job,archived:true,projectVideoDeleted:true,archivedAt};});if(count)write(rows);return count;},
-    async waitForCompletion(id,signal){signal?.throwIfAborted();if(libtvRunning.has(id))await libtvRunning.get(id);signal?.throwIfAborted();const job=read().find(r=>r.id===id);if(job?.status!=='success')throw Error(job?.warning||job?.error||'LibTV 原任务已保留，请在图视生成结果中刷新或打开原画布');return job;},
+    async localizeLibTV({id,accountId,signal}){
+      signal?.throwIfAborted();
+      const job=latestLibTV(id);
+      if(!accountId||job?.provider!=='libtv'||job.kind!=='video'||job.status!=='success'||job.archived||job.projectVideoDeleted)throw Error('可下载的 LibTV 视频任务不存在');
+      if(job.referenceAccountId&&String(job.referenceAccountId)!==String(accountId))throw Error('请切回原行舟账号下载视频');
+      const service=libtv();
+      // Authorize every caller before even sharing an in-flight promise or a cached file.
+      const scope=await service.claim(accountId,job,{signal});
+      signal?.throwIfAborted();
+      if(!scope?.libtvIdentity||scope.libtvIdentity!==job.libtvIdentity)throw Error('请切回原 LibTV 账号与空间下载视频');
+      const current=latestLibTV(id);
+      if(!current||current.archived||current.projectVideoDeleted)throw Error('视频记录已移除');
+      if(current.filePath){
+        try{
+          await require('./workspace-file.cjs').verifiedDataFile(current.filePath,dir);
+          signal?.throwIfAborted();
+          return current;
+        }catch(error){if(error.code!=='ENOENT')throw error;}
+      }
+      if(libtvRetrieving.has(id))return libtvRetrieving.get(id);
+      const work=(async()=>{
+        const download=await service.download(accountId,{...job,...scope},dir,{signal});
+        signal?.throwIfAborted();
+        const live=latestLibTV(id);
+        if(!live||live.archived||live.projectVideoDeleted)throw Error('视频记录已移除');
+        return save({...live,...download,warning:download.watermarkNotice||''},live);
+      })();
+      libtvRetrieving.set(id,work);
+      try{return await work;}finally{libtvRetrieving.delete(id);}
+    },
+    async waitForCompletion(id,signal){signal?.throwIfAborted();if(libtvRunning.has(id)&&!finished(latestLibTV(id)))await Promise.race([libtvRunning.get(id),libtvTerminal.get(id).promise]);signal?.throwIfAborted();const job=read().find(r=>r.id===id);if(job?.status!=='success')throw Error(job?.warning||job?.error||'LibTV 原任务已保留，请在图视生成结果中刷新或打开原画布');return job;},
     archive({id}) {const job=read().find(j=>j.id===id);if(!job)return; if(['submitting','submitted','downloading'].includes(job.status))throw new Error('运行中的任务请等待完成后移除');save({...job,archived:true});},
     clear({ ids = [], retainedPaths = [], includeActive = false, domain } = {}) {
       if (!Array.isArray(ids) || !Array.isArray(retainedPaths) || typeof includeActive !== 'boolean') throw new Error('清理参数无效');
@@ -180,17 +244,24 @@ function createGenerationJobs(dir,options={}) {
             try{
               const result=await service.run(accountId,task,{signal,beforeRun});
               if(!launched)throw Error('LibTV 未确认启动指令');
-              const failure=libtvFailure(result);
-              if(failure){save({...task,status:'failed',warning:'',error:failure});return;}
-              if(linkResult(task,require('./libtv-service.cjs').libtvResultURLs(result).filter(u=>!(task.libtvInitialUrls||[]).includes(u))))return;
-              task=save({...task,status:'downloading'});
-              try{save({...task,...await service.download(accountId,task,dir,{signal}),status:'success',warning:''});}catch(error){save({...task,warning:error.message});}
+              const live=latestLibTV(task.id);
+              if(finished(live)||signal?.aborted)return;
+              const failure=libtvFailure(result,live);
+              if(failure){save({...live,status:'failed',warning:'',error:failure},live);return;}
+              await finishLibTV(accountId,task.id,result,signal);
             }catch(error){
               if(!launched){dispatch.reject(error);return;}
-              save({...task,status:'submitted',warning:libtvSafeMessage(error.message)+'；请刷新或打开原画布核对，不会自动重新生成'});
+              const live=latestLibTV(task.id);
+              if(finished(live)||live.status==='downloading'||signal?.aborted)return;
+              if(error.code==='LIBTV_QUOTA'){
+                save({...live,status:'failed',warning:'',error:libtvSafeMessage(error.message)},live);
+                return;
+              }
+              save({...live,status:'submitted',warning:libtvSafeMessage(error.message)+'；请刷新或打开原画布核对，不会自动重新生成'},live);
             }
           })();
-          libtvRunning.set(job.id,work);work.finally(()=>libtvRunning.delete(job.id)).catch(()=>{});
+          libtvTerminal.set(job.id,Promise.withResolvers());
+          libtvRunning.set(job.id,work);work.finally(()=>{libtvRunning.delete(job.id);libtvTerminal.delete(job.id);}).catch(()=>{});
           return await dispatch.promise;
         }catch(error){throw preparationFailure(error);}
         finally{libtvPreparing.delete(job.id);}
@@ -237,16 +308,9 @@ function createGenerationJobs(dir,options={}) {
         return save({...job,status:'success',filePath});
       } catch(error) { if(error.downloadReceiptId)return save({...job,status:'downloading',downloadReceiptId:error.downloadReceiptId,error:error.message}); save({...job,status:'failed',error:error.message}); throw error; }
     },
-    async refresh({id,apiKey,endpoint,accountId,signal}) {
+    async refresh({id,apiKey,endpoint,accountId,signal,manual=false}) {
       signal?.throwIfAborted();
-      if(libtvRunning.has(id)){
-        const current=read().find(r=>r.id===id);if(!current?.storyboardBatchRunId)return current;
-        try{const raw=await libtv().query(accountId,current,{signal}),live=read().find(r=>r.id===id);signal?.throwIfAborted();if(!live||['success','failed'].includes(live.status))return live;
-         const states=libtvNodes(raw).map(n=>String(n?.data?.taskInfo?.status??n?.data?.status??n?.taskInfo?.status??n?.status??'').toLowerCase());
-         const remoteStatus=states.find(s=>/^(running|processing|in_progress|generating|queued|pending|waiting)$/.test(s));
-         return save({...live,...(remoteStatus?{remoteStatus}:{}),...(libtvResult(raw,live)?{remoteStatus:'success'}:{}),checkedAt:new Date().toISOString(),nextPollAt:Date.now()+5000});
-        }catch{signal?.throwIfAborted();return read().find(r=>r.id===id);}
-      }
+      if(!manual&&libtvRunning.has(id)&&!latestLibTV(id)?.storyboardBatchRunId)return latestLibTV(id);
       if (inFlight.has(id)) return inFlight.get(id);
       const work = (async () => {
         let job=read().find(r=>r.id===id);
@@ -265,18 +329,27 @@ function createGenerationJobs(dir,options={}) {
         }
         if(job.provider==='libtv'){
           if(job.status==='success'||job.status==='failed'||!job.libtvNodeId)return job;
-          try{const raw=await libtv().query(accountId,job,{signal}),failure=libtvFailure(raw);if(failure)return saveRefresh({...job,status:'failed',warning:'',error:failure});
-            if(job.status!=='downloading'&&!libtvResult(raw,job)){
+          try{const raw=await libtv().query(accountId,job,{signal});
+            signal?.throwIfAborted();
+            const current=latestLibTV(id);
+            if(finished(current))return current;
+            const failure=libtvFailure(raw,current);
+            if(failure)return saveRefresh({...job,status:'failed',warning:'',error:failure});
+            if(current.status!=='downloading'&&!generated(raw,job)){
               const pendingManual=job.libtvSubmissionMode==='canvas'&&job.libtvRunStarted===false;
-              const running=libtvNodes(raw).some(node=>{
+              const running=libtvNodes(raw,job.libtvNodeId).some(node=>{
                 const info=node?.data?.taskInfo||node?.taskInfo;
-                return info?.loading===true||/^(running|processing|in_progress|generating|queued|pending|waiting)$/i.test(String(info?.status??node?.status??''));
+                return info?.loading===true||/^(1|running|processing|in_progress|generating|queued|pending|waiting)$/i.test(String(info?.status??node?.status??''));
               });
               if(pendingManual&&!running)return saveRefresh({...job,remoteStatus:'awaiting-canvas',warning:'素材已上传，请在 LibTV 原画布点击生成'});
               return saveRefresh({...job,remoteStatus:running?'running':job.remoteStatus,libtvRunStarted:running||job.libtvRunStarted,warning:'LibTV 正在处理原节点'});
             }
-            const linked=linkRefresh(job,require('./libtv-service.cjs').libtvResultURLs(raw).filter(u=>!(job.libtvInitialUrls||[]).includes(u)));if(linked)return linked;job=saveRefresh({...job,status:'downloading',remoteStatus:'success',libtvRunStarted:true});return saveRefresh({...job,...await libtv().download(accountId,job,dir,{signal}),status:'success',warning:''});
-          }catch(e){return saveRefresh({...job,warning:e.message});}
+            return await finishLibTV(accountId,id,raw,signal);
+          }catch(e){
+            signal?.throwIfAborted();
+            const live=latestLibTV(id);
+            return finished(live)?live:save({...live,warning:libtvSafeMessage(e.message)},live);
+          }
         }
         if(fnko.isFnkoEndpoint(job.endpoint)){
           if(job.status==='success'||job.status==='failed')return job;

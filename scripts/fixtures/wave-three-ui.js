@@ -336,6 +336,15 @@ if(fixture.has('asset-image-delete')){
     collabListMedia:payload=>bridge.call('listMedia',payload),collabDeleteAssetImage:payload=>bridge.call('deleteAssetImage',payload),
     collabClearAssetImages:payload=>bridge.call('clearAssetImages',payload)});
 }
+if(fixture.has('libtv-recovery')){
+ const bridge=window.receiptFixture,receipt=await bridge.state();
+ localStorage.setItem(`xz-asset-image-recovery:${account.id}:${receipt.projectId}:${receipt.assetId}`,JSON.stringify({taskId:receipt.id,reason:'generation'}));
+ Object.assign(answers,{
+  collabListProjects:()=>bridge.call('listProjects'),collabGetProject:p=>bridge.call('getProject',p),
+  collabListAssets:p=>bridge.call('listAssets',p),collabListMedia:p=>bridge.call('listMedia',p),
+  generationRefresh:p=>bridge.call('refresh',p),collabAttachGeneratedAssetImage:p=>bridge.call('attach',p),
+ });
+}
 if(fixture.has('storyboard-duration209')){
   const bridge=window.storyboard209Fixture;
   const active=await bridge.bootstrap();

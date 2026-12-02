@@ -78,7 +78,7 @@ function Fixture(){
  <GenerationComposer state={state} accountId="fixture-owner" api={api} value={savedShot.generationConfig} settingsOnly onChange={()=>{}}/>
  <Shot
   key={revision} shot={savedShot} episode={episode} epNumber={1} scene="1-1" project={project}
-  api={api} state={state} assets={assets} media={media} tasks={tasks}
+  api={api} state={state} assets={assets} media={media} results={tasks}
   canEdit loadMedia={loadMedia} onProjectChange={()=>{}} accountId="fixture-owner"
  /></main>;
 }

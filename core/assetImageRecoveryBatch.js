@@ -1,5 +1,5 @@
 import {assetHasImages} from './assetImages.js';
-import {requestAssetImage,readAssetImageRecovery,clearAssetImageRecovery} from './assetImageRecovery.js';
+import {requestAssetImage,readAssetImageRecovery,clearAssetImageRecovery,recordAssetSaveFailure} from './assetImageRecovery.js';
 import {runArtImageBatch} from './artImageBatch.js';
 
 export function planAssetImageRecovery(projectId,assets,{isBusy=()=>false,accountId}={}){
@@ -19,7 +19,9 @@ export async function runAssetImageRecoveryBatch(api,projectId,assets,{attach,pr
  const outcome=await runArtImageBatch(plan.targets.map(asset=>({asset})),{concurrency,isStopped,onProgress,generate:async asset=>{
   const result=await requestAssetImage(api,projectId,asset.id,{endpoint:profile.endpoint,apiKey:profile.apiKey},{recoveryOnly:true,accountId});
   if(!result?.filePath)throw new Error('原结果尚未取回有效图片，已保留恢复记录。');
-  const saved=await attach(asset,result);
+  let saved;
+  try { saved=await attach(asset,result); }
+  catch(error){ recordAssetSaveFailure(projectId,asset.id,accountId,error);throw error; }
   if(!saved?.url)throw new Error('原图已取回，保存到项目尚未完成；可继续保存。');
   clearAssetImageRecovery(projectId,asset.id,accountId);
   return saved;

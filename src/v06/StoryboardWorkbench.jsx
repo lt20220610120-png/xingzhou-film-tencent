@@ -223,7 +223,7 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
   if(applying||!resolvedSettings)return;setApplying(true);setDefaultsError('');setTimingNotice('');setManualResetScope(null);
   try{
    const recommendedDurations={},recommendedDurationSources={},excludedShotIds=[];
-   const {supportedDurations,durationRange,...settings}=resolvedSettings,policy={supportedDurations,durationRange};
+   const {supportedDurations,durationRange,libtvScope:billingScope,...settings}=resolvedSettings,policy={supportedDurations,durationRange};
    const selected=episodes.filter(ep=>target==='project'||ep.id===episode?.id).flatMap(ep=>storyboardShots(ep).filter(shot=>target!=='scene'||String(shot.label||'').startsWith(currentScene+'-')).map(shot=>({ep,shot})));
    const labelsById=new Map(selected.map(({shot})=>[shot.id,shot.label||shot.id]));
    for(const {ep,shot} of selected){

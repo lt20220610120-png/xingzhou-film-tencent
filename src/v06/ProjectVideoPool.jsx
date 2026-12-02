@@ -72,7 +72,7 @@ export function ProjectVideoPool({project,api,state,accountId,onOpenStoryboard,c
  const shown=scoped.filter(groups.find(g=>g[0]===status)[2]),pages=Math.max(1,Math.ceil(shown.length/60)),currentPage=Math.min(page,pages),visible=shown.slice((currentPage-1)*60,currentPage*60);
  const deletableRecords=shown.flatMap(g=>g.results.filter(r=>status==='success'?r.status==='success':status==='active'?['submitted','submitting','downloading'].includes(r.status):status==='failed'?['failed','uncertain'].includes(r.status):true));
  useEffect(()=>setPage(1),[episode,scene,status,project.id]);
- const download=async(target=successful)=>{setBusy(true);setError('');try{const result=await api.projectVideoExport({projectId:project.id,storyboardVersionId:project.storyboardVersionId,ids:target.map(videoExportId),layout});if(result)setNotice(`已下载 ${result.completed} 条${result.errors.length?`，${result.errors.length} 条未完成：${result.errors.join('；')}`:''}`);}catch(e){setError(e.message);}finally{setBusy(false);}};
+ const download=async(target=successful)=>{setBusy(true);setError('');try{const result=await api.projectVideoExport({projectId:project.id,storyboardVersionId:project.storyboardVersionId,ids:target.map(videoExportId),layout});if(result)setNotice(`已下载 ${result.completed} 条${result.errors.length?`，${result.errors.length} 条未完成：${result.errors.join('；')}`:''}${result.watermarkNotice?' · '+result.watermarkNotice:''}`);}catch(e){setError(e.message);}finally{setBusy(false);}};
  const upload=async(target)=>{
   const requestScope=scopeKey;
   setUploading(target.length);setError('');setNotice('');setUploadErrors([]);

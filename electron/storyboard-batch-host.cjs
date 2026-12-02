@@ -5,7 +5,7 @@ const locked=p=>!['producer','collaborator','artist_collaborator'].includes(p?.m
 const durationModes=['recommended','uniform'];
 const valueKeys=['storyboardDefaultsRevision','durationMode','durationAlignment','durationManuallyAdjusted','recommendedDurationSeconds','profileId','model','ratio','duration','resolution','libtvMode','libtvParams','libtvSubmissionMode','prompt','references','autoReferenceExclusions','autoReferenceOrder','autoReferenceSignature','bindingSourcePrompt','bindingCompiledPrompt','bindingExpectedReferences','bindingAssets','bindingAssetIds','bindingVersionId','bindingSourcePromptId','referenceBindingMode','storyboardPublicationId','storyboardRemovedReferences','storyboardReferenceBaseline','storyboardSceneImport','sceneVoiceSourcePrompt','sceneVoiceCompiledPrompt'];
 const missingDurationMode=(saved,value)=>durationModes.includes(saved?.durationMode)&&!durationModes.includes(value.durationMode);
-function createStoryboardBatchHost({directory,owner,license,getProject,listMedia,listJobs,getState,schema,patchShot,submit}){
+function createStoryboardBatchHost({directory,owner,license,getProject,listMedia,listJobs,getState,schema,pinLibTV,patchShot,submit}){
  const check=async r=>{if(String(owner())!==r.accountId)throw Error('账号已变化');await license();const p=await getProject({projectId:r.projectId});if(locked(p))throw Error('项目已锁定或没有编辑权限');if(String(owner())!==r.accountId)throw Error('账号已变化');return storyboardWorkspaceProject(p,r.storyboardVersionId);};
  const queue=createStoryboardBatchQueue({directory,owner,loadJobs:listJobs,guard:async(run,input)=>{const project=await check(run);if(input?.shotId){const shot=project.episodes.flatMap(e=>e.storyboardPrompts||e.prompts||[]).find(s=>s.id===input.shotId);if(!shot||(shot.storyboardPublicationId||'')!==(input.storyboardPublicationId||''))throw Error('分镜发布版本已变化，未提交生成');}return project;},submit:async(item,run,signal)=>{
   const project=await check(run),ep=project.episodes.find(e=>e.id===item.episodeId),shot=(ep?.storyboardPrompts||ep?.prompts||[]).find(s=>s.id===item.shotId);
@@ -15,17 +15,21 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
   const {cleanStoryboardReferenceValue}=await import('../core/storyboardReferences.js');
   const {savedStoryboardTiming}=await import('../core/storyboardTiming.js');
   item.value=cleanStoryboardReferenceValue(item.value,run.projectId);
-  const input=await storyboardGenerationInput({state:await getState(),value:item.value,shot:savedStoryboardTiming(ep,shot),getLibTVModel:model=>schema(run.accountId,model)});
+  const input=await storyboardGenerationInput({state:await getState(),value:item.value,shot:savedStoryboardTiming(ep,shot),getLibTVModel:model=>{
+   if(pinLibTV&&!item.libtvScope)throw Error('旧队列缺少扣费账号，请核对后重新入队');
+   return schema(run.accountId,model,item.libtvScope,signal);
+  }});
   item.value={...item.value,prompt:input.originalPrompt,duration:input.duration};
   await queue.assertDispatch({storyboardBatchRunId:run.id});
   const savedProject=await patchShot({projectId:run.projectId,workspaceVersionId:run.storyboardVersionId,episodeId:item.episodeId,shotId:item.shotId,editPolicy:'direct',requireExactBase:true,storyboardPublicationId:item.publicationId,...(!ep.storyboardPrompts?{promptEditionId:ep.promptEditionId||'legacy'}:{}),base:{content:shot.content,generationConfig:shot.generationConfig},updates:storyboardSaveUpdates({...item.value,referenceBindingMode:'storyboard'})});
   const acknowledged=storyboardSaveUpdates({...item.value,referenceBindingMode:'storyboard'}),savedShot=(savedProject?.episodes?storyboardWorkspaceProject(savedProject,run.storyboardVersionId).episodes:[]).flatMap(ep=>ep.storyboardPrompts||ep.prompts||[]).find(s=>s.id===item.shotId);item.baseContent=savedShot?.content??acknowledged.content;item.baseGenerationConfig=savedShot?.generationConfig??acknowledged.generationConfig;
   await check(run);await queue.assertDispatch({storyboardBatchRunId:run.id});
   signal.throwIfAborted();
-  return submit({...input,storyboardEdit:true,storyboardVersionId:run.storyboardVersionId,storyboardPublicationId:item.publicationId,projectId:run.projectId,episode:item.episode,scene:item.scene,shotId:item.shotId,shotLabel:item.label,storyboardBatchRunId:run.id,storyboardBatchItemId:item.id},signal);
+  return submit({...input,...(input.provider==='libtv'?item.libtvScope:{}),storyboardEdit:true,storyboardVersionId:run.storyboardVersionId,storyboardPublicationId:item.publicationId,projectId:run.projectId,episode:item.episode,scene:item.scene,shotId:item.shotId,shotLabel:item.label,storyboardBatchRunId:run.id,storyboardBatchItemId:item.id},signal);
  }});
  return {...queue,async start(payload){
   const accountId=String(owner()||'');if(!accountId||payload.accountId!==accountId)throw Error('账号已变化');
+  let pinned=null;
   const project=await check({accountId,projectId:payload.projectId,storyboardVersionId:payload.storyboardVersionId});if(!['scene','episode','project'].includes(payload.scope)||!Array.isArray(payload.items)||payload.items.length>20000)throw Error('批量范围无效');
   const {inferDirectorEpisodeNumber}=await import('../core/scriptImport.js');const allowed=new Map();
   for(const [index,ep] of project.episodes.entries()){if(ep.kind==='setting'||ep.title==='设定和小传'||payload.scope!=='project'&&ep.id!==payload.episodeId)continue;for(const shot of ep.storyboardPrompts||ep.prompts||[]){const scene=String(shot.label||'').split('-').slice(0,2).join('-');if(payload.scope==='scene'&&scene!==payload.sceneId)continue;allowed.set(shot.id,{shot,ep,episode:inferDirectorEpisodeNumber(ep,index+1),scene});}}
@@ -53,6 +57,19 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
    item.value={};
   };
   const needsModel=[];
+  if(pinLibTV){
+   const state=await getState();
+   const {activeMediaProfile}=await import('../core/canvasStore.js');
+   const profiles=new Map((state.mediaProfiles||[]).map(p=>[p.id,p]));
+   for(const item of items){
+    if(item.skip)continue;
+    const profile=item.value.profileId?profiles.get(item.value.profileId):activeMediaProfile(state,'video');
+    if(profile?.provider!=='libtv')continue;
+    pinned??=await pinLibTV(accountId,payload.libtvScope||{});
+    if(!pinned?.libtvSlotId||!pinned.libtvIdentity)throw Error('请核对当前 LibTV 扣费账号后重新入队');
+    item.libtvScope=pinned;
+   }
+  }
   for(const item of items){
    if(item.skip)continue;
    const {shotId,value}=item;
@@ -65,7 +82,7 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
   if(!blockers.length&&needsModel.length){
    const {storyboardGenerationModel}=await import('../core/storyboardBatch.js');
    const state=await getState(),schemas=new Map(),getLibTVModel=model=>{
-    if(!schemas.has(model))schemas.set(model,schema(accountId,model));
+    if(!schemas.has(model))schemas.set(model,schema(accountId,model,pinned));
     return schemas.get(model);
    };
    for(const {item,value,timing} of needsModel){

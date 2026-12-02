@@ -38,8 +38,15 @@ export function storyboardBatchItems({project,scope,episodeId,sceneId,settings={
 }
 export async function storyboardGenerationModel({state,value,getLibTVModel}){
  const profiles=generationMediaProfiles(state,'video'),profile=value.profileId?profiles.find(p=>p.id===value.profileId):activeMediaProfile(state,'video');if(!profile)throw Error('请配置生成接口');
- const available=profileModels(profile,'video');let model=available.find(m=>m.id===value.model)||available.find(m=>m.id===profile.model)||available[0];if(!model?.id)throw Error('请选择生成模型');
- const libtv=profile.provider==='libtv';if(libtv){if(!getLibTVModel)throw Error('请重新载入LibTV模型');model=await getLibTVModel(model.id);}
+ const available=profileModels(profile,'video'),libtv=profile.provider==='libtv';
+ let model;
+ if(libtv){
+  const id=value.model||profile.model;
+  if(!id||!getLibTVModel)throw Error('请重新选择当前 LibTV 账号可用的模型');
+  model=await getLibTVModel(id);
+  if(model?.id!==id)throw Error('当前 LibTV 账号无此模型，请重新选择');
+ }else model=available.find(m=>m.id===value.model)||available.find(m=>m.id===profile.model)||available[0];
+ if(!model?.id)throw Error('请选择生成模型');
  const caps={...videoModelCapabilities(model.id,{}),...model},resolutions=caps.resolutions?.length?caps.resolutions:['固定'];
  const resolution=model.resolutions?.length?(resolutions.includes(value.resolution)?value.resolution:resolutions[0]):value.resolution||'720p';
  const durationPolicy=storyboardDurationPolicy(model,caps,resolution);

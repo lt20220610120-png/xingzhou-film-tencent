@@ -3,6 +3,8 @@ import {LikeConnection} from './LikeConnection.jsx';
 import {FnkoImageConfiguration} from './FnkoImageConfiguration.jsx';
 import {cleanClient} from '../../core/clientDistribution.js';
 import {VideoApiConfiguration} from './VideoApiConfiguration.jsx';
+import {LibTVSlotSelect,useLibTVSelection,useScopedLibTVModel} from './LibTVSlotSelect.jsx';
+import {libtvScope} from '../../core/libtvSlotSelection.js';
 import {LibTVConnection} from './LibTVConnection.jsx';
 import {normalizeCapabilities} from '../../core/modelCapabilities.js';
 import {validateVideoAdapter} from '../../core/videoProviderConfig.js';
@@ -107,7 +109,16 @@ export function MediaApiSettings({ state, setState, onClose }) {
 }
 
 /* ---------------- 画布节点 ---------------- */
-function CanvasNode({ node, scale, selected, imageNodes, videoCapabilities, imageFormats, onSelect, onMove, onUpdate, onRemove, onGenerate, onImport, onExport }) {
+function CanvasNode({ node, api, state, scale, selected, imageNodes, onSelect, onMove, onUpdate, onRemove, onGenerate, onImport, onExport }) {
+  const base=activeMediaProfile(state,node.type);
+  const selection=useLibTVSelection(api,state,base,node.id);
+  const scoped=activeMediaProfile(selection.state,node.type);
+  const [chosen,setChosen]=useState('');
+  const descriptor=scoped?.modelCatalog?.find(m=>m.id===(chosen||scoped.model));
+  const {model,selection:resolved}=useScopedLibTVModel(api,node.type,selection,descriptor);
+  const profile=selection.enabled?(model?{...scoped,model:model.id,capabilities:model}:null):base;
+  const videoCapabilities=videoModelCapabilities(profile?.model,profile);
+  const imageFormats=imageModelFormats(profile);
   const dragRef = useRef(null);
   const startDrag = (event) => {
     if (event.button !== 0) return;
@@ -150,6 +161,7 @@ function CanvasNode({ node, scale, selected, imageNodes, videoCapabilities, imag
             </div>
           )}
       </div>
+      {node.status==='done'&&node.statusText&&<small className="canvas-result-notice" role="status">{node.statusText}</small>}
       {node.error && <div className="node-error" title={node.error}>{node.error}</div>}
       <div className="node-compose" onPointerDown={(e) => e.stopPropagation()}>
         <textarea
@@ -180,7 +192,9 @@ function CanvasNode({ node, scale, selected, imageNodes, videoCapabilities, imag
               </select>
             </>
           )}
-          <button className="node-generate" disabled={busy} onClick={() => onGenerate(node)}>
+          <LibTVSlotSelect selection={resolved} disabled={busy} missingModel={!descriptor}/>
+          {selection.enabled&&(selection.slots.length>1||!model)&&<select aria-label="画布 LibTV 型号" value={model?.id||''} onChange={e=>setChosen(e.target.value)}>{!model&&<option value="">请选择模型</option>}{scoped?.modelCatalog?.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select>}
+          <button className="node-generate" disabled={busy||(selection.enabled&&!profile)} onClick={() => onGenerate(node,profile)}>
             {busy ? <Loader2 size={14} className="spin" /> : <Send size={14} />} {busy ? '生成中' : '生成'}
           </button>
         </div>
@@ -190,7 +204,7 @@ function CanvasNode({ node, scale, selected, imageNodes, videoCapabilities, imag
 }
 
 /* ---------------- 画布工作区 ---------------- */
-export function CanvasWorkspace({ state, setState, api }) {
+export function CanvasWorkspace({ state, setState, api, accountId }) {
   const [view, setView] = useState({ x: 60, y: 40, scale: 1 });
   const [selectedId, setSelectedId] = useState(null);
   const [tool, setTool] = useState('select');
@@ -198,11 +212,11 @@ export function CanvasWorkspace({ state, setState, api }) {
   const [deleteCanvasTarget, setDeleteCanvasTarget] = useState(null);
   const viewportRef = useRef(null);
   const panRef = useRef(null);
+  const currentAccount=useRef(accountId);
+  useEffect(()=>{currentAccount.current=accountId;return()=>{currentAccount.current=null;};},[accountId]);
 
   const canvases = state.canvases || [];
   const canvas = canvases.find((c) => c.id === state.activeCanvasId) || canvases[0] || null;
-  const activeVideoProfile = activeMediaProfile(state, 'video');
-  const videoCapabilities = videoModelCapabilities(activeVideoProfile?.model,activeVideoProfile);
 
   useEffect(() => {
     if (!canvases.length) setState((s) => (s.canvases || []).length ? s : createCanvas(s, '画布 1'));
@@ -254,26 +268,30 @@ export function CanvasWorkspace({ state, setState, api }) {
     setState((s) => addCanvasNode(s, canvas.id, type, { x: center.x - 320 + offset, y: center.y - 40 + offset * 0.6 }));
   };
 
-  const generate = async (node) => {
-    const profile = activeMediaProfile(state, node.type);
+  const generate = async (node,profile) => {
+    const videoCapabilities=videoModelCapabilities(profile?.model,profile);
     if (!profile) { setSettingsOpen(true); return; }
     if (!node.prompt.trim()) return;
     setState((s) => updateCanvasNode(s, canvas.id, node.id, { status: 'generating', error: '', statusText: '' }));
     try {
       let result;
+      const scoped=profile.provider==='libtv';
+      if(scoped&&!accountId)throw Error('请先登录行舟账号');
       if (node.type === 'image') {
-        result = await requestAssetImage(api,canvas.id,node.id,{ endpoint: profile.endpoint, apiKey: profile.apiKey, model: profile.model, provider:profile.provider, libtvOwnerKey:profile.libtvOwnerKey, prompt: node.prompt, size: imageModelFormats(profile).some(f=>f.size===node.params.size)?node.params.size:imageModelFormats(profile)[0].size });
-        clearAssetImageRecovery(canvas.id,node.id);
+        result = await requestAssetImage(api,canvas.id,node.id,{ endpoint: profile.endpoint, apiKey: profile.apiKey, model: profile.model, provider:profile.provider, libtvOwnerKey:profile.libtvOwnerKey,...libtvScope(profile), prompt: node.prompt, size: imageModelFormats(profile).some(f=>f.size===node.params.size)?node.params.size:imageModelFormats(profile)[0].size },{accountId:scoped?accountId:undefined});
+        clearAssetImageRecovery(canvas.id,node.id,scoped?accountId:undefined);
       } else {
         const firstFrameNode = node.params.firstFrameNodeId ? canvas.nodes.find((n) => n.id === node.params.firstFrameNodeId) : null;
         result = await api.mediaGenerateVideo({
-          nodeId: node.id, endpoint: profile.endpoint, apiKey: profile.apiKey, model: profile.model, provider:profile.provider, libtvOwnerKey:profile.libtvOwnerKey,
+          nodeId: node.id, endpoint: profile.endpoint, apiKey: profile.apiKey, model: profile.model, provider:profile.provider, libtvOwnerKey:profile.libtvOwnerKey,...libtvScope(profile),
           prompt: node.prompt, ratio: videoCapabilities.ratios.includes(node.params.ratio)?node.params.ratio:videoCapabilities.ratios[0], duration: videoCapabilities.durations.includes(node.params.duration)?node.params.duration:videoCapabilities.durations[0], resolution: videoCapabilities.resolutions.includes(node.params.resolution)?node.params.resolution:videoCapabilities.resolutions[0],
           firstFramePath: firstFrameNode?.mediaFile || '',
         });
       }
-      setState((s) => updateCanvasNode(s, canvas.id, node.id, { status: 'done', mediaFile: result.filePath, error: '', statusText: '' }));
+      if(scoped&&currentAccount.current!==accountId)return;
+      setState((s) => updateCanvasNode(s, canvas.id, node.id, { status: 'done', mediaFile: result.filePath, error: '', statusText: scoped?result.watermarkNotice||'':'' }));
     } catch (reason) {
+      if(profile.provider==='libtv'&&currentAccount.current!==accountId)return;
       setState((s) => updateCanvasNode(s, canvas.id, node.id, { status: 'error', error: reason.message || '生成失败', statusText: '' }));
     }
   };
@@ -328,8 +346,7 @@ export function CanvasWorkspace({ state, setState, api }) {
               scale={view.scale}
               selected={node.id === selectedId}
               imageNodes={imageNodes}
-              videoCapabilities={videoCapabilities}
-              imageFormats={imageModelFormats(activeMediaProfile(state,'image'))}
+              api={api} state={state}
               onSelect={setSelectedId}
               onMove={(nodeId, position) => setState((s) => updateCanvasNode(s, canvas.id, nodeId, position))}
               onUpdate={(nodeId, updates) => setState((s) => updateCanvasNode(s, canvas.id, nodeId, updates))}

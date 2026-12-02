@@ -13,6 +13,7 @@ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-preflight-'));
 app.setPath('userData',profile);
 app.setPath('sessionData',profile);
 app.disableHardwareAcceleration();
+app.on('window-all-closed',()=>{});
 
 app.whenReady().then(async()=>{
  let server,win,exit=0,phase='account',mockPaid=0,operation=null,activeController=null,adopted=false;
@@ -204,8 +205,8 @@ app.whenReady().then(async()=>{
   assert.match(paid.error,/隔离上游已提交任务失败/);
   console.log(JSON.stringify({widths:[1280,1600,1920],cacheOnFocusAndRemount:true,silentRefreshPreservesConfiguration:true,realtimeProgressAndCancellation:true,compactImages:[6,7],imageErrorAlias:'@image6',manualEditPreserved:true,manualCanvasVerified:true,preflightAlerts:['TLS_TIMEOUT','ECONNRESET'],historicalCardsPreserved:1,newPreflightCards:0,newPaidFailureCards:1,mockPaid,paidCalls:0}));
  }catch(error){
-  console.error(error,await win?.webContents.executeJavaScript("Array.from(document.querySelectorAll('[role=alert],.collab-error')).map(el=>el.textContent)"));
   exit=1;
+  console.error(error);
  }
  finally{
   win?.destroy();
@@ -215,7 +216,8 @@ app.whenReady().then(async()=>{
   ipcMain.removeHandler('fixture-adopt');
   await server?.close();
   assert.equal(path.dirname(fs.realpathSync(profile)),fs.realpathSync(os.tmpdir()));
-  await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:200}).catch(()=>{});
+  // Chromium can retain handles in its private profile until process exit.
+  await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:0}).catch(()=>{});
   app.exit(exit);
  }
-});
+}).catch(error=>{console.error(error);app.exit(1);});

@@ -67,19 +67,20 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
     finally { deleting.current=false;setBusy(false); }
   };
   const exportTask = async task => {
-    let saved = false;
+    let saved = false, watermarkNotice=task.watermarkNotice||'';
     const files = task.files?.length ? task.files : [task.filePath];
     for (const [index, filePath] of files.entries()) {
       const label=task.shotLabel||task.promptLabel;
-      const result = await api.mediaExportFile({ filePath, url: task.urls?.[index] || task.url, kind: task.kind, formatHint:task.filename, ...(label?{filename:label+(files.length>1?`-${index+1}`:'')}:{}) });
+      const result = await api.mediaExportFile({ filePath, url: task.urls?.[index] || task.url, kind: task.kind, ...(task.provider==='libtv'&&!filePath?{libtvJobId:task.id}:{}), formatHint:task.filename, ...(label?{filename:label+(files.length>1?`-${index+1}`:'')}:{}) });
       if (!result) break;
       saved = true;
+      watermarkNotice ||= result.watermarkNotice;
     }
-    return saved;
+    return saved&&(watermarkNotice||true);
   };
   const download = async task => {
     setError('');
-    try { if (await exportTask(task)) setNotice('文件已保存'); }
+    try { const result=await exportTask(task);if(result)setNotice(typeof result==='string'?'文件已保存 · '+result:'文件已保存'); }
     catch (cause) { setError(cause.message); }
   };
   return <section className={`generation-results generation-results-refined${compact?' generation-results-compact':''}${square?' generation-results-square':''}${inline?' generation-results-storyboard':''}`}>
@@ -99,7 +100,7 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
     {notice && <p className="generation-cleanup-notice" role="status">{notice}</p>}
     {feedback}
     <div className="generation-result-grid">{tasks.slice(0,limit).map(task => <article key={cardKey(task)} data-result-id={task.id}>
-      <header>{(onSelect||canDelete)&&<label className="generation-result-select"><input type="checkbox" aria-label={`选择结果 ${task.id}`} checked={selection.includes(cardKey(task))} disabled={busy} onChange={()=>toggle(task)}/>{!inline&&(latestId===task.id?'最新':'选择')}</label>}<span className={`status-${task.status}`}>{resultStatus(task)}</span>{square&&(task.error||task.warning)&&<HoverInfo label="查看任务提示" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}<small>{task.kind === 'video' ? task.duration?`${task.duration} 秒`:'' : '图片'}</small></header>
+      <header>{(onSelect||canDelete)&&<label className="generation-result-select"><input type="checkbox" aria-label={`选择结果 ${task.id}`} checked={selection.includes(cardKey(task))} disabled={busy} onChange={()=>toggle(task)}/>{!inline&&(latestId===task.id?'最新':'选择')}</label>}<span className={`status-${task.status}`} title={task.watermarkNotice||undefined}>{resultStatus(task)}{task.status==='success'&&task.watermarkNotice?' · 社区水印':''}</span>{square&&(task.error||task.warning)&&<HoverInfo label="查看任务提示" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}<small>{task.kind === 'video' ? task.duration?`${task.duration} 秒`:'' : '图片'}</small></header>
       {(task.filePath || task.url) ? <button className="generation-result-preview" aria-label="预览生成结果" onClick={() => setPreview(task)}>
         {task.kind === 'image' ? <img loading="lazy" decoding="async" src={mediaSource(task)} alt="生成图片"/> : <video src={mediaSource(task)} preload={square?'metadata':'none'} muted/>}<span>点击预览</span>
       </button> : <div className="generation-result-placeholder"><Film/><span>{resultStatus(task)}</span></div>}
