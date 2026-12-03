@@ -68,7 +68,7 @@ async function verifyFiles(){
   assert.equal((await share({projectId:project.id,jobId:clip.id,owner:'fixture',storyboardVersionId:'edition:short'})).id,'shared-fixture');
   for(const layout of ['episodes','flat']){
    const folder=path.join(root,layout);fs.mkdirSync(folder);
-   assert.deepEqual(await exportProjectVideos({project,mediaRoot,layout,folder,ids:[{jobId:clip.id}],jobs:jobs.list(),media:[]}),{completed:1,errors:[],failures:[]});
+   assert.deepEqual(await exportProjectVideos({project,mediaRoot,layout,folder,ids:[{jobId:clip.id}],jobs:jobs.list(),media:[]}),{completed:1,downloaded:1,skipped:0,errors:[],failures:[]});
    const dest=path.join(folder,project.name,...(layout==='episodes'?['第1集']:[]),`1-1-1-${clip.id}.mp4`);
    assert.deepEqual(fs.readFileSync(dest),data);
    if(layout==='flat')assert(!fs.existsSync(path.join(folder,project.name,'第1集')));

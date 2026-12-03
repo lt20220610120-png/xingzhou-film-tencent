@@ -10,7 +10,7 @@ onlineChannels.add('muse-local-connect');
 onlineChannels.add('codex-local-catalog');
 onlineChannels.add('libtv-test-connection');
 for(const c of ['like-status','like-pairing','like-bind','like-open-project'])onlineChannels.add(c);
-for(const channel of ['project-video-export','project-jianying-draft','production-connect','production-chat','production-audit','production-work','production-archive','production-post'])onlineChannels.add(channel);
+for(const channel of ['project-video-export','project-video-download-status','project-video-download-clear','project-jianying-draft','production-connect','production-chat','production-audit','production-work','production-archive','production-post'])onlineChannels.add(channel);
 const stringChannels = new Set(['app-access-stage','open-external', 'check-update', 'media-import-file', 'media-import-files']);
 for(const channel of ['generation-reference-list','generation-reference-cleanup'])onlineChannels.add(channel);
 for(const channel of ['libtv-pin','libtv-slot-action','libtv-projects','libtv-create-project','libtv-use-project','libtv-status','libtv-login','libtv-logout','libtv-models','libtv-model-schema','libtv-accounts','libtv-use-account','libtv-cancel-login'])onlineChannels.add(channel);

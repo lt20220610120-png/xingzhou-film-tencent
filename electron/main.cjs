@@ -466,7 +466,7 @@ ipcMain.handle('admin-disable-invite',(_,payload)=>accessService.adminDisableInv
 let collabService;
 function readCloudSession(){ return accessService?.readSession() || null; }
 const localProviderMetadata = new Set(['libtv-status','libtv-pin','libtv-models','libtv-model-schema','libtv-projects','libtv-use-project','ai-chat','test-ai-connection']);
-const localProjectChannels = new Set(['media-generate-image','media-generate-video','media-retry-image-download','generation-submit','collab-generate-asset-image','collab-generate-video','audio-generate','project-video-export','project-jianying-draft','project-video-delete','project-video-import','collab-delete-media','storyboard-batch-start','storyboard-batch-list','storyboard-batch-stop','storyboard-batch-resume']);
+const localProjectChannels = new Set(['media-generate-image','media-generate-video','media-retry-image-download','generation-submit','collab-generate-asset-image','collab-generate-video','audio-generate','project-video-export','project-video-download-status','project-video-download-clear','project-jianying-draft','project-video-delete','project-video-import','collab-delete-media','storyboard-batch-start','storyboard-batch-list','storyboard-batch-stop','storyboard-batch-resume']);
 async function localIpcAccount(channel, payload = {}) {
   const cached = readCloudSession()?.account;
   if (!cached?.id || cached.banned || !collabService) return null;
@@ -1036,57 +1036,83 @@ ipcMain.handle('project-video-import',async(event,p)=>{
   });
  }finally{probe?.close();}
 });
-const projectExportRetries=new Map();
-ipcMain.handle('project-video-export',async(event,p)=>{
- const activeDirectory=getDataDir();
+const {createVideoDownloadStore,runProjectVideoDownload}=require('./project-video-download-store.cjs');
+const {exportProjectVideos,exportItemId,completeVideoContainer}=require('./project-video-export.cjs');
+const projectVideoDownloads=createVideoDownloadStore(path.join(app.getPath('userData'),'video-pool-downloads'));
+async function projectVideoDownloadAccess(event,p){
+ const directory=getDataDir(),token=readCloudSession()?.token;
  const account=await projectAccount(p.projectId);
- if(!account?.id)throw Error('请先登录');
- const scopeKey=JSON.stringify([activeDirectory,account.id,p.projectId,p.storyboardVersionId]);
- let options,retry;
- const guardAccount=()=>{
+ if(!account?.id||!token)throw Error('请先登录');
+ const guardLocal=()=>{
   event.securitySignal?.throwIfAborted();
-  if(getDataDir()!==activeDirectory||directoryMigration||readCloudSession()?.account?.id!==account.id)throw Error('账号或资料目录已变化，下载已停止');
+  const session=readCloudSession();
+  if(getDataDir()!==directory||directoryMigration||session?.token!==token||session?.account?.id!==account.id)throw Error('账号或资料目录已变化，下载已停止');
  };
- if(p.retryToken){
-  retry=projectExportRetries.get(p.retryToken);
-  if(!retry||retry.scopeKey!==scopeKey||Date.now()>=retry.expires)throw Error('原下载记录已过期，请重新选择下载范围');
-  if(retry.running)throw Error('这组视频正在补下载');
-  options=retry.options;
- }else{
-  const result=await dialog.showOpenDialog({title:'选择视频下载文件夹',properties:['openDirectory','createDirectory']});
-  guardAccount();
-  if(result.canceled)return null;
-  options={folder:result.filePaths[0],layout:p.layout,wrapProject:p.wrapProject===true,ids:p.ids};
- }
- const guard=async()=>{guardAccount();await collabService.getProject({projectId:p.projectId});guardAccount();};
- let probe;
- if(retry)retry.running=true;
- try{
-  const [projectRow,media]=await Promise.all([collabService.getProject({projectId:p.projectId}),collabService.listMedia({projectId:p.projectId})]);
-  guardAccount();
-  const project=storyboardWorkspaceProject(projectRow,p.storyboardVersionId),matchesVersion=storyboardVideoMatcher(project);
-  const mediaRoot=project.storageMode==='local'?activeDirectory:mediaDir();
-  const result=await require('./project-video-export.cjs').exportProjectVideos({
-   ...options,project,jobs:accountGenerationJobs(true,'storyboard').filter(matchesVersion),
-   media:media.filter(row=>matchesVersion(row)&&isStoryboardVideoMedia(row)),mediaRoot,
-   download:require('./media-service.cjs').downloadToFile,guard,
-   localizeLibTV:(job,invalid)=>downloadLibTVVideo(job,event.securitySignal,invalid),
-   validateLocalVideo:async file=>{
-    probe??=await require('./jianying-media-probe.cjs').createJianyingMediaProbe({BrowserWindow,dataDir:mediaRoot});
-    const video=await probe.read(file,'video',{decodeFrame:true});
-    return video?.width>0&&video?.height>0&&video?.duration>0;
-   },
-   onProgress:progress=>{if(!event.sender.isDestroyed())event.sender.send('project-video-export-progress',{...progress,requestId:p.requestId});},
-  });
-  if(retry)projectExportRetries.delete(p.retryToken);
-  if(result.failures.length){
-   for(const [key,saved] of projectExportRetries)if(!saved.running&&(Date.now()>=saved.expires||projectExportRetries.size>=12))projectExportRetries.delete(key);
-   result.retryToken=require('node:crypto').randomUUID();
-   projectExportRetries.set(result.retryToken,{scopeKey,expires:Date.now()+86400000,
-    options:{...options,ids:result.failures.map(row=>row.id)}});
-  }
-  return result;
- }finally{if(retry)retry.running=false;probe?.close();}
+ const guard=async()=>{
+  guardLocal();
+  const project=await collabService.getProject({projectId:p.projectId,accessOnly:true});
+  guardLocal();
+  if(!project||project.deleted_at)throw Error('项目不存在或不可访问');
+ };
+ await guard();
+ const {storyboardVersionKey}=await import('../core/storyboardWorkspaces.js');
+ const version=storyboardVersionKey(p.storyboardVersionId);
+ const realDirectory=await fs.promises.realpath(directory);
+ const {dev,ino}=await fs.promises.stat(realDirectory,{bigint:true});
+ const scope=[process.platform==='win32'?realDirectory.toLowerCase():realDirectory,dev.toString(),ino.toString(),String(account.id),p.projectId,version];
+ guardLocal();
+ return {scope,directory,version,guardLocal,guard};
+}
+ipcMain.handle('project-video-download-status',async(event,p)=>{
+ const {scope,guardLocal}=await projectVideoDownloadAccess(event,p);
+ const report=await projectVideoDownloads.pending(scope);
+ guardLocal();
+ return report;
+});
+ipcMain.handle('project-video-download-clear',async(event,p)=>{
+ const {scope,guardLocal}=await projectVideoDownloadAccess(event,p);
+ await projectVideoDownloads.clear(scope,p.retryToken,guardLocal);
+ return true;
+});
+ipcMain.handle('project-video-export',async(event,p)=>{
+ const {scope,directory,version,guardLocal,guard}=await projectVideoDownloadAccess(event,p);
+ return runProjectVideoDownload({store:projectVideoDownloads,scope,retryToken:p.retryToken,
+  async options(){
+   if(!Array.isArray(p.ids)||!p.ids.length||p.ids.length>20000||!['episodes','flat'].includes(p.layout))throw Error('请选择有效的视频范围和下载方式');
+   const ids=p.ids.map(exportItemId);
+   const result=await dialog.showOpenDialog({title:'选择视频下载文件夹',properties:['openDirectory','createDirectory']});
+   guardLocal();
+   if(result.canceled)return null;
+   const project=await collabService.getProject({projectId:p.projectId});
+   guardLocal();
+   if(project.deleted_at)throw Error('项目已删除');
+   const labels=Object.fromEntries(ids.map((id,index)=>[JSON.stringify(id),String(p.labels?.[index]||'').slice(0,80)]));
+   return {folder:result.filePaths[0],layout:p.layout,wrapProject:p.wrapProject===true,projectFolder:project.name,ids,labels};
+  },
+  async exportVideos(options){
+   const [projectRow,media]=await Promise.all([collabService.getProject({projectId:p.projectId}),collabService.listMedia({projectId:p.projectId})]);
+   guardLocal();
+   const project=storyboardWorkspaceProject(projectRow,version),matchesVersion=storyboardVideoMatcher(project);
+   const mediaRoot=project.storageMode==='local'?directory:mediaDir(),probes=new Map();
+   const realMediaRoot=await fs.promises.realpath(mediaRoot);
+   try{
+    return await exportProjectVideos({
+     ...options,project,jobs:accountGenerationJobs(true,'storyboard').filter(matchesVersion),
+     media:media.filter(row=>matchesVersion(row)&&isStoryboardVideoMedia(row)),mediaRoot,
+     download:require('./media-service.cjs').downloadToFile,guard,guardLocal,signal:event.securitySignal,
+     localizeLibTV:(job,invalid)=>downloadLibTVVideo(job,event.securitySignal,invalid),
+     async validateVideo(file){
+      if(!await completeVideoContainer(file))return false;
+      const probeRoot=await require('./workspace-file.cjs').isChildPath(realMediaRoot,file)?mediaRoot:options.folder;
+      if(!probes.has(probeRoot))probes.set(probeRoot,await require('./jianying-media-probe.cjs').createJianyingMediaProbe({BrowserWindow,dataDir:probeRoot}));
+      const video=await probes.get(probeRoot).read(file,'video',{decodeFrame:true,verifyEnd:true});
+      return video?.width>0&&video?.height>0&&video?.duration>0;
+     },
+     onProgress:progress=>{if(!event.sender.isDestroyed())event.sender.send('project-video-export-progress',{...progress,requestId:p.requestId});},
+    });
+   }finally{for(const probe of probes.values())probe.close();}
+  },
+ });
 });
 ipcMain.handle('project-jianying-draft',async(event,p)=>{
  const account=await projectAccount(p.projectId);

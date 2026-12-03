@@ -307,7 +307,7 @@ if(commercialFixture){
     generationList:({includeArchived}={})=>includeArchived?poolJobs:jobs,
   });
 }
-if(fixture.has('pool-download')){
+if(fixture.has('pool-download')||fixture.has('pool-continuation')){
  const clips=[];
  project.episodes=[1,3,5,14].map(episode=>{
   const shots=[1,2].map(scene=>({id:'pool-'+episode+'-'+scene,label:episode+'-'+scene+'-1',content:'隔离画面'}));
@@ -328,11 +328,20 @@ if(fixture.has('pool-download')){
    listener?.({requestId:request.requestId,total:ids.length,completed:0,failed:0,label:'1-1-1'});
    await new Promise(resolve=>setTimeout(resolve,400));
    const missed=ids.find(id=>id.jobId==='pool-5-1-1'&&!qa.failedConnected);
-   return {completed:ids.length-Number(!!missed),failures:missed?[{id:missed,label:'5-1-1',reason:'请在「连接 LibTV 账号 → 新增账号」连接原账号，并切回原空间'}]:[],
+   return {completed:request.retryToken?6:ids.length-Number(!!missed),failures:missed?[{id:missed,label:'5-1-1',reason:'请在「连接 LibTV 账号 → 新增账号」连接原账号，并切回原空间'}]:[],
     retryToken:missed?'qa-original-folder':undefined};
   },
   projectVideoShare:async request=>{qa.poolRequests.push(request);return {shared:[],errors:[]};},
   projectVideoDelete:async request=>{qa.poolRequests.push(request);return {removed:0,removedKeys:[]};},
+ });
+}
+if(fixture.has('pool-continuation')){
+ const bridge=window.poolContinuation;
+ Object.assign(answers,{
+  projectVideoExport:request=>bridge.invoke('download',request),
+  projectVideoDownloadStatus:request=>bridge.invoke('pending',request),
+  projectVideoDownloadClear:request=>bridge.invoke('clear',request),
+  onProjectVideoExportProgress:callback=>bridge.onProgress(callback),
  });
 }
 if(draftFixture){
@@ -399,7 +408,7 @@ window.xingzhou = new Proxy(enumerableBridge, { get(_, key) {
   if (typeof key !== 'string' || key === 'then') return undefined;
   if (key === 'onLicenseState') return callback => {qa.licenseChanged=callback;return ()=>{qa.licenseChanged=null;};};
   if(key==='onProjectEditing'&&fixture.has('editing-workspace'))return window.editingFixture.onProgress;
-  if(key==='onProjectVideoExportProgress'&&fixture.has('pool-download'))return answers[key];
+  if(key==='onProjectVideoExportProgress'&&answers[key])return answers[key];
   if (key.startsWith('on')) return () => () => {};
   return async (...args) => {
     qa.counts[key] = (qa.counts[key] || 0) + 1;

@@ -65,7 +65,7 @@ app.whenReady().then(async()=>{
    await run(()=>{waveThree.failedConnected=true;});
    await click('.video-pool-download-summary button','仅重试未完成');
    await wait(()=>document.querySelector('.video-pool-download-progress')?.textContent.includes('0/1')&&!document.querySelector('.video-pool-download-summary'));
-   await wait(()=>document.querySelector('.video-pool-download-summary')?.textContent==='已下载 6 条');
+   await wait(()=>document.querySelector('.video-pool-download-summary')?.textContent.includes('已下载 6 条'));
    assert.deepEqual(await run(()=>[waveThree.poolRequests[1].retryToken,waveThree.poolRequests[1].ids??null]),['qa-original-folder',null]);
    await click(picker,'视频池集数');
    await click('.video-pool-episode-options button','清空');
@@ -75,7 +75,7 @@ app.whenReady().then(async()=>{
    await click('.video-pool-grid button','查看 1-2-1 的生成结果');
    await click('.video-pool-dialog-actions button','仅选最新');
    await click('.video-pool-dialog-actions button','下载所选（1）');
-   await wait(()=>document.querySelector('.video-pool-download-summary')?.textContent==='已下载 1 条');
+   await wait(()=>document.querySelector('.video-pool-download-summary')?.textContent.includes('已下载 1 条'));
    const single=await run(()=>waveThree.poolRequests.at(-1));
    assert.deepEqual(single.ids,[{jobId:'pool-1-2-2'}]);
    assert.equal(single.wrapProject,false);

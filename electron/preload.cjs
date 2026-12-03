@@ -64,6 +64,8 @@ contextBridge.exposeInMainWorld('xingzhou',{
  projectEditing:p=>ipcRenderer.invoke('project-editing',p),onProjectEditing:listener=>{const fn=(_,value)=>listener(value);ipcRenderer.on('project-editing-progress',fn);return()=>ipcRenderer.removeListener('project-editing-progress',fn);},
  projectVideoImport:p=>ipcRenderer.invoke('project-video-import',p),
  projectVideoExport:p=>ipcRenderer.invoke('project-video-export',p),
+ projectVideoDownloadStatus:p=>ipcRenderer.invoke('project-video-download-status',p),
+ projectVideoDownloadClear:p=>ipcRenderer.invoke('project-video-download-clear',p),
  onProjectVideoExportProgress:callback=>{const handler=(_,value)=>callback(value);ipcRenderer.on('project-video-export-progress',handler);return()=>ipcRenderer.removeListener('project-video-export-progress',handler);},
  projectJianyingDraft:p=>ipcRenderer.invoke('project-jianying-draft',p).catch(error=>{
   throw Error(String(error?.message||'导出未完成').replace(/^(?:(?:Error invoking remote method '[^']+':|Error:)\s*)+/,''));

@@ -82,11 +82,11 @@ test('pool export of a linked LibTV result retrieves only its official original 
   download:async()=>{rawDownloads++;throw Error('unexpected direct download');},
   localizeLibTV:async original=>{assert.equal(original,job);officialReads++;fs.writeFileSync(saved,bytes);return{filePath:saved,watermarkNotice:notice};}};
  const result=await exportProjectVideos(options);
- assert.deepEqual(result,{completed:1,errors:[],failures:[],watermarkNotice:notice});
+ assert.deepEqual(result,{completed:1,downloaded:1,skipped:0,errors:[],failures:[],watermarkNotice:notice});
  assert.deepEqual([officialReads,rawDownloads],[1,0]);
  assert.deepEqual(fs.readFileSync(path.join(folder,'测试','第2集','2-1-1-lib-result.mp4')),bytes);
  const unavailable=await exportProjectVideos({...options,localizeLibTV:async()=>{throw Error('无法确认会员态');}});
- assert.equal(unavailable.completed,0);assert.match(unavailable.errors[0],/会员态/);assert.equal(rawDownloads,0);
+ assert.equal(unavailable.completed,0);assert.match(unavailable.errors[0],/同名/);assert.equal(rawDownloads,0);
 });
 
 test('partial downloads preserve the selected root, report exact failed shots and reuse verified local LibTV files',async t=>{
@@ -109,7 +109,7 @@ test('partial downloads preserve the selected root, report exact failed shots an
  assert.equal(initial.completed,3);
  assert.deepEqual(initial.failures.map(({label,id})=>[label,id.jobId]),[['5-1-1','failed']]);
  assert.match(initial.failures[0].reason,/新增账号/);
- assert.deepEqual(progress.at(-1),{total:4,completed:3,failed:1,label:''});
+ assert.deepEqual(progress.at(-1),{total:4,completed:3,skipped:0,failed:1,label:''});
  assert.deepEqual(fs.readdirSync(path.join(folder,'第1集')).sort(),['1-1-1-new.mp4','1-1-1-old.mp4']);
  assert.equal(fs.existsSync(path.join(folder,'剧')),false);
  connected=true;

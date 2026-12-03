@@ -85,6 +85,15 @@ module.exports = function configurePackagedSmoke(app) {
         const libtvModule=require('./libtv-service.cjs');
         const libtvSmokeDir=path.join(root,'libtv-credentials-smoke'),libtvAccountDir=path.join(libtvSmokeDir,'accounts','b'.repeat(32));fs.mkdirSync(libtvAccountDir,{recursive:true});fs.writeFileSync(path.join(libtvAccountDir,'credentials.json'),JSON.stringify({token:'smoke-only-fixture'}));
         const libtvSmoke=libtvModule.createLibTVService({root:libtvSmokeDir,safeStorage:require('electron').safeStorage,runCLI:async()=>({}),ensureBinary:async()=>'/mock'});await libtvSmoke.close();
+        report.videoPoolDownload=await win.webContents.executeJavaScript(`(async()=>{
+          const api=window.xingzhou;
+          const bridge=['projectVideoDownloadStatus','projectVideoDownloadClear','projectVideoExport','onProjectVideoExportProgress'].every(name=>typeof api?.[name]==='function');
+          let denied=false;
+          try{await api.projectVideoDownloadStatus({projectId:'unrelated-test',storyboardVersionId:'legacy'});}
+          catch{denied=true;}
+          return {bridge,denied};
+        })()`);
+        if(!Object.values(report.videoPoolDownload).every(Boolean))throw Error('Video pool continuation bridge or access guard unavailable');
         report.libtv={module:typeof libtvModule.createLibTVService==='function',schema:libtvCore.libtvGenerationParams(libtvCore.libtvModel({modelKey:'qa-image',modelName:'QA图片',schema:{properties:{}}},'image'),{kind:'image',prompt:'模拟'}).model==='QA图片',startupSeal:!fs.existsSync(path.join(libtvAccountDir,'credentials.json'))&&fs.existsSync(path.join(libtvAccountDir,'credentials.enc')),bridge:await win.webContents.executeJavaScript("['libtvStatus','libtvLogin','libtvLogout','libtvModels','libtvModelSchema','libtvAccounts','libtvUseAccount','libtvCancelLogin','libtvNetworkSettings','libtvSaveNetworkSettings','libtvTestConnection','libtvCancelConnectionTest','libtvCancelGeneration','onLibTVProgress'].every(name=>typeof window.xingzhou?.[name]==='function')")};
         if(!Object.values(report.libtv).every(Boolean))throw Error('LibTV package runtime validation failed');
         const ip = await import(pathToFileURL(path.join(__dirname,'../core/ipWorkspace.js')).href);
