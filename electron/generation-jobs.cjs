@@ -106,19 +106,19 @@ function createGenerationJobs(dir,options={}) {
     },
     recordImportedVideos(rows){write([...rows,...read()]);return rows;},
     hideProjectVideos({projectId,ids}){const selected=new Set(ids),archivedAt=new Date().toISOString();let count=0;const rows=read().map(job=>{if(job.projectId!==projectId||!isStoryboardVideoJob(job)||!selected.has(job.id))return job;count++;return {...job,archived:true,projectVideoDeleted:true,archivedAt};});if(count)write(rows);return count;},
-    async localizeLibTV({id,accountId,signal}){
+    async localizeLibTV({id,accountId,signal,invalidFilePath}){
       signal?.throwIfAborted();
       const job=latestLibTV(id);
       if(!accountId||job?.provider!=='libtv'||job.kind!=='video'||job.status!=='success'||job.archived||job.projectVideoDeleted)throw Error('可下载的 LibTV 视频任务不存在');
       if(job.referenceAccountId&&String(job.referenceAccountId)!==String(accountId))throw Error('请切回原行舟账号下载视频');
       const service=libtv();
       // Authorize every caller before even sharing an in-flight promise or a cached file.
-      const scope=await service.claim(accountId,job,{signal});
+      const scope=await service.claim(accountId,job,{signal,allowReconnectedSlot:true});
       signal?.throwIfAborted();
       if(!scope?.libtvIdentity||scope.libtvIdentity!==job.libtvIdentity)throw Error('请切回原 LibTV 账号与空间下载视频');
       const current=latestLibTV(id);
       if(!current||current.archived||current.projectVideoDeleted)throw Error('视频记录已移除');
-      if(current.filePath){
+      if(current.filePath&&current.filePath!==invalidFilePath){
         try{
           await require('./workspace-file.cjs').verifiedDataFile(current.filePath,dir);
           signal?.throwIfAborted();

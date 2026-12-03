@@ -26,6 +26,7 @@ function fixture(t,extra={}){
     if(args[1]==='use'){record.space=Number(args[2]);fs.writeFileSync(file,JSON.stringify(record));return {};}
     return {user:{uuid:record.user,nickname:record.user},activeAccount:{accountId:record.space,accountName:record.space===1?'个人空间':'团队空间',...(record.user==='new-3'?{remainingCredits:8}:{})},teamId:record.space===1?0:2};
    }
+   if(args[0]==='download'&&extra.onDownload)return extra.onDownload(record,args);
    if(args[0]==='model'&&args[1]==='search')return {matches:[{modelKey:record.user+'-model',modelName:'可用模型'}]};
    if(args[0]==='model')return {modelKey:args[1],modelName:'可用模型',modality:'image',schema:{properties:{modeType:{items:{image2image:[0,14]}}}}};
    if(args[0]==='project')return {projectUuid:'project-'+record.user+'-'+record.space};
@@ -156,4 +157,36 @@ test('an account response with no valid space cannot authorize a generation or t
  t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
  await assert.rejects(service.pin(owner),/有效账号空间/);
  await assert.rejects(service.prepare(owner,{kind:'image',libtvOwnerKey:ownerKey,model:'some'}),/有效账号空间/);
+});
+
+test('downloads follow original space across accounts, remember watermark, recover timeouts and accept reconnected original slot',async t=>{
+ const seen=[];
+ const media=path.join(__dirname,'fixtures','preview-seek.mp4');
+ let timeout=true,member=true;
+ const f=fixture(t,{retryDelays:[1,2],validateDownloadMedia:async()=>'.mp4',onDownload(record,args){
+  const flag=args[args.indexOf('--watermark')+1];
+  seen.push([record.user,flag]);
+  if(record.user==='A'&&flag==='true'&&member)throw cliFailure('当前账号是会员，下载物不带社区水印，与 --watermark true 不一致：请改传 --watermark false。','download');
+  if(record.user==='A'&&flag==='false'&&!member)throw cliFailure('当前账号不是会员，下载物会带社区水印，与 --watermark false 不一致：请改传 --watermark true，或开通会员后重试。','download');
+  if(record.user==='B'&&timeout){timeout=false;throw cliFailure('读取会员态失败：UND_ERR_CONNECT_TIMEOUT','download');}
+  fs.copyFileSync(media,path.join(args.at(-1),'clip.mp4'));
+ }});
+ for(const name of ['A','B','C'])await f.login(name);
+ const {slots}=await f.service.status(owner);
+ const task=(name,id)=>({...slots.find(slot=>slot.userName===name),id,kind:'video',libtvNodeId:id,libtvProjectId:'original'});
+ const a=task('A','a'),b=task('B','b'),c=task('C','c');
+ await f.service.logout(owner,c);
+ await f.service.download(owner,a,f.root);
+ await f.service.download(owner,{...a,id:'a2'},f.root);
+ await f.service.download(owner,b,f.root);
+ member=false;
+ assert.match((await f.service.download(owner,{...a,id:'a3'},f.root)).watermarkNotice,/水印/);
+ await assert.rejects(f.service.claim(owner,c,{allowReconnectedSlot:true}),{code:'LIBTV_ORIGINAL_ACCOUNT'});
+ await f.login('C');
+ const reconnected=await f.service.claim(owner,c,{allowReconnectedSlot:true});
+ assert.equal((await f.service.claim(owner,{...c,libtvSlotId:crypto.randomUUID()},{allowReconnectedSlot:true})).libtvSlotId,reconnected.libtvSlotId);
+ assert.equal(reconnected.libtvIdentity,c.libtvIdentity);
+ await f.service.download(owner,{...c,...reconnected},f.root);
+ assert.deepEqual(seen,[['A','true'],['A','false'],['A','false'],['B','true'],['B','true'],['A','false'],['A','true'],['C','true']]);
+ assert.equal(f.paid.length,0);
 });

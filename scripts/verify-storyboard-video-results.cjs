@@ -68,13 +68,13 @@ async function verifyFiles(){
   assert.equal((await share({projectId:project.id,jobId:clip.id,owner:'fixture',storyboardVersionId:'edition:short'})).id,'shared-fixture');
   for(const layout of ['episodes','flat']){
    const folder=path.join(root,layout);fs.mkdirSync(folder);
-   assert.deepEqual(await exportProjectVideos({project,mediaRoot,layout,folder,ids:[{jobId:clip.id}],jobs:jobs.list(),media:[]}),{completed:1,errors:[]});
+   assert.deepEqual(await exportProjectVideos({project,mediaRoot,layout,folder,ids:[{jobId:clip.id}],jobs:jobs.list(),media:[]}),{completed:1,errors:[],failures:[]});
    const dest=path.join(folder,project.name,...(layout==='episodes'?['第1集']:[]),`1-1-1-${clip.id}.mp4`);
    assert.deepEqual(fs.readFileSync(dest),data);
    if(layout==='flat')assert(!fs.existsSync(path.join(folder,project.name,'第1集')));
   }
   const drafts=path.join(root,'drafts');fs.mkdirSync(drafts);
-  const draft=await exportJianyingDraft({project,jobs:jobs.list(),media:[],selection:{ids:[{jobId:clip.id}]},folder:drafts,dataDir,probe:probe.read,guard:async()=>{}});
+  const draft=await exportJianyingDraft({project,jobs:jobs.list(),media:[],selection:{ids:[{jobId:clip.id},{jobId:keep.id}]},folder:drafts,dataDir,probe:probe.read,guard:async()=>{}});
   assert.equal(draft.shots,1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(draft.folder,'draft_content.json'),'utf8')).duration,3000000);
   jobs.hideProjectVideos({projectId:project.id,ids:[keep.id]});
@@ -170,7 +170,7 @@ app.whenReady().then(async()=>{
    assert.equal(await run(count('.video-pool-grid .video-pool-import')),0);
    await click('.video-pool-grid button','查看 1-1-2 的生成结果');
    await stableCount('.video-pool-results-dialog [data-result-id^="imported-"]',7);
-   await click('.video-pool-dialog-actions button','一键全选');
+   await click('.video-pool-dialog-actions button','全部成功视频');
    await click('.video-pool-results-dialog .generation-results button','删除所选（7）');
    await run("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
    await stableCount('.video-pool-results-dialog [data-result-id^="imported-"]',7);
@@ -183,11 +183,12 @@ app.whenReady().then(async()=>{
    await click('.video-pool-dialog-actions button','前往分镜');
    await stableCount(rows,2);
    await section('视频池');
-   await click('.video-pool-header-actions button','下载全剧（2）');
+   await click('.video-pool-header-actions button','下载全剧（3）');
    await wait(last('download'));
    assert.equal(await run(last('download')+'.layout'),'episodes');
+   assert.equal(await run(last('download')+'.ids.length'),3);
    await choose('视频下载方式','flat');
-   await click('.video-pool-header-actions button','下载全剧（2）');
+   await click('.video-pool-header-actions button','下载全剧（3）');
    await wait(last('download')+"?.layout==='flat'");
    await choose('项目提示词版本','edition:test-short');
    await stableCount('.video-pool-grid .video-pool-row',4);
@@ -273,13 +274,14 @@ app.whenReady().then(async()=>{
    const pool='.video-pool-results-dialog .generation-results',poolHeader=pool+'>header';
    await wait(`!!document.querySelector(${JSON.stringify(poolHeader)})`);
    await assertToolbar(poolHeader,3);
-   await run(`document.querySelector(${JSON.stringify(pool+' input:checked')})?.click()`);
+   await click('.video-pool-dialog-actions button','取消全选');
    await wait(`!document.querySelector(${JSON.stringify(poolHeader)}).textContent.includes('删除所选')`);
    await assertToolbar(poolHeader,2);
-   await click('.video-pool-dialog-actions button','采用最新');
+   await click('.video-pool-dialog-actions button','仅选最新');
    await assertToolbar(poolHeader,3);
-   await click('.video-pool-dialog-actions button','一键全选');
-   await wait(`document.querySelector(${JSON.stringify(poolHeader)}).textContent.includes('删除所选（100）')`);
+   await click('.video-pool-dialog-actions button','全部成功视频');
+   await wait(`document.querySelector(${JSON.stringify(poolHeader)}).textContent.includes('删除所选（25）')`);
+   await select100(pool,poolHeader);
    await assertToolbar(poolHeader,3);
    await click('.video-pool-results-dialog button','关闭对话框');
 

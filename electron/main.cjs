@@ -698,12 +698,12 @@ ipcMain.handle('collab-generate-video',async(event,payload)=>{const filePath=pay
 ipcMain.handle('collab-upload-media',async(_,payload)=>{const r=await dialog.showOpenDialog({title:'上传素材（图片/音频/视频）',properties:['openFile'],filters:[{name:'素材文件',extensions:['png','jpg','jpeg','webp','gif','mp3','wav','m4a','aac','ogg','flac','mp4','mov','webm']}]});if(r.canceled||!r.filePaths[0])return null;const ext=path.extname(r.filePaths[0]).toLowerCase();const kind=['.mp4','.mov','.webm'].includes(ext)?'video':(['.mp3','.wav','.m4a','.aac','.ogg','.flac'].includes(ext)?'audio':'image');return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind,filePath:r.filePaths[0],note:payload.note||''})});
 const {createVideoSharing,shareProjectVideos,projectVideoMutationGuard}=require('./video-sharing.cjs');
 const mutateProjectVideos=projectVideoMutationGuard();
-async function downloadLibTVVideo(job,signal){
+async function downloadLibTVVideo(job,signal,{invalidFilePath}={}){
  const owner=String(readCloudSession()?.account?.id||''),directory=getDataDir(),manager=jobs();
  if(!owner||job.referenceAccountId!==owner||job.provider!=='libtv'||job.kind!=='video'||job.status!=='success'||job.projectVideoDeleted)throw Error('无法读取当前账号的原 LibTV 视频任务');
  const accountId=await libtvAccountId(job.projectId);
  if(owner!==accountId||directory!==getDataDir()||directoryMigration)throw Error('账号或资料目录已变化，下载已停止');
- const result=await manager.localizeLibTV({id:job.id,accountId,signal});
+ const result=await manager.localizeLibTV({id:job.id,accountId,signal,invalidFilePath});
  if(owner!==String(readCloudSession()?.account?.id||'')||directory!==getDataDir()||directoryMigration)throw Error('账号或资料目录已变化，下载已停止');
  return result;
 }
@@ -1036,13 +1036,57 @@ ipcMain.handle('project-video-import',async(event,p)=>{
   });
  }finally{probe?.close();}
 });
+const projectExportRetries=new Map();
 ipcMain.handle('project-video-export',async(event,p)=>{
- const account=await projectAccount(p.projectId);if(!account?.id)throw Error('请先登录');
- const project=storyboardWorkspaceProject(await collabService.getProject({projectId:p.projectId}),p.storyboardVersionId),matchesVersion=storyboardVideoMatcher(project);
- const result=await dialog.showOpenDialog({title:'选择视频下载文件夹',properties:['openDirectory','createDirectory']});if(result.canceled)return null;
- const guard=async()=>{const current=await projectAccount(p.projectId);if(current?.id!==account.id)throw Error('账号已切换，下载已停止');await collabService.getProject({projectId:project.id});};
- await guard();const media=await collabService.listMedia({projectId:project.id});
- return require('./project-video-export.cjs').exportProjectVideos({project,ids:p.ids,jobs:accountGenerationJobs(true,'storyboard').filter(matchesVersion),media:media.filter(row=>matchesVersion(row)&&isStoryboardVideoMedia(row)),folder:result.filePaths[0],layout:p.layout,mediaRoot:project.storageMode==='local'?getDataDir():mediaDir(),download:require('./media-service.cjs').downloadToFile,localizeLibTV:job=>downloadLibTVVideo(job,event.securitySignal),guard});
+ const activeDirectory=getDataDir();
+ const account=await projectAccount(p.projectId);
+ if(!account?.id)throw Error('请先登录');
+ const scopeKey=JSON.stringify([activeDirectory,account.id,p.projectId,p.storyboardVersionId]);
+ let options,retry;
+ const guardAccount=()=>{
+  event.securitySignal?.throwIfAborted();
+  if(getDataDir()!==activeDirectory||directoryMigration||readCloudSession()?.account?.id!==account.id)throw Error('账号或资料目录已变化，下载已停止');
+ };
+ if(p.retryToken){
+  retry=projectExportRetries.get(p.retryToken);
+  if(!retry||retry.scopeKey!==scopeKey||Date.now()>=retry.expires)throw Error('原下载记录已过期，请重新选择下载范围');
+  if(retry.running)throw Error('这组视频正在补下载');
+  options=retry.options;
+ }else{
+  const result=await dialog.showOpenDialog({title:'选择视频下载文件夹',properties:['openDirectory','createDirectory']});
+  guardAccount();
+  if(result.canceled)return null;
+  options={folder:result.filePaths[0],layout:p.layout,wrapProject:p.wrapProject===true,ids:p.ids};
+ }
+ const guard=async()=>{guardAccount();await collabService.getProject({projectId:p.projectId});guardAccount();};
+ let probe;
+ if(retry)retry.running=true;
+ try{
+  const [projectRow,media]=await Promise.all([collabService.getProject({projectId:p.projectId}),collabService.listMedia({projectId:p.projectId})]);
+  guardAccount();
+  const project=storyboardWorkspaceProject(projectRow,p.storyboardVersionId),matchesVersion=storyboardVideoMatcher(project);
+  const mediaRoot=project.storageMode==='local'?activeDirectory:mediaDir();
+  const result=await require('./project-video-export.cjs').exportProjectVideos({
+   ...options,project,jobs:accountGenerationJobs(true,'storyboard').filter(matchesVersion),
+   media:media.filter(row=>matchesVersion(row)&&isStoryboardVideoMedia(row)),mediaRoot,
+   download:require('./media-service.cjs').downloadToFile,guard,
+   localizeLibTV:(job,invalid)=>downloadLibTVVideo(job,event.securitySignal,invalid),
+   validateLocalVideo:async file=>{
+    probe??=await require('./jianying-media-probe.cjs').createJianyingMediaProbe({BrowserWindow,dataDir:mediaRoot});
+    const video=await probe.read(file,'video',{decodeFrame:true});
+    return video?.width>0&&video?.height>0&&video?.duration>0;
+   },
+   onProgress:progress=>{if(!event.sender.isDestroyed())event.sender.send('project-video-export-progress',{...progress,requestId:p.requestId});},
+  });
+  if(retry)projectExportRetries.delete(p.retryToken);
+  if(result.failures.length){
+   for(const [key,saved] of projectExportRetries)if(!saved.running&&(Date.now()>=saved.expires||projectExportRetries.size>=12))projectExportRetries.delete(key);
+   result.retryToken=require('node:crypto').randomUUID();
+   projectExportRetries.set(result.retryToken,{scopeKey,expires:Date.now()+86400000,
+    options:{...options,ids:result.failures.map(row=>row.id)}});
+  }
+  return result;
+ }finally{if(retry)retry.running=false;probe?.close();}
 });
 ipcMain.handle('project-jianying-draft',async(event,p)=>{
  const account=await projectAccount(p.projectId);

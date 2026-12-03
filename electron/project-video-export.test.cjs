@@ -82,9 +82,40 @@ test('pool export of a linked LibTV result retrieves only its official original 
   download:async()=>{rawDownloads++;throw Error('unexpected direct download');},
   localizeLibTV:async original=>{assert.equal(original,job);officialReads++;fs.writeFileSync(saved,bytes);return{filePath:saved,watermarkNotice:notice};}};
  const result=await exportProjectVideos(options);
- assert.deepEqual(result,{completed:1,errors:[],watermarkNotice:notice});
+ assert.deepEqual(result,{completed:1,errors:[],failures:[],watermarkNotice:notice});
  assert.deepEqual([officialReads,rawDownloads],[1,0]);
  assert.deepEqual(fs.readFileSync(path.join(folder,'测试','第2集','2-1-1-lib-result.mp4')),bytes);
  const unavailable=await exportProjectVideos({...options,localizeLibTV:async()=>{throw Error('无法确认会员态');}});
  assert.equal(unavailable.completed,0);assert.match(unavailable.errors[0],/会员态/);assert.equal(rawDownloads,0);
+});
+
+test('partial downloads preserve the selected root, report exact failed shots and reuse verified local LibTV files',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-pool-partial-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const folder=path.join(root,'export'),mediaRoot=path.join(root,'media');
+ fs.mkdirSync(folder);fs.mkdirSync(mediaRoot);
+ const clip=path.join(mediaRoot,'clip.mp4');
+ fs.copyFileSync(path.join(__dirname,'fixtures','preview-seek.mp4'),clip);
+ const project={id:'p',name:'剧'};
+ const jobs=[['old','1-1-1',clip],['new','1-1-1',clip],['failed','5-1-1'],['last','14-1-1',clip]].map(([id,shotLabel,filePath])=>({
+  id,shotLabel,filePath,projectId:'p',kind:'video',status:'success',provider:'libtv'
+ }));
+ const progress=[];
+ let connected=false,remote=0;
+ const options={project,jobs,media:[],mediaRoot,folder,wrapProject:false,ids:jobs.map(job=>({jobId:job.id})),
+  onProgress:data=>progress.push(data),validateLocalVideo:async file=>file===clip,
+  localizeLibTV:async job=>{remote++;assert.equal(job.id,'failed');if(!connected)throw Object.assign(Error('original login missing'),{code:'LIBTV_ORIGINAL_ACCOUNT'});return {filePath:clip};}
+ };
+ const initial=await exportProjectVideos(options);
+ assert.equal(initial.completed,3);
+ assert.deepEqual(initial.failures.map(({label,id})=>[label,id.jobId]),[['5-1-1','failed']]);
+ assert.match(initial.failures[0].reason,/新增账号/);
+ assert.deepEqual(progress.at(-1),{total:4,completed:3,failed:1,label:''});
+ assert.deepEqual(fs.readdirSync(path.join(folder,'第1集')).sort(),['1-1-1-new.mp4','1-1-1-old.mp4']);
+ assert.equal(fs.existsSync(path.join(folder,'剧')),false);
+ connected=true;
+ assert.equal((await exportProjectVideos({...options,ids:initial.failures.map(row=>row.id)})).completed,1);
+ assert(fs.existsSync(path.join(folder,'第5集','5-1-1-failed.mp4')));
+ assert.equal(remote,2);
+ assert.equal((await exportProjectVideos({...options,layout:'flat',ids:[{jobId:'last'}]})).completed,1);
+ assert(fs.existsSync(path.join(folder,'14-1-1-last.mp4')));
 });

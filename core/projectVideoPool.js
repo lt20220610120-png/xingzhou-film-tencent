@@ -29,7 +29,10 @@ export function projectVideoRows(project,tasks=[],media=[]){
  for(const shot of shots.values())if(!results.some(r=>r.shotId===shot.shotId))results.push({...shot,id:'waiting:'+shot.shotId,status:'not-started',projectId:project.id,kind:'video'});
  return results.sort((a,b)=>videoLabelCompare(a.label,b.label)||String(a.createdAt||a.created_at||'').localeCompare(String(b.createdAt||b.created_at||'')));
 }
-export function filterProjectVideos(rows,{episode='',scene=''}={}){return rows.filter(r=>(!episode||Number(r.episode)===Number(episode))&&(!scene||r.scene===scene));}
+export function filterProjectVideos(rows,{episode='',episodes,scene=''}={}){
+ const selected=episodes==null&&!episode?null:new Set((episodes??[episode]).map(Number));
+ return rows.filter(row=>(!selected||selected.has(Number(row.episode)))&&(!scene||row.scene===scene));
+}
 
 export const videoResultKey=row=>row.localResult?'job:'+row.id:'media:'+(row.mediaId||row.id);
 export const videoExportId=row=>row.localResult?{jobId:row.id}:{mediaId:row.mediaId||row.id};
@@ -47,7 +50,12 @@ export function groupProjectVideos(rows){
  }).sort((a,b)=>videoLabelCompare(a.label,b.label));
 }
 export function selectedProjectVideos(groups,overrides=new Map()){
- return groups.flatMap(g=>overrides.has(g.id)?g.successful.filter(r=>overrides.get(g.id).includes(videoResultKey(r))):g.latest?[g.latest]:[]);
+ return groups.flatMap(group=>overrides.has(group.id)
+  ?group.successful.filter(row=>overrides.get(group.id).includes(videoResultKey(row)))
+  :group.successful);
+}
+export function isFullVideoDownload(groups,selected,{episodes,scene}){
+ return episodes===null&&!scene&&selected.length===groups.reduce((count,group)=>count+group.successful.length,0);
 }
 export function shareableProjectVideos(groups,overrides){
  return selectedProjectVideos(groups,overrides).filter(row=>row.localResult&&!row.mediaId);

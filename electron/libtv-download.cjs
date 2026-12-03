@@ -6,7 +6,7 @@ const {pipeline} = require('node:stream/promises');
 const {setTimeout: wait} = require('node:timers/promises');
 const {containedDirectory} = require('./workspace-file.cjs');
 const {validateGeneratedImage} = require('./generated-image.cjs');
-const {failure} = require('./libtv-network-error.cjs');
+const {failure,codeFromCLI} = require('./libtv-network-error.cjs');
 
 const sortNames = new Intl.Collator('en', {numeric:true, sensitivity:'variant'});
 const pending = message => Object.assign(Error(message), {code:'LIBTV_RESULT_PENDING'});
@@ -21,9 +21,14 @@ function downloadDiagnostic(stderr) {
   const resourceStatus=/下载失败 HTTP (404|409|425)\b/i.exec(stderr);
   if(resourceStatus)return pending('LibTV 下载地址暂不可用（HTTP '+resourceStatus[1]+'）');
   if (lines.some(s=>s.startsWith('无法确认账号会员态')||s.startsWith('读取会员态失败'))) {
-    const code = require('./libtv-network-error.cjs').codeFromCLI(stderr)
-      || /\bcode\s+(-?\d+)\b/.exec(stderr)?.[0];
-    return Error('LibTV 无法确认账号会员态，官方连接器已中止下载'+(code?'（'+code+'）':'')+'，请稍后重试');
+    const networkCode=codeFromCLI(stderr);
+    const code=networkCode||/\bcode\s+(-?\d+)\b/.exec(stderr)?.[0];
+    const message='LibTV 无法确认账号会员态，官方连接器已中止下载'+(code?'（'+code+'）':'')+'，请稍后重试';
+    if(networkCode){
+      const network=failure(networkCode);
+      if(network.retryable)return Object.assign(network,{membershipCheck:true,message});
+    }
+    return Error(message);
   }
   if (lines.some(s=>s.includes('没有可下载的资源')||s.includes('可下载条目数为 0')||s.includes('水印接口未返回可下载地址'))) {
     return pending(lines.some(s=>s.includes('水印接口'))?'LibTV 水印接口尚未返回可下载地址':'LibTV 原节点尚无可下载的资源');
@@ -72,10 +77,10 @@ async function validateMedia(file,kind,signal) {
     return path.extname(file).toLowerCase();
   } finally { probe.close(); }
 }
-async function downloadResult({task,destDir,signal,command,retryDelays,attemptTimeout,validate=validateMedia}) {
+async function downloadResult({task,destDir,signal,command,retryDelays,attemptTimeout,preferredWatermark=true,onWatermarkConfirmed,validate=validateMedia}) {
   const dir=await containedDirectory(destDir,['libtv-'+task.id]);
   const key=createHash('sha256').update(JSON.stringify([task.id,task.libtvIdentity,task.libtvProjectId,task.libtvNodeId])).digest('hex');
-  let watermark=true,negotiated=false,attempt=0,retryRoute;
+  let watermark=preferredWatermark,negotiated=false,attempt=0,retryRoute;
   while (true) {
     signal.throwIfAborted();
     const stage=await fs.promises.mkdtemp(path.join(dir,'receipt-'));
@@ -96,6 +101,7 @@ async function downloadResult({task,destDir,signal,command,retryDelays,attemptTi
         files.push(result);
       }
       keep=true;
+      onWatermarkConfirmed?.(watermark);
       return {filePath:files[0],files,watermarkNotice:watermark?'当前账号为非会员，已按 LibTV 规则下载带水印结果':''};
     } catch(reason) {
       signal.throwIfAborted();

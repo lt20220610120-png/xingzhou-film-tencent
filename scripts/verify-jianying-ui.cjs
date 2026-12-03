@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
    await rail('视频池');
    await fits('.video-pool-header-actions .jianying-draft-export');
    await click('.video-pool-placeholder','查看 1-1-1 的生成结果');
-   await click('.video-pool-dialog-actions button','一键全选');
+   await click('.video-pool-dialog-actions button','全部成功视频');
    await wait(()=>{
     const selected=document.querySelector('input[aria-label="选择结果 newer-local"]');
     if(!selected?.checked)return false;
@@ -79,8 +79,11 @@ app.whenReady().then(async () => {
    await wait(()=>!document.querySelector('.video-pool-results-dialog'));
    await run(()=>{
     const picker=document.querySelector('[aria-label="视频池集数"]');
-    picker.value='1';
-    picker.dispatchEvent(new Event('change',{bubbles:true}));
+    picker.click();
+    const options=picker.parentElement;
+    [...options.querySelectorAll('button')].find(button=>button.textContent==='清空').click();
+    [...options.querySelectorAll('label')].find(label=>label.textContent.trim()==='第 1 集').querySelector('input').click();
+    picker.click();
    });
    await wait(()=>{
     const info=document.querySelector('.video-pool-header-actions .jianying-draft-help');
@@ -102,11 +105,11 @@ app.whenReady().then(async () => {
    await fits('.collab-shot-card[data-shot-id="scroll-1-1-1"] .jianying-draft-export');
    await click('.collab-sb-navigation .jianying-draft-export');
    await result();
-   assert.deepEqual(await run(()=>waveThree.draftRequests.at(-1)),{projectId:'qa-project',episode:1});
+   assert.deepEqual(await run(()=>waveThree.draftRequests.at(-1)),{projectId:'qa-project',episode:1,storyboardVersionId:'legacy'});
    await hideReport();
    await click('.collab-shot-card[data-shot-id="scroll-1-1-1"] .jianying-draft-export');
    await result();
-   assert.deepEqual(await run(()=>waveThree.draftRequests.at(-1)),{projectId:'qa-project',episode:1,shotId:'scroll-1-1-1'});
+   assert.deepEqual(await run(()=>waveThree.draftRequests.at(-1)),{projectId:'qa-project',episode:1,shotId:'scroll-1-1-1',storyboardVersionId:'legacy'});
    await hideReport();
   }
   const before=await run(()=>{waveThree.cancelDraft=true;return waveThree.draftRequests.length;});
