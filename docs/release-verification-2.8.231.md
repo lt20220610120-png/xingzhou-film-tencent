@@ -1,4 +1,4 @@
-# 2.8.231 本机候选验收
+# 2.8.231 发布验收
 
 基线为 2.8.230 候选（91a4b1f），上次公开版本为 2.8.229。本轮真实付费生成 0 次，UStori 视频提交继续关闭。
 
@@ -17,6 +17,14 @@
 - 1280 / 1600 / 1920 隔离 Electron 通过。覆盖资产图自动回挂与既有保存失败恢复、资产/美术批量跨页和多分类、分镜/视频池/图视原任务、LibTV 设置与 UStori 连接。官方 CLI 水印参数和模拟会员及非会员的图片/视频解码通过。31 项模拟并发与延迟超过 5.5 秒后重查原节点的回归通过。
 - 旧密度脚本对 1280 下任务进度不足三行的历史断言在本轮失败。使用相同脚本采集旧工作树与候选版，共 12 组本机、云端、资产、美术和宽度组合，卡片位置、进度区高度、折行数一致，无横向溢出。
 - 早期两个视频探针退出前未能清理各自的临时副本。Windows 工具拒绝了针对这些隔离副本的删除命令；最后一次完成解码取证的探针已自行清理。未改写用户原账号、画布或素材。
-- 从 2.8.229 正式更新器完成模拟断线、HTTP 206 续传、隔离 Ed25519 签名校验、全包 SHA-256 和安装交接。未发布到官网或 GitHub。
+- 从 2.8.229 正式更新器完成模拟断线、HTTP 206 续传、隔离 Ed25519 签名校验、全包 SHA-256 和安装交接。最初只验证本机候选，正式渠道见下方。
 - 候选包 95,307,516 字节，SHA-256 为 17fdbc35e02e496173d96e67928d33868015cb573f314e342ff7e5276ece631b。
 - [本机候选安装包](D:/AI/Qwen3-TTS/xingzhou-release/release/2.8.231/Xingzhou-Film-Tencent-Setup-2.8.231.exe)
+
+## 正式发布
+
+- 2026-12-04，用户确认直接将原 2.8.231 安装包正式发布，不以 UStori 登录后验证作为本轮发布前提。UStori 视频提交仍关闭，2.8.230 的 LibTV 模型目录修复随此版交付。
+- GitHub Release 469058959，官网安装包 HTTP 206 返回的数据与本机包一致，GitHub 安装包字节数和摘要与本机包相同。
+- 官网、GitHub 更新仓库、GitHub 源码仓库的签名清单逐字节一致，Ed25519 校验通过，清单 SHA-256 为 b0603604bfd6fa0168f26c3063a3eb7e014c4b5781ba82a6fd4017ad14dadb7f。
+- 2.8.229 正式包的更新器在隔离 Electron 中通过断线后从正式官网返回 HTTP 206 的续传、整包校验和安装交接。
+- [官网下载](https://xingzhoufilm.cn/api/updates/Xingzhou-Film-Tencent-Setup-2.8.231.exe) · [GitHub 下载](https://github.com/lt20220610120-png/xingzhou-film-updates/releases/download/v2.8.231/Xingzhou-Film-Tencent-Setup-2.8.231.exe) · [本机安装包](D:/AI/Qwen3-TTS/xingzhou-release/release/2.8.231/Xingzhou-Film-Tencent-Setup-2.8.231.exe)
