@@ -28,3 +28,9 @@
 - 官网、GitHub 更新仓库、GitHub 源码仓库的签名清单逐字节一致，Ed25519 校验通过，清单 SHA-256 为 b0603604bfd6fa0168f26c3063a3eb7e014c4b5781ba82a6fd4017ad14dadb7f。
 - 2.8.229 正式包的更新器在隔离 Electron 中通过断线后从正式官网返回 HTTP 206 的续传、整包校验和安装交接。
 - [官网下载](https://xingzhoufilm.cn/api/updates/Xingzhou-Film-Tencent-Setup-2.8.231.exe) · [GitHub 下载](https://github.com/lt20220610120-png/xingzhou-film-updates/releases/download/v2.8.231/Xingzhou-Film-Tencent-Setup-2.8.231.exe) · [本机安装包](D:/AI/Qwen3-TTS/xingzhou-release/release/2.8.231/Xingzhou-Film-Tencent-Setup-2.8.231.exe)
+
+## 已登录 Edge 实机补验
+
+- 2026-12-04，用户反馈 2.8.231 无法匹配 UStori。通过 Computer Use 发现 Edge 实际加载的是另存目录中的 Like 1.0.1。重新加载仍指向旧域名，行舟里的「已配对」来自历史记录。
+- 从行舟打开的目录加载 UStori 1.1.0，重新配对并保存画布。连接对话框显示已连接，关掉重开后仍显示已连接。恢复用户原默认视频接口。
+- 实际读到 Seedance 2.5（doubao_seedance_2_5，480p / 720p / 1080p / 2160p）和 Seedance 2.5 flash（vidu_seedance_2_5_fast，480p / 720p）。已读到的每种分辨率均覆盖 4 至 30 秒，步长 1 秒。真实生成提交未执行，花费 0 积分。
