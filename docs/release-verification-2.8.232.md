@@ -5,3 +5,6 @@
 - 用户指定的 1-1-2 使用原有 Seedance 2.5 flash、9:16、30 秒、480p 与三张参考图。仅发出一次真实生成请求，实扣 120 积分。视频自动落盘并在原分镜正常播放。H.264、480 × 854、30.08 秒、16,667,067 字节，完整解码通过。未重提 1-1-1。
 - 3,418 项 Node 测试通过。覆盖旧扩展无法提交、当前项目的官网保存路由、修改过的生成请求被拦截、浏览器重启只读恢复和分镜本机回填。早期两项隐藏记录回归已修复，完整重跑通过。自动化真实付费次数为零。
 - Vite 构建、1280／1600／1920 隔离 Electron 的配对迁移与型号界面、正式安装包运行时验证通过。
+- Python 发布工具 13 项与 Qwen 测试 12 项通过。
+- 正式发布编号 469549906，安装包 95,308,276 字节，SHA-256 为 `205c26f5487d877e438a5586ed7d897cd8b0a4692f2531608f9590e7ba934364`。官网、GitHub 更新仓库和源码仓库签名清单逐字节一致。从 2.8.231 更新器验证了断点续传、签名与整包校验及隔离安装交接。
+- [官网下载](https://xingzhoufilm.cn/api/updates/Xingzhou-Film-Tencent-Setup-2.8.232.exe) · [GitHub 下载](https://github.com/lt20220610120-png/xingzhou-film-updates/releases/download/v2.8.232/Xingzhou-Film-Tencent-Setup-2.8.232.exe) · [本机安装包](D:/AI/Qwen3-TTS/xingzhou-release/release/2.8.232/Xingzhou-Film-Tencent-Setup-2.8.232.exe)
