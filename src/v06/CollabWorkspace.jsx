@@ -21,7 +21,7 @@ import{CHARACTER_COMPOSITIONS,projectCharacterComposition,readComposedAssetPromp
 import {retainCostumeContinuity} from '../../core/characterWardrobePrompt.js';
 import {FormattedText,FormattedEditor} from '../components/FormattedText.jsx';
 import {canManageCloudProject} from '../../core/cloudRecycle.js';
-import { requestAssetImage, readAssetImageRecovery, clearAssetImageRecovery, assetImageRecoverySummary, readAssetImageNotice, clearAssetImageNotice, recordAssetSaveFailure, inspectAssetReceipt } from '../../core/assetImageRecovery.js';
+import { requestAssetImage, readAssetImageRecovery, clearAssetImageRecovery, assetImageRecoverySummary, readAssetImageNotice, clearAssetImageNotice, recordAssetSaveFailure, inspectAssetReceipt, inspectBatchImageReceipts, matchingAssetImageRecovery } from '../../core/assetImageRecovery.js';
 import {planAssetImageRecovery,runAssetImageRecoveryBatch,abandonAssetImageRecoveries} from '../../core/assetImageRecoveryBatch.js';
 import {planArtImageBatch,planAssetCategoryBatch,pendingCharacterBaselines,requiresWardrobeBaselineImage} from '../../core/artImageBatch.js';
 import CloudAssetImage from './CloudAssetImage.jsx';
@@ -41,7 +41,7 @@ import EpisodeIdentityPanel from './EpisodeIdentityPanel.jsx';
 import {readCollabNavigation,rememberCollabNavigation} from '../../core/collabNavigation.js';
 import {createCloudCache} from '../../core/cloudCache.js';
 import {useAssetImageActivity} from './useAssetImageActivity.js';
-import {libtvScope} from '../../core/libtvSlotSelection.js';
+import {libtvScope,libtvSlotLabel} from '../../core/libtvSlotSelection.js';
 import {LibTVSlotSelect,useAssetImageModel} from './LibTVSlotSelect.jsx';
 import {ModelSelect,useWindowModel} from './ModelSelect.jsx';
 import {autoReferences} from '../../core/generationReferences.js';
@@ -286,7 +286,7 @@ function InfoSection({ project, assets, refresh, api, state, canEdit, accountId,
         <div className="collab-panel-title"><Sparkles size={15} /> 分析模型</div>
         <select aria-label="分析模型" value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={!canEdit || analyzing}>
           {!apiProfiles.length && <option value="">请先在 API 接口中添加模型</option>}
-          {apiProfiles.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
+          {apiProfiles.map((p) => <option key={p.id} value={p.id} disabled={p.unavailable}>{p.name} · {p.model}</option>)}
         </select>
         </div>
         <div className="art-config-execution">
@@ -403,16 +403,23 @@ function ForceEpisodeAnalysisDialog({ episodeNumber, onCancel, onConfirm }) {
  * 生图框（美术/资产共用）：模型 + 画幅 + @参考 + 生成/上传
  * ================================================================ */
 const imageConcurrencyOptions = [1,2,3,4,6,8,12,16,24,0].map(n=><option key={n} value={n}>{n?`${n} 张`:'不限并发'}</option>);
-function AssetImageBatchProgress({batches,activity,canEdit}) {
+function AssetImageBatchProgress({batches,activity,canEdit,api,restart}) {
+  const [restarting,setRestarting]=useState(null),[restartError,setRestartError]=useState('');
   if(!batches.length)return null;
   return <div className="asset-image-batch-progress" aria-label="项目生图进度">
     {batches.map(batch=><div className="asset-image-batch-progress-row" data-running={batch.running} key={batch.id}>
-      <div className="asset-image-batch-status" role="status"><b>{batch.label}</b><span>已处理 {batch.completed}/{batch.total} · 未完成 {batch.failed+batch.remaining}{batch.remaining?`（${batch.remaining} 项未开始）`:''}{batch.stopping?' · 正在保存':batch.running?' · 生成中':''}</span></div>
+      <div className="asset-image-batch-status" role="status"><b>{batch.label}</b>{batch.channel&&<small>{batch.channel}</small>}<span>已处理 {batch.completed}/{batch.total} · 未完成 {batch.failed+batch.remaining}{batch.remaining?`（${batch.remaining} 项未开始）`:''}{batch.stopping?' · 正在保存':batch.running?' · 生成中':''}</span></div>
       {canEdit&&batch.running&&<button className="secondary" type="button" disabled={batch.stopping} onClick={()=>activity.stop(batch.id)}>停止后续生成</button>}
       {!batch.running&&<button type="button" className="ghost asset-image-batch-dismiss" aria-label={`关闭${batch.label}记录`} title="关闭记录" onClick={()=>activity.dismiss(batch.id)}><X size={15}/></button>}
       {batch.error&&<div className="collab-error" role="alert">{batch.error}</div>}
-      {!!batch.failures.length&&<details><summary>查看失败详情（{batch.failed}）</summary><ul>{batch.failures.map((row,index)=><li key={index}>{row.name} · {readableCloudError(row.error)}</li>)}</ul></details>}
+      {!!batch.failures.length&&<details><summary>查看失败详情（{batch.failed}）</summary><ul>{batch.failures.map((row,index)=><li key={index}>{row.name} · {row.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认 · ':''}{readableCloudError(row.error)}
+        {row.remoteStatus==='awaiting-confirmation'&&<>{canEdit&&<button type="button" className="ghost" disabled={restarting!==null} onClick={async()=>{
+          setRestarting(row.asset.id);setRestartError('');
+          try{if(await restart(row.asset))activity.recoveredOriginal(row.asset.id);}catch(error){setRestartError(readableCloudError(error));}finally{setRestarting(null);}
+        }}>启动原节点</button>}{row.libtvCanvasUrl&&<button type="button" className="ghost" onClick={()=>api.openExternal(row.libtvCanvasUrl)}>打开原画布</button>}</>}
+      </li>)}</ul></details>}
     </div>)}
+    {restartError&&<p role="alert" className="collab-error">{restartError}</p>}
     {batches.some(batch=>!batch.running)&&<button type="button" className="ghost asset-image-batch-clear" onClick={()=>activity.dismiss()}>清理已结束</button>}
   </div>;
 }
@@ -443,7 +450,8 @@ const attachImageToAsset = (asset,image) => ({
 
 function startWorkspaceImageBatch({activity,jobs,api,project,assets,accountId,episode,profile,size,concurrency,draftStore,onAttached,label}) {
   const choices=new Map(jobs.map(({asset})=>[asset.id,readAssetReferenceChoice(project.id,asset.id,accountId)]));
-  return activity.start(jobs,{label,concurrency:concurrency||Infinity,onAttached,generate:async (asset,{referenceImage,referenceId,guard,dispatchGuard})=>{
+  const channel=[profile.name,profile.model,profile.provider==='libtv'&&libtvSlotLabel(profile)].filter(Boolean).join(' · ');
+  return activity.start(jobs,{label,channel,concurrency:concurrency||Infinity,onAttached,generate:async (asset,{referenceImage,referenceId,guard,dispatchGuard})=>{
     const draft=draftStore.read(project.id,asset.id);
     if(draft){
       await draftStore.save(api,project.id,asset.id,draft.content);
@@ -453,18 +461,18 @@ function startWorkspaceImageBatch({activity,jobs,api,project,assets,accountId,ep
     const liveAssets=referenceImage?assets.map(row=>row.id===referenceId?attachImageToAsset(row,referenceImage):row):assets;
     const choice=choices.get(asset.id);
     const refAsset=resolveAssetImageReference(asset,liveAssets,choice,project.id,accountId||'local');
-    if(!readAssetImageRecovery(project.id,asset.id,accountId)&&requiresAssetImageReference(asset,liveAssets)&&!refAsset&&choice!=='')throw new Error(missingAssetImageReferenceMessage(asset));
-    return saveGeneratedAssetImage({api,project,asset,accountId,episode,guard,beforeDispatch:dispatchGuard,respectReferencePreference:true,profile,size,
+    if(!matchingAssetImageRecovery(readAssetImageRecovery(project.id,asset.id,accountId),profile)&&requiresAssetImageReference(asset,liveAssets)&&!refAsset&&choice!=='')throw new Error(missingAssetImageReferenceMessage(asset));
+    return saveGeneratedAssetImage({api,project,asset,accountId,episode,guard,beforeDispatch:dispatchGuard,respectReferencePreference:true,batchChannel:true,profile,size,
       prompt:buildImagePrompt(asset,refAsset,project.style,projectCharacterComposition(project),project),references:assetImageReferences(refAsset)});
   }});
 }
 
-async function saveGeneratedAssetImage({api,project,asset,accountId,episode,guard,beforeDispatch=guard,profile,prompt,size,references,recoveryOnly,respectReferencePreference}) {
+async function saveGeneratedAssetImage({api,project,asset,accountId,episode,guard,beforeDispatch=guard,profile,prompt,size,references,recoveryOnly,respectReferencePreference,batchChannel,startOriginal,profiles}) {
   guard();
   const generated=await requestAssetImage(api,project.id,asset.id,{
     profileId:profile.profileId||profile.id,protocol:profile.protocol,provider:profile.provider,libtvOwnerKey:profile.libtvOwnerKey,...(profile?.provider==='libtv'?libtvScope(profile):{}),
     endpoint:profile.endpoint,apiKey:profile.apiKey,model:profile.model,prompt,size,references,
-  },{accountId,beforeDispatch,recoveryOnly,respectReferencePreference});
+  },{accountId,beforeDispatch,recoveryOnly,respectReferencePreference,batchChannel,startOriginal,profiles});
   guard();
   if(!generated?.filePath)throw new Error('接口没有返回可保存的图片结果');
   let attached;
@@ -511,7 +519,7 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
   const hasUnownedRecovery=Boolean(legacyReceipt);
   const [,bumpNoticeRevision]=useState(0);
   const notice=readAssetImageNotice(project.id,asset.id,accountId);
-  const inspectTaskId=pendingImage?.taskId&&!pendingImage.libtvCanvasUrl&&['generation','libtv'].includes(pendingImage.reason)?pendingImage.taskId:null;
+  const inspectTaskId=pendingImage?.taskId?pendingImage.taskId:null;
   useEffect(()=>{
     if(!inspectTaskId||!api.generationRefresh)return;
     let mounted=true;
@@ -529,11 +537,11 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
       const prompt = buildImagePrompt(asset, refAsset, project.style, projectCharacterComposition(project), project);
       const generationProfile = profile || {};
       if (onGenerateImage) {
-        const attached = await onGenerateImage({ asset, profile: generationProfile, prompt, size, references: assetImageReferences(refAsset), recoveryOnly:recoverOnly });
+        const attached = await onGenerateImage({ asset, profile: generationProfile, prompt, size, references: assetImageReferences(refAsset), recoveryOnly:recoverOnly,startOriginal:options?.startOriginal });
         if (attached?.url) { setLocalImages((current) => [...current.filter((item) => item.id !== attached.id), attached]); setSelectedImageId(attached.id); }
       }
       else {
-        const generated = await requestAssetImage(api, project.id, asset.id, { profileId:profile?.profileId||profile?.id,protocol: profile?.protocol, provider: profile?.provider, libtvOwnerKey:profile?.libtvOwnerKey,...(profile?.provider==='libtv'?libtvScope(profile):{}), endpoint: profile?.endpoint, apiKey: profile?.apiKey, model: profile?.model, prompt, size, references: assetImageReferences(refAsset) },{recoveryOnly:recoverOnly,accountId});
+        const generated = await requestAssetImage(api, project.id, asset.id, { profileId:profile?.profileId||profile?.id,protocol: profile?.protocol, provider: profile?.provider, libtvOwnerKey:profile?.libtvOwnerKey,...(profile?.provider==='libtv'?libtvScope(profile):{}), endpoint: profile?.endpoint, apiKey: profile?.apiKey, model: profile?.model, prompt, size, references: assetImageReferences(refAsset) },{recoveryOnly:recoverOnly,accountId,startOriginal:options?.startOriginal,profiles:state.mediaProfiles});
         const attached = generated?.filePath ? await api.collabAttachGeneratedAssetImage({ projectId: project.id, assetId: asset.id, episode: asset.first_episode || 0, filePath: generated.filePath, accountId }) : null;
         if (attached) { clearAssetImageRecovery(project.id, asset.id,accountId); setLocalImages(current=>[...current.filter(item=>item.id!==attached.id),attached]); setSelectedImageId(attached.id); }
         await refresh();
@@ -607,7 +615,7 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
       </div>
       {selectedImage && <div className="collab-image-item-actions"><button className={`asset-image-adopt${selectedImage.id===adoptedImage?.id?' adopted':''}`} disabled={!canEdit||busy||selectedImage.id===adoptedImage?.id} onClick={adoptImage}>{selectedImage.id===adoptedImage?.id?'已采用':'采用此图'}</button><button className="ghost" onClick={downloadImage}>单独下载</button>{selectedImage.id !== 'legacy' && <button className="danger" onClick={deleteImage} disabled={!canEdit||busy}>删除图片</button>}</div>}
       <div className="collab-image-controls">
-        <select aria-label={`${asset.name} 生图接口`} value={profileId} onChange={(e) => setProfileId(e.target.value)}><option value="">{imageProfiles.length ? '选择生图接口' : '未配置生图接口'}</option>{imageProfiles.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}</select>
+        <select aria-label={`${asset.name} 生图接口`} value={profileId} onChange={(e) => setProfileId(e.target.value)}><option value="">{imageProfiles.length ? '选择生图接口' : '未配置生图接口'}</option>{imageProfiles.map((p) => <option key={p.id} value={p.id} disabled={p.unavailable}>{p.name} · {p.model}</option>)}</select>
         <LibTVSlotSelect selection={imageSelection} missingModel={!profile} disabled={busy||generating}/>
         <select aria-label="图片画幅" value={size} onChange={(e) => setSize(e.target.value)}>{formats.map((format) => <option key={format.value} value={format.size}>{format.label}</option>)}</select>
         <div className="asset-reference-controls">
@@ -618,7 +626,7 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
         {hasUnownedRecovery&&legacyReceipt.taskId&&<button className="secondary" disabled={busy||generating||!canEdit} onClick={()=>generate({recoverLegacy:true})}>核对并恢复原任务</button>}
         {notice&&!pendingImage&&<div className="image-recovery-panel" role="status">
           <span>{notice.message}</span>
-          {notice.libtvCanvasUrl&&<button className="secondary" onClick={()=>api.openExternal(notice.libtvCanvasUrl)}>打开 LibTV 原画布</button>}
+          {notice.libtvCanvasUrl&&<button className="secondary" onClick={()=>api.openExternal(notice.libtvCanvasUrl)}>打开原画布</button>}
           <button className="ghost" aria-label="关闭结果提示" onClick={()=>{clearAssetImageNotice(project.id,asset.id,accountId);setError('');bumpNoticeRevision(n=>n+1);}}><X size={14}/></button>
         </div>}
         {hasUnownedRecovery&&<button className="secondary" disabled={busy||generating||!canEdit} onClick={async()=>{
@@ -627,11 +635,11 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
           }
         }}>解除旧版生图记录</button>}
         {pendingImage ? <section className="image-recovery-panel" aria-label="图片结果恢复">
-          <strong>{pendingImage.filePath?'原图等待保存':pendingImage.taskId?'生成任务待恢复':'图片结果待取回'}</strong>
+          <strong>{pendingImage.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认':pendingImage.filePath?'原图等待保存':pendingImage.taskId?'生成任务待恢复':'图片结果待取回'}</strong>
           <p>{assetImageRecoverySummary(pendingImage)}</p>
           <div className="image-recovery-row"><button className="primary" onClick={generate} disabled={generating||busy||!canEdit||pendingImage.reason==='expired'}>{generating||busy?<Loader2 size={14} className="spin"/>:<RefreshCw size={14}/>} {generating||busy?'处理中…':pendingImage.filePath?'继续保存图片':pendingImage.taskId?'查询原任务':'重试取回原图'}</button><button className="secondary" onClick={uploadLocal} disabled={busy||generating||!canEdit}><Upload size={14}/> 上传原图</button></div>
           <div className={`image-recovery-row${pendingImage.receiptId?'':' image-recovery-single'}`}>
-            {pendingImage.libtvCanvasUrl&&<button className="secondary" onClick={()=>api.openExternal(pendingImage.libtvCanvasUrl)}>打开 LibTV 原画布</button>}
+            {pendingImage.remoteStatus==='awaiting-confirmation'&&canEdit&&<button className="secondary" disabled={busy||generating} onClick={()=>generate({startOriginal:true})}>启动原节点</button>}{pendingImage.libtvCanvasUrl&&<button className="secondary" onClick={()=>api.openExternal(pendingImage.libtvCanvasUrl)}>打开原画布</button>}
             {pendingImage.receiptId&&<button className="secondary" disabled={busy||generating||!api.mediaOpenImageResult} onClick={async()=>{try{await api.mediaOpenImageResult({receiptId:pendingImage.receiptId});setError('已打开结果地址。如能看到原图，可保存后点击上传原图。');}catch(e){setError(e.message);}}}>打开结果地址</button>}
             <button className="secondary image-recovery-abandon" disabled={busy||generating||!canEdit} onClick={async ()=>{if((await confirmAction(`${pendingImage.taskId?'原生成任务可能仍在运行，放弃恢复不会取消上游任务。':'原恢复记录仍保留在本机。'}确定放弃旧结果？之后点击“生成图片”会重新调用接口并可能产生费用。`, {danger:true}))){clearAssetImageRecovery(project.id,asset.id,accountId);setError('已放弃旧结果；可上传原图，或点击“生成图片”提交新任务（可能产生费用）。');}}}>放弃旧结果</button>
           </div>
@@ -1053,16 +1061,17 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
     setBatchSelectedIds(current => previous.episode !== episode ? ungeneratedAssets(jobs).map(asset => asset.id) : reconcileAssetSelection(current, previous.assets, jobs));
     previousBatchAssets.current = { episode, assets: jobs };
   }, [episode, assets]);
-  const onGenerateImage=({asset,profile,prompt,size,references=[],recoveryOnly=false})=>
+  const onGenerateImage=({asset,profile,prompt,size,references=[],recoveryOnly=false,startOriginal})=>
     activity.runSingle(asset.id,async guard=>{
-      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId});
+      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId,startOriginal,profiles:state.mediaProfiles});
       onImageAttached(project.id,accountId,asset.id,image);
       return image;
     });
-  const imagePlan=()=>planArtImageBatch(assets,{readReference:id=>readAssetReferenceChoice(project.id,id,accountId),readRecovery:id=>readAssetImageRecovery(project.id,id,accountId)});
+  const imagePlan=()=>planArtImageBatch(assets,{readReference:id=>readAssetReferenceChoice(project.id,id,accountId),readRecovery:id=>matchingAssetImageRecovery(readAssetImageRecovery(project.id,id,accountId),batchProfile)});
   const wholeCount=imagePlan().filter(({asset})=>!generatingAssetIds.has(asset.id)).length;
   const generateBatch = async (whole=false) => {
     if(!batchProfile||!canEdit||referencePreference.updating.current)return;
+    await inspectBatchImageReceipts(api,project.id,whole?assets:assets.filter(asset=>batchSelectedIds.includes(asset.id)),accountId,batchProfile);
     const jobs=imagePlan().filter(({asset})=>whole||asset.category===category&&batchSelectedIds.includes(asset.id));
     setWholeDialog(false);
     return startWorkspaceImageBatch({activity,jobs,api,project,assets,accountId,episode,profile:batchProfile,size:batchSize,concurrency:imageConcurrency,draftStore,
@@ -1071,7 +1080,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
     });
   };
   const wholeControls=<button className="primary" disabled={!canEdit||referencePreference.busy||!wholeCount} onClick={()=>setWholeDialog(true)}><Sparkles size={14}/> 一键生成全剧图片</button>;
-  const imageProgress=<AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit}/>;
+  const imageProgress=<AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit} api={api} restart={asset=>onGenerateImage({asset,profile:{},recoveryOnly:true,startOriginal:true})}/>;
   const wholeModal=workspaceActive&&wholeDialog&&createPortal(
     <div className="veil"><div className="modal art-image-batch-modal" role="dialog" aria-modal="true" aria-label="确认生成全剧图片">
       <header><h2>生成全剧图片</h2><button className="ghost" aria-label="关闭" onClick={()=>setWholeDialog(false)}><X size={18}/></button></header>
@@ -1231,19 +1240,21 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
   const toggleAsset=id=>setBatchSelectedIds(current=>current.includes(id)?current.filter(value=>value!==id):[...current,id]);
   const toggleGroup=variants=>setBatchSelectedIds(current=>variants.every(asset=>current.includes(asset.id))?current.filter(id=>!variants.some(asset=>asset.id===id)):[...new Set([...current,...variants.map(asset=>asset.id)])]);
 
-  const onGenerateImage=({asset,profile,prompt,size,references=[],recoveryOnly=false})=>
+  const onGenerateImage=({asset,profile,prompt,size,references=[],recoveryOnly=false,startOriginal})=>
     activity.runSingle(asset.id,async guard=>{
-      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId});
+      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId,startOriginal,profiles:state.mediaProfiles});
       onImageAttached(project.id,accountId,asset.id,image);
       return image;
     });
 
   const baselineIds=pendingCharacterBaselines(assets).filter(id=>!generatingAssetIds.has(id));
-  const imagePlan=(ids=selectedIds)=>planAssetCategoryBatch(assets,{category,selectedIds:ids,readReference:id=>readAssetReferenceChoice(project.id,id,accountId),readRecovery:id=>readAssetImageRecovery(project.id,id,accountId)});
+  const imagePlan=(ids=selectedIds)=>planAssetCategoryBatch(assets,{category,selectedIds:ids,readReference:id=>readAssetReferenceChoice(project.id,id,accountId),readRecovery:id=>matchingAssetImageRecovery(readAssetImageRecovery(project.id,id,accountId),batchProfile)});
   const readyCount=selectedIds.filter(id=>!generatingAssetIds.has(id)).length;
   const generateBatch = async (baselineOnly=false) => {
     if(!batchProfile||!canEdit||showArchived||referencePreference.updating.current)return;
-    const jobs=imagePlan(baselineOnly?baselineIds:selectedIds);
+    const ids=baselineOnly?baselineIds:selectedIds;
+    await inspectBatchImageReceipts(api,project.id,assets.filter(asset=>ids.includes(asset.id)),accountId,batchProfile);
+    const jobs=imagePlan(ids);
     return startWorkspaceImageBatch({activity,jobs,api,project,assets,accountId,profile:batchProfile,size:batchSize,concurrency:imageConcurrency,draftStore,
       label:baselineOnly?'资产 · 默认参考妆造':`资产 · ${ASSET_CATEGORIES[category]}`,
       onAttached:(asset,image)=>{
@@ -1261,7 +1272,7 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
     plan.targets.forEach(asset=>generatingAssetIdsRef.current.add(asset.id));
     setGeneratingAssetIds(current=>new Set([...current,...plan.targets.map(asset=>asset.id)]));
     try{
-      const outcome=await runAssetImageRecoveryBatch(api,project.id,snapshot,{accountId,profile:batchProfile||{},concurrency:imageConcurrency||Infinity,isStopped:()=>stopImages.current,onProgress:setImageProgress,attach:(asset,result)=>{activity.guard();return api.collabAttachGeneratedAssetImage({projectId:project.id,assetId:asset.id,episode:asset.first_episode||0,filePath:result.filePath,accountId});}});
+      const outcome=await runAssetImageRecoveryBatch(api,project.id,snapshot,{accountId,profile:batchProfile||{},profiles:state.mediaProfiles,concurrency:imageConcurrency||Infinity,isStopped:()=>stopImages.current,onProgress:setImageProgress,attach:(asset,result)=>{activity.guard();return api.collabAttachGeneratedAssetImage({projectId:project.id,assetId:asset.id,episode:asset.first_episode||0,filePath:result.filePath,accountId});}});
       setRecoveryReport({kind:'recovery',scope,success:outcome.results.filter(r=>r.status==='fulfilled').length,failures:outcome.results.filter(r=>r.status==='rejected').map(r=>({id:r.asset.id,name:r.asset.name,reason:readableCloudError(r.reason)})),skipped:outcome.skipped.length,busy:plan.busy.length,remaining:outcome.remaining});
       const completed=new Set(outcome.results.filter(r=>r.status==='fulfilled').map(r=>r.asset.id));
       setBatchSelectedIds(current=>current.filter(id=>!completed.has(id)));
@@ -1337,7 +1348,7 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
       </div>}
       <AssetReferencePreferenceActions preference={referencePreference} category={category} selected={referencePreferenceTargets} assets={categoryAssets} batchBusy={batchBusy} generatingIds={generatingAssetIds}/>
       </div>
-      <AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit}/>
+      <AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit} api={api} restart={asset=>onGenerateImage({asset,profile:{},recoveryOnly:true,startOriginal:true})}/>
       {batchError&&<div className="collab-error" role="alert">{batchError}</div>}
       <div className="art-workbench-subhead"><span>全剧{ASSET_CATEGORIES[category]} · {onlyMissing||propFiltering?`${displayAssets.length}/${categoryAssets.length}`:categoryAssets.length} 项<span className="art-workbench-caption">{category === 'character' ? '按人物定位，框内切换妆造' : '提示词与生成结果一一对应'}</span></span><div className="asset-view-filters"><button type="button" className={`secondary asset-missing-filter ${onlyMissing?'active':''}`} aria-pressed={onlyMissing} onClick={()=>setOnlyMissing(value=>!value)}>只看未生成（{pendingAssets.length}）</button><input type="search" aria-label="搜索全剧资产" placeholder="搜索角色、妆造或资产" value={search} onChange={(event) => setSearch(event.target.value)} /></div></div>
       {onlyMissing&&!showArchived&&<section className="asset-recovery-batch" aria-label="未生成图片批量恢复">

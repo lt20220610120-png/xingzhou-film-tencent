@@ -6,11 +6,17 @@ import {useLibTVRead} from './libtvReads.js';
 import {useWindowModel} from './ModelSelect.jsx';
 import {libTVError} from './libtvError.js';
 
-export function useLibTVSelection(api,state,profile,context='') {
+export function useLibTVSelection(api,state,profile,context='',rememberSlot=false) {
  const ownerKey=profile?.libtvOwnerKey, enabled=profile?.provider==='libtv' && !!api?.libtvPin;
  const {value:status,error:statusError,refresh:refreshStatus}=useLibTVRead(api,'slots',[ownerKey],()=>api.libtvStatus(),enabled);
  const [choice,setChoice]=useState(null);
- const key=JSON.stringify([ownerKey,context]), selected=choice?.key===key?choice.id:'';
+ const key=JSON.stringify([ownerKey,context]);
+ const stored=()=>{try{return localStorage.getItem('xz-libtv-slot:'+key)||'';}catch{return '';}};
+ const selected=choice?.key===key?choice.id:rememberSlot?stored():'';
+ const choose=id=>{
+  if(rememberSlot)try{localStorage.setItem('xz-libtv-slot:'+key,id);}catch{}
+  setChoice({key,id});
+ };
  const slots=status?.ownerKey===ownerKey?status?.slots||[]:[];
  const slot=slots.find(s=>s.libtvSlotId===(selected||status?.defaultSlotId));
  const directory=useLibTVRead(api,'directory',[ownerKey,slot?.libtvSlotId,slot?.libtvIdentity],
@@ -18,7 +24,7 @@ export function useLibTVSelection(api,state,profile,context='') {
  const error=enabled&&(statusError||directory.error?libTVError(statusError||directory.error):
   status&&!slot?'请在连接设置核对 LibTV 账号与空间。':'');
  return {state:enabled?scopedLibTVState(state,profile,slot,directory.value):state,enabled,slot,slots,defaultSlotId:status?.defaultSlotId,selected,error,
-  loading:enabled&&(!slot||!directory.value),choose:id=>setChoice({key,id}),refresh:()=>slot?directory.refresh():refreshStatus()};
+  loading:enabled&&(!slot||!directory.value),choose,refresh:()=>slot&&!statusError?directory.refresh():refreshStatus()};
 }
 
 export function useScopedLibTVModel(api,kind,selection,descriptor) {
@@ -32,15 +38,18 @@ export function useScopedLibTVModel(api,kind,selection,descriptor) {
 
 export function useAssetImageModel(api,state,key,accountId,preferActive=false) {
  const choices=mediaModelChoices(state,'image'),active=preferActive&&activeMediaProfile(state,'image');
- const [id,choose]=useWindowModel(key,choices,choices.find(p=>p.profileId===active?.id&&p.model===active?.model)?.id);
- let profileId;
- try{[profileId]=JSON.parse(id);}catch{}
+ const [id,choose]=useWindowModel(JSON.stringify([accountId,key]),choices,
+  choices.find(p=>p.profileId===active?.id&&p.model===active?.model)?.id,key);
+ let profileId,modelId;
+ try{[profileId,modelId]=JSON.parse(id);}catch{}
  const profile=(state.mediaProfiles||[]).find(p=>p.id===profileId);
- const selection=useLibTVSelection(api,state,profile,JSON.stringify([accountId,key]));
+ const selection=useLibTVSelection(api,state,profile,JSON.stringify([accountId,key]),true);
  const profiles=selection.enabled?mediaModelChoices(selection.state,'image'):choices;
  const chosen=profiles.find(p=>p.id===id);
  const {model,selection:resolved}=useScopedLibTVModel(api,'image',selection,chosen&&{...chosen.capabilities,id:chosen.model});
- return {profiles,id,choose,profile:chosen&&(!selection.enabled?chosen:model?{...chosen,capabilities:model,schema:model.schema}:null),selection:{...resolved,loading:resolved.loading||(selection.enabled&&!!chosen&&!model)}};
+ // Keep the explicit model visible while its account directory is unavailable.
+ const retained=selection.enabled&&!chosen&&profile&&modelId&&(choices.find(choice=>choice.id===id)||{id,profileId,name:profile.name,model:modelId});
+ return {profiles:retained?[...profiles,{...retained,unavailable:true}]:profiles,id,choose,profile:chosen&&(!selection.enabled?chosen:model?{...chosen,capabilities:model,schema:model.schema}:null),selection:{...resolved,loading:resolved.loading||(selection.enabled&&!!chosen&&!model)}};
 }
 
 export function LibTVSlotSelect({selection,disabled=false,missingModel=false}) {

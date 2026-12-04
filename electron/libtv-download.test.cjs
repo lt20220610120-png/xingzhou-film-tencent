@@ -135,3 +135,99 @@ test('an indefinitely stalled read-only download has a bounded timeout and retry
   assert.equal(calls,2);
  }finally{clearInterval(keepAlive);}
 });
+
+function originalNodeFixture(t,kind,{runErrors=[],lookup,guard}={}){
+ const root=isolated(t),calls={prepare:0,start:[],query:0,download:0};
+ const nodeKey='original',canvas='unchanged-canvas';
+ const idle={nodeKey,nodeType:kind,data:{type:kind,params:{},url:[]}};
+ const complete={...idle,data:{...idle.data,taskInfo:{status:2,taskId:'original-remote'}}};
+ const service={
+  prepare:async()=>{calls.prepare++;return {jobId:nodeKey,libtvNodeId:nodeKey,libtvProjectId:canvas};},
+  run:async(owner,job,{beforeRun})=>{
+   assert.equal(owner,'owner');
+   beforeRun();
+   calls.start.push([job.libtvNodeId,job.libtvProjectId]);
+   const error=runErrors[calls.start.length-1];
+   if(error)throw error;
+   return complete;
+  },
+  query:async(owner,job)=>{
+   assert.equal(owner,'owner');assert.equal(job.libtvNodeId,nodeKey);
+   calls.query++;
+   return lookup?lookup(idle,calls.query):idle;
+  },
+  download:async()=>{calls.download++;return {filePath:path.join(root,kind==='image'?'frame.png':'clip.mp4')};},
+ };
+ const open=()=>createGenerationJobs(root,{libtvService:service,beforeLibTVRestart:guard});
+ const submit=(manager,libtvSubmissionMode='auto')=>manager.submit({model:'sample',prompt:'isolated',provider:'libtv',kind,
+  autoDownload:true,endpoint:'https://www.liblib.tv',accountId:'owner',referenceAccountId:'owner',libtvSubmissionMode});
+ return {open,submit,calls,complete};
+}
+const preDispatch=()=>Object.assign(Error('拉取画布时失败 · FETCH_FAILED'),{launchNotSent:true});
+
+for(const kind of ['image','video']){
+ test('LibTV '+kind+' resumes a confirmed unsent original exactly once',async t=>{
+  const {open,submit,calls}=originalNodeFixture(t,kind,{runErrors:[preDispatch()]});
+  const manager=open(),job=await submit(manager);
+  assert.equal(job.remoteStatus,'launching');
+  const complete=await manager.waitForCompletion(job.id);
+  assert.equal(complete.libtvAutoRestarts,1);
+  assert.equal(complete.status,'success');
+  assert.equal(calls.prepare,1);
+  assert.deepEqual(calls.start,Array.from({length:2},()=>['original','unchanged-canvas']));
+  assert.equal(calls.download,1);
+ });
+}
+test('an exhausted LibTV restart remains actionable after restart and manual clicks coalesce',async t=>{
+ const {open,submit,calls}=originalNodeFixture(t,'video',{runErrors:[preDispatch(),preDispatch()]});
+ let manager=open();const job=await submit(manager);
+ await assert.rejects(manager.waitForCompletion(job.id),/FETCH_FAILED/);
+ assert.equal(manager.list()[0].remoteStatus,'awaiting-confirmation');
+ assert.equal(manager.list()[0].nextPollAt,null);
+ manager=open();
+ const refresh=(startOriginal=false)=>manager.refresh({id:job.id,accountId:'owner',manual:true,startOriginal});
+ assert.equal((await refresh()).remoteStatus,'awaiting-confirmation');
+ assert.equal(calls.start.length,2);
+ await Promise.all([refresh(true),refresh(true)]);
+ assert.equal(manager.list()[0].status,'success');
+ assert.equal(calls.start.length,3);
+ assert.equal(calls.prepare,1);
+});
+test('queries that cannot exclude a paid submit never restart LibTV',async t=>{
+ for(const [error,lookup] of [
+  [preDispatch(),()=>{throw Error('官网查询超时');}],
+  [preDispatch(),idle=>({...idle,data:{...idle.data,taskInfo:{status:0}}})],
+  [preDispatch(),idle=>({...idle,nodeKey:'other'})],
+  [Error('nodesBatch 写回失败'),idle=>idle],
+ ]){
+  const {open,submit,calls}=originalNodeFixture(t,'image',{runErrors:[error],lookup});
+  const manager=open(),job=await submit(manager);
+  await assert.rejects(manager.waitForCompletion(job.id));
+  assert.equal(manager.list()[0].remoteStatus,'awaiting-confirmation');
+  const before=calls.start.length;
+  await manager.refresh({id:job.id,accountId:'owner',startOriginal:true});
+  assert.equal(calls.start.length,before);
+ }
+});
+test('remote queue and canvas-only modes keep tracking without restarting',async t=>{
+ const {open,submit,calls,complete}=originalNodeFixture(t,'video',{runErrors:[preDispatch()],lookup:(idle,n)=>n===1
+   ?{...idle,data:{...idle.data,taskInfo:{status:0,taskId:'already-paid'}}}:complete});
+ const manager=open(),job=await submit(manager);
+ await assert.rejects(manager.waitForCompletion(job.id));
+ assert.equal(manager.list()[0].remoteStatus,'queued');
+ await manager.refresh({id:job.id,accountId:'owner',manual:true,startOriginal:true});
+ assert.equal(manager.list()[0].status,'success');
+ assert.equal(calls.start.length,1);
+
+ const canvas=originalNodeFixture(t,'video'),other=canvas.open(),prepared=await canvas.submit(other,'canvas');
+ assert.equal(prepared.remoteStatus,'awaiting-canvas');
+ assert.equal((await other.refresh({id:prepared.id,accountId:'owner',manual:true,startOriginal:true})).remoteStatus,'awaiting-canvas');
+ assert.equal(canvas.calls.start.length,0);
+});
+test('a stop or account change before original-node dispatch prevents all paid retries',async t=>{
+ const {open,submit,calls}=originalNodeFixture(t,'image',{runErrors:[preDispatch()],guard:async()=>()=>{throw Error('账号已切换');}});
+ const manager=open(),job=await submit(manager);
+ await assert.rejects(manager.waitForCompletion(job.id),/账号已切换/);
+ assert.equal(calls.start.length,1);
+ assert.equal(manager.list()[0].remoteStatus,'awaiting-confirmation');
+});

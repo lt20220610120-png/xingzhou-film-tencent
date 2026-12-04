@@ -19,7 +19,8 @@ async function run(kind,{baseline=false,baseImage=false,cancel=false,recovering=
  else assert.equal(assets[1].description,'时间/光线：白日直射光。');
  const asset=assets[baseline?0:1],calls=[],errors=[];
  const readRecovery=()=>recovering?{receiptId:'old-result'}:null;
- const scope={...core,...refs,requiresWardrobeBaselineImage,asset,assets,refId:cancel?'':null,project:{id:'scene-test',style:''},accountId:'a',pendingImage:readRecovery(),
+ const {matchingAssetImageRecovery}=await import('../core/assetImageRecovery.js');
+ const scope={state:{mediaProfiles:[]},matchingAssetImageRecovery,...core,...refs,requiresWardrobeBaselineImage,asset,assets,refId:cancel?'':null,project:{id:'scene-test',style:''},accountId:'a',pendingImage:readRecovery(),
   localStorage:{getItem:()=>cancel?'':null},readAssetImageRecovery:readRecovery,clearAssetImageRecovery:()=>{},
   requestAssetImage:async(api,p,a,payload)=>{calls.push(recovering?'recover':payload);return {filePath:'saved.png'};},
   api:{collabAttachGeneratedAssetImage:async()=>({id:'attached',url:'https://example.test/saved.png'})},

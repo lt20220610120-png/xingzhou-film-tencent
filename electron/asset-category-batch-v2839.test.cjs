@@ -7,14 +7,14 @@ async function fixture({canEdit=true,hold=false,updatingReferencePreference=fals
  const recovery=await import('../core/assetImageRecovery.js');
  const asset={id:'p',name:'道具',category:'prop',description:'完整道具描述'},project={id:crypto.randomUUID(),style:''};
  const extra={...asset,id:'p2',name:'另一道具'},assets=libtv?[asset,extra]:[asset],submitted=[];
- const {libtvScope}=await import('../core/libtvSlotSelection.js');
+ const {libtvScope,libtvSlotLabel}=await import('../core/libtvSlotSelection.js');
  const activity=(await import('../core/assetImageActivity.js')).assetImageActivity(project.id,'a');
  const helper=ui.slice(ui.indexOf('const attachImageToAsset'),ui.indexOf('function AssetImageBox'));
  let selected=assets.map(a=>a.id),paid=0,release,markStarted;const wait=hold?new Promise(resolve=>release=resolve):null;
  const paidStarted=new Promise(resolve=>markStarted=resolve);
  const scope={ASSET_CATEGORIES:{prop:"道具"},activity,onImageAttached:()=>{},category:asset.category,project,assets,selectedIds:selected,baselineIds:[],canEdit,showArchived:false,batchBusy:false,referencePreference:{updating:{current:updatingReferencePreference}},batchRunning:{current:false},batchProfile:libtv?{id:'mock',provider:'libtv',libtvSlotId:'B',libtvIdentity:'B-team',libtvOwnerKey:'a',libtvSpaceName:'团队'}:{id:'mock'},batchSize:'1024x1024',imageConcurrency:libtv?1:2,accountId:'a',
   imagePlan:()=>assets.filter(a=>selected.includes(a.id)).map(asset=>({asset})),generatingAssetIdsRef:{current:new Set()},stopImages:{current:false},setBatchKind:()=>{},setBatchError:()=>{},setBatchBusy:()=>{},setImageProgress:()=>{},setGeneratingAssetIds:()=>{},setBatchSelectedIds:fn=>selected=fn(selected),
-  runArtImageBatch,...recovery,libtvScope,api:{collabListAssets:async()=>assets.map(a=>({...a,noReferenceImage:remoteNoReferenceImage})),mediaGenerateImage:async p=>{submitted.push(p);paid++;markStarted();if(wait)await wait;return {filePath:'C:/qa/image.png'};},collabAttachGeneratedAssetImage:async()=>({id:'saved',url:'https://example.test/saved.png'})},
+  runArtImageBatch,...recovery,libtvScope,libtvSlotLabel,api:{collabListAssets:async()=>assets.map(a=>({...a,noReferenceImage:remoteNoReferenceImage})),mediaGenerateImage:async p=>{submitted.push(p);paid++;markStarted();if(wait)await wait;return {filePath:'C:/qa/image.png'};},collabAttachGeneratedAssetImage:async()=>({id:'saved',url:'https://example.test/saved.png'})},
   refresh:async()=>{},draftStore:{read:()=>null},readAssetReferenceChoice:()=>'',resolveAssetImageReference:()=>null,requiresAssetImageReference:()=>false,characterAppearanceIssue:()=>null,assetImageReferences:()=>[],buildImagePrompt:a=>a.description,projectCharacterComposition:()=>({}),readableCloudError:e=>e.message};
  const generate=new Function(...Object.keys(scope),helper+'\n'+handler+'\nreturn generateBatch;')(...Object.values(scope));
  return {generate,submitted,get paid(){return paid;},get selected(){return selected;},release,paidStarted};

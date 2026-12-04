@@ -74,9 +74,9 @@ function createGenerationJobs(dir,options={}) {
     const work=(async()=>{
       let job=latestLibTV(id);
       if(finished(job))return job;
-      const linked=linkResult(job,resultUrls(raw,job));
+      const linked=linkResult({...job,remoteStatus:'success',libtvRunStarted:true,libtvConfirmedStarted:true},resultUrls(raw,job));
       if(linked)return linked;
-      job=save({...job,status:'downloading',remoteStatus:'success',libtvRunStarted:true},job);
+      job=save({...job,status:'downloading',remoteStatus:'success',libtvRunStarted:true,libtvConfirmedStarted:true},job);
       try{
         const downloaded=await libtv().download(accountId,job,dir,{signal});
         signal?.throwIfAborted();
@@ -91,6 +91,134 @@ function createGenerationJobs(dir,options={}) {
     libtvRetrieving.set(id,work);
     work.finally(()=>libtvRetrieving.delete(id)).catch(()=>{});
     return work;
+  }
+  const isCanvasOnly=job=>job.libtvSubmissionMode==='canvas';
+  const confirmed=job=>job.libtvConfirmedStarted||['queued','running','success'].includes(job.remoteStatus);
+  const awaiting=(job,reason)=>save({...job,status:'uncertain',remoteStatus:'awaiting-confirmation',
+    nextPollAt:null,error:'',warning:[job.libtvLaunchError,reason].filter(Boolean).join('；')},job);
+  function nodeStartState(raw,job) {
+    const exact=libtvNodes(raw,job.libtvNodeId).find(node=>node?.nodeKey===job.libtvNodeId);
+    for(const node of libtvNodes(raw,job.libtvNodeId)){
+      const info=node?.data?.taskInfo??node?.taskInfo, status=libtvStatus(node);
+      if(info?.loading===true||['1','running','processing','in_progress','generating'].includes(status))return 'running';
+      if(['queued','pending','waiting'].includes(status)||status==='0'&&info?.taskId)return 'queued';
+      if(info?.taskId||libtvResultURLs(node,job.libtvNodeId).length)return 'unknown';
+    }
+    // CLI 1.2.0 returns the original node's data verbatim. A real
+    // generation has taskInfo. A missing taskInfo alone does not rule out a
+    // successful submit followed by a failed canvas update.
+    const data=exact?.data;
+    if(exact?.nodeType!==job.kind||!data||typeof data.params!=='object'||!data.params||Array.isArray(data.params))return 'unknown';
+    const status=libtvStatus(exact);
+    if(data.taskInfo!=null||exact.taskInfo!=null||exact.error||data.error||data.loading||
+       data.taskId||exact.taskId||data.progressPercent||exact.progressPercent||
+       status&&!['idle','not_started','awaiting_confirmation'].includes(status))return 'unknown';
+    return 'idle';
+  }
+  async function checkLibTV(accountId,id,{signal,startOriginal=false,automatic=true,insideLaunch=false}={}){
+    let job=latestLibTV(id),raw;
+    if(finished(job)||!job.libtvNodeId)return job;
+    try{
+      raw=await libtv().query(accountId,job,{signal});
+      signal?.throwIfAborted();
+    }catch(error){
+      signal?.throwIfAborted();
+      job=latestLibTV(id);
+      if(finished(job))return job;
+      const warning=libtvSafeMessage(error.message);
+      if(isCanvasOnly(job)||confirmed(job)||!insideLaunch&&libtvRunning.has(id))return save({...job,warning,nextPollAt:Date.now()+30000},job);
+      return awaiting(job,warning||'官网节点状态暂无法核验，请打开原画布确认。');
+    }
+    job=latestLibTV(id);
+    if(finished(job))return job;
+    if(job.status==='downloading'||generated(raw,job))return finishLibTV(accountId,id,raw,signal);
+    const failure=libtvFailure(raw,job);
+    if(failure)return save({...job,status:'failed',warning:'',error:failure},job);
+    const state=nodeStartState(raw,job);
+    if(state==='queued'||state==='running')return save({...job,status:'submitted',remoteStatus:state,libtvConfirmedStarted:true,
+      libtvRunStarted:true,libtvKnownUnsent:false,error:'',warning:'',nextPollAt:Date.now()+30000},job);
+    if(isCanvasOnly(job))return save({...job,remoteStatus:'awaiting-canvas',warning:'素材已上传，请在 LibTV 原画布点击生成',nextPollAt:Date.now()+30000},job);
+    if(confirmed(job))return save({...job,nextPollAt:Date.now()+30000,warning:'官网暂未返回任务进度，上次已确认启动。'},job);
+    if(!insideLaunch&&libtvRunning.has(id))return job;
+    if(state==='idle'&&job.libtvKnownUnsent===true&&(startOriginal||automatic&&!job.libtvAutomaticStopped&&(job.libtvAutoRestarts||0)<1)){
+      try{
+        const guard=await options.beforeLibTVRestart?.(job,{signal,manual:startOriginal,directory:dir});
+        signal?.throwIfAborted();
+        const live=latestLibTV(id);
+        if(finished(live)||confirmed(live)||live.archived||live.libtvKnownUnsent!==true)return live;
+        // A parallel query or website update can change eligibility while permission is checked.
+        if(!insideLaunch&&libtvRunning.has(id))return live;
+        const verify=await libtv().query(accountId,live,{signal});
+        signal?.throwIfAborted();
+        const current=latestLibTV(id);
+        if(finished(current)||confirmed(current)||current.archived||current.libtvKnownUnsent!==true)return current;
+        if(!insideLaunch&&libtvRunning.has(id))return current;
+        if(nodeStartState(verify,current)!=='idle'||generated(verify,current)||libtvFailure(verify,current)){
+          const evidence=nodeStartState(verify,current);
+          if(generated(verify,current))return finishLibTV(accountId,id,verify,signal);
+          const error=libtvFailure(verify,current);
+          if(error)return save({...current,status:'failed',error,warning:''},current);
+          if(['running','queued'].includes(evidence))return save({...current,status:'submitted',remoteStatus:evidence,libtvConfirmedStarted:true,libtvRunStarted:true,nextPollAt:Date.now()+30000,warning:''},current);
+          return awaiting(current,'官网未能重新确认原节点尚未启动，请打开原画布核对。');
+        }
+        guard?.();
+        if(startOriginal)return trackLibTV(id,()=>runLibTV(accountId,id,{signal,guard,automatic:false}));
+        const next=save({...current,libtvAutoRestarts:1},current);
+        if(insideLaunch)return runLibTV(accountId,next.id,{signal,guard,automatic:false});
+        return trackLibTV(id,()=>runLibTV(accountId,next.id,{signal,guard,automatic:false}));
+      }catch(error){
+        signal?.throwIfAborted();
+        const live=latestLibTV(id);
+        return finished(live)?live:awaiting(live,libtvSafeMessage(error.message));
+      }
+    }
+    return awaiting(job,state==='idle'
+      ?job.libtvKnownUnsent?'官网确认原节点尚未启动。':'官网未显示生成任务，但无法排除上次提交已经受理，请打开原画布核对。'
+      :'官网未返回可确认的启动状态，请打开原画布核对。');
+  }
+  function trackLibTV(id,run) {
+    if(libtvRunning.has(id))return libtvRunning.get(id);
+    const terminal=Promise.withResolvers();
+    const work=Promise.resolve().then(run);
+    libtvTerminal.set(id,terminal);
+    libtvRunning.set(id,work);
+    work.finally(()=>{libtvRunning.delete(id);libtvTerminal.delete(id);}).catch(()=>{});
+    return work;
+  }
+  async function runLibTV(accountId,id,{signal,guard,onDispatch,automatic}){
+    let launched=false;
+    try{
+      const result=await libtv().run(accountId,latestLibTV(id),{signal,beforeRun(){
+        signal?.throwIfAborted();
+        guard?.();
+        const live=latestLibTV(id);
+        if(finished(live)||confirmed(live)||live.archived)throw Error('原节点状态已变化，未发送启动指令');
+        const task=save({...live,status:'submitting',remoteStatus:'launching',submissionAttempted:true,libtvKnownUnsent:false},live);
+        launched=true;
+        onDispatch?.(task);
+      }});
+      const live=latestLibTV(id);
+      if(finished(live))return live;
+      if(signal?.aborted){
+        const stopped=save({...live,libtvAutomaticStopped:true},live);
+        return confirmed(stopped)?stopped:awaiting(stopped,'本地等待已停止，请核对原画布。');
+      }
+      const failure=libtvFailure(result,live);
+      if(failure)return save({...live,status:'failed',warning:'',error:failure},live);
+      if(generated(result,live))return finishLibTV(accountId,id,result,signal);
+      return checkLibTV(accountId,id,{signal,automatic,insideLaunch:true});
+    }catch(error){
+      const live=latestLibTV(id);
+      if(finished(live)||live.status==='downloading')return live;
+      if(signal?.aborted){
+        const stopped=save({...live,libtvAutomaticStopped:true},live);
+        return confirmed(stopped)?stopped:awaiting(stopped,'本地等待已停止，请核对原画布。');
+      }
+      const message=libtvSafeMessage(error.message);
+      if(error.code==='LIBTV_QUOTA')return save({...live,status:'failed',warning:'',error:message},live);
+      save({...live,libtvKnownUnsent:!launched||error.launchNotSent===true,libtvLaunchError:message},live);
+      return checkLibTV(accountId,id,{signal,automatic:automatic&&launched,insideLaunch:true});
+    }
   }
   return {
     list: ({includeArchived=false,includePreparing=false,domain}={}) => [
@@ -205,7 +333,7 @@ function createGenerationJobs(dir,options={}) {
       await options.beforeSubmit?.();const dispatchGuard=async()=>{try{await options.beforeDispatch?.(input);}catch(e){e.beforeSubmission=true;throw e;}};
       const { apiKey, endpoint, signal, accountId,onLibTVProgress,onLibTVCommitted, ...snapshot } = input;
       // Reuse carries generation settings, never a previous paid task's identity.
-      for(const field of ['jobId','filePath','files','url','urls','mediaId','downloadReceiptId','costYuan','warning','error','checkedAt','nextPollAt','archived','archivedAt','clearedWhileActive','projectVideoDeleted','likeJobId','likeCanvasUrl','nodeId','taskId','libtvNodeId','libtvProjectId','libtvCanvasUrl','libtvInitialUrls','libtvRunStarted','libtvIdentity','remoteStatus'])delete snapshot[field];
+      for(const field of ['jobId','filePath','files','url','urls','mediaId','downloadReceiptId','costYuan','warning','error','checkedAt','nextPollAt','archived','archivedAt','clearedWhileActive','projectVideoDeleted','likeJobId','likeCanvasUrl','nodeId','taskId','libtvNodeId','libtvProjectId','libtvCanvasUrl','libtvInitialUrls','libtvRunStarted','libtvIdentity','libtvKnownUnsent','libtvLaunchError','libtvAutoRestarts','libtvAutomaticStopped','libtvConfirmedStarted','remoteStatus'])delete snapshot[field];
       let persistedEndpoint=endpoint;if(input.kind==='video'){const address=new URL(endpoint);address.search='';address.hash='';persistedEndpoint=address.href.replace(/\/$/,'');}
       const job = { ...snapshot, ...((input.kind==='video'||fnko.isFnkoEndpoint(endpoint))?{endpoint:persistedEndpoint}:{}), id: crypto.randomUUID(), createdAt:new Date().toISOString(), status:'submitting' };
       if(input.provider==='likeai'){
@@ -227,42 +355,16 @@ function createGenerationJobs(dir,options={}) {
           if(options.beforeDispatch)await dispatchGuard();
           const prepared=await service.prepare(accountId,{...input,id:job.id});
           signal?.throwIfAborted();
-          let task={...job,...prepared,status:'submitted',libtvRunStarted:!canvasOnly};
+          const task={...job,...prepared,status:'submitted',libtvRunStarted:false};
           if(canvasOnly)return save({...task,remoteStatus:'awaiting-canvas',warning:'素材已上传，请在 LibTV 原画布点击生成',nextPollAt:Date.now()+30000});
           onLibTVProgress?.({stage:'submitting'});
           if(options.beforeDispatch)await dispatchGuard();
+          save({...task,status:'submitting',remoteStatus:'launching',libtvKnownUnsent:true,submissionAttempted:false});
           const dispatch=Promise.withResolvers();
-          let launched=false;
-          const beforeRun=()=>{
-            signal?.throwIfAborted();
-            task=save({...task,submissionAttempted:true});
-            launched=true;
-            onLibTVCommitted?.();
-            dispatch.resolve(task);
-          };
-          const work=(async()=>{
-            try{
-              const result=await service.run(accountId,task,{signal,beforeRun});
-              if(!launched)throw Error('LibTV 未确认启动指令');
-              const live=latestLibTV(task.id);
-              if(finished(live)||signal?.aborted)return;
-              const failure=libtvFailure(result,live);
-              if(failure){save({...live,status:'failed',warning:'',error:failure},live);return;}
-              await finishLibTV(accountId,task.id,result,signal);
-            }catch(error){
-              if(!launched){dispatch.reject(error);return;}
-              const live=latestLibTV(task.id);
-              if(finished(live)||live.status==='downloading'||signal?.aborted)return;
-              if(error.code==='LIBTV_QUOTA'){
-                save({...live,status:'failed',warning:'',error:libtvSafeMessage(error.message)},live);
-                return;
-              }
-              save({...live,status:'submitted',warning:libtvSafeMessage(error.message)+'；请刷新或打开原画布核对，不会自动重新生成'},live);
-            }
-          })();
-          libtvTerminal.set(job.id,Promise.withResolvers());
-          libtvRunning.set(job.id,work);work.finally(()=>{libtvRunning.delete(job.id);libtvTerminal.delete(job.id);}).catch(()=>{});
-          return await dispatch.promise;
+          const work=trackLibTV(task.id,()=>runLibTV(accountId,task.id,{signal,automatic:true,onDispatch:started=>{
+            onLibTVCommitted?.();dispatch.resolve(started);
+          }}));
+          return await Promise.race([dispatch.promise,work]);
         }catch(error){throw preparationFailure(error);}
         finally{libtvPreparing.delete(job.id);}
       }
@@ -308,10 +410,13 @@ function createGenerationJobs(dir,options={}) {
         return save({...job,status:'success',filePath});
       } catch(error) { if(error.downloadReceiptId)return save({...job,status:'downloading',downloadReceiptId:error.downloadReceiptId,error:error.message}); save({...job,status:'failed',error:error.message}); throw error; }
     },
-    async refresh({id,apiKey,endpoint,accountId,signal,manual=false}) {
+    async refresh({id,apiKey,endpoint,accountId,signal,manual=false,startOriginal=false}) {
       signal?.throwIfAborted();
-      if(!manual&&libtvRunning.has(id)&&!latestLibTV(id)?.storyboardBatchRunId)return latestLibTV(id);
-      if (inFlight.has(id)) return inFlight.get(id);
+      if(startOriginal&&libtvRunning.has(id))return latestLibTV(id);
+      if(inFlight.has(id)){
+        const active=inFlight.get(id);
+        return startOriginal?active.then(()=>this.refresh({id,apiKey,endpoint,accountId,signal,manual,startOriginal})):active;
+      }
       const work = (async () => {
         let job=read().find(r=>r.id===id);
         if (!job) throw new Error('任务不存在');
@@ -327,30 +432,7 @@ function createGenerationJobs(dir,options={}) {
             const linked=linkRefresh(job,[result.url||result.videoUrl].filter(Boolean));if(linked)return linked;job=saveRefresh({...job,status:'downloading'});return saveRefresh({...job,...await service.download({...job,signal},dir),status:'success',warning:'',error:''});
           }catch(e){return saveRefresh({...job,warning:e.message});}
         }
-        if(job.provider==='libtv'){
-          if(job.status==='success'||job.status==='failed'||!job.libtvNodeId)return job;
-          try{const raw=await libtv().query(accountId,job,{signal});
-            signal?.throwIfAborted();
-            const current=latestLibTV(id);
-            if(finished(current))return current;
-            const failure=libtvFailure(raw,current);
-            if(failure)return saveRefresh({...job,status:'failed',warning:'',error:failure});
-            if(current.status!=='downloading'&&!generated(raw,job)){
-              const pendingManual=job.libtvSubmissionMode==='canvas'&&job.libtvRunStarted===false;
-              const running=libtvNodes(raw,job.libtvNodeId).some(node=>{
-                const info=node?.data?.taskInfo||node?.taskInfo;
-                return info?.loading===true||/^(1|running|processing|in_progress|generating|queued|pending|waiting)$/i.test(String(info?.status??node?.status??''));
-              });
-              if(pendingManual&&!running)return saveRefresh({...job,remoteStatus:'awaiting-canvas',warning:'素材已上传，请在 LibTV 原画布点击生成'});
-              return saveRefresh({...job,remoteStatus:running?'running':job.remoteStatus,libtvRunStarted:running||job.libtvRunStarted,warning:'LibTV 正在处理原节点'});
-            }
-            return await finishLibTV(accountId,id,raw,signal);
-          }catch(e){
-            signal?.throwIfAborted();
-            const live=latestLibTV(id);
-            return finished(live)?live:save({...live,warning:libtvSafeMessage(e.message)},live);
-          }
-        }
+        if(job.provider==='libtv')return checkLibTV(accountId,id,{signal,startOriginal,automatic:!startOriginal});
         if(fnko.isFnkoEndpoint(job.endpoint)){
           if(job.status==='success'||job.status==='failed')return job;
           if(!endpoint||new URL(endpoint).origin!==new URL(job.endpoint).origin)return saveRefresh({...job,warning:'请使用原站新Key查询；未向其他站点发送密钥'});

@@ -17,6 +17,19 @@ export function clearAssetImageRecovery(projectId, assetId,accountId) {
   memory.delete(id);
   try { localStorage.removeItem(id); } catch {}
 }
+export function assetImageChannel(profile) {
+  if (!profile) return undefined;
+  const provider=profile.provider || (profile.protocol==='codexLocal'?'codexLocal':undefined);
+  if (!provider && !(profile.profileId || profile.id)) return undefined;
+  return {provider,profileId:profile.profileId||profile.id,libtvSlotId:profile.libtvSlotId,libtvIdentity:profile.libtvIdentity};
+}
+export function matchingAssetImageRecovery(receipt, profile) {
+  const provider=receipt?.provider||(['libtv','fnko'].includes(receipt?.reason)?receipt.reason:undefined);
+  const previous=receipt?.channel || (provider ? {provider} : null);
+  const next=assetImageChannel(profile);
+  if (!previous || !next) return receipt;
+  return ['provider','profileId','libtvSlotId','libtvIdentity'].some(key=>previous[key]&&next[key]&&previous[key]!==next[key]) ? null : receipt;
+}
 const noticeAsset = assetId => assetId + ':libtv-notice';
 export const readAssetImageNotice = (projectId,assetId,accountId) => readAssetImageRecovery(projectId,noticeAsset(assetId),accountId);
 export const clearAssetImageNotice = (projectId,assetId,accountId) => clearAssetImageRecovery(projectId,noticeAsset(assetId),accountId);
@@ -38,9 +51,19 @@ export async function inspectAssetReceipt(api,projectId,assetId,accountId,taskId
     return true;
   }
   const current=read();
-  if(info?.provider!=='libtv'||current?.taskId!==taskId||current.filePath)return false;
-  remember(projectId,assetId,{...current,provider:'libtv',libtvCanvasUrl:officialCanvas(info.libtvCanvasUrl),lastError:current.lastError||info.warning},accountId);
+  if(!info||current?.taskId!==taskId||current.filePath)return false;
+  remember(projectId,assetId,{...current,channel:assetImageChannel({...info,id:undefined})||current.channel,provider:info.provider||current.provider,libtvCanvasUrl:officialCanvas(info.libtvCanvasUrl)||current.libtvCanvasUrl,remoteStatus:info.remoteStatus,lastError:info.warning||current.lastError},accountId);
   return true;
+}
+export async function inspectBatchImageReceipts(api,projectId,assets,accountId,profile) {
+  for (let index=0;index<assets.length;index+=12) {
+    await Promise.all(assets.slice(index,index+12).map(asset=>{
+      const receipt=readAssetImageRecovery(projectId,asset.id,accountId);
+      if (!receipt?.taskId || !matchingAssetImageRecovery(receipt,profile) ||
+          receipt.channel?.profileId && (profile?.provider!=='libtv'||receipt.channel.libtvIdentity)) return;
+      return inspectAssetReceipt(api,projectId,asset.id,accountId,receipt.taskId);
+    }));
+  }
 }
 export function recordAssetSaveFailure(projectId,assetId,accountId,error) {
   const current=readAssetImageRecovery(projectId,assetId,accountId);
@@ -71,8 +94,9 @@ async function verifyBatchAssetPreference(api, projectId, assetId, accountId) {
   if (assetSkipsReferenceImage(asset)) throw Object.assign(new Error('已标记无需参考图，已跳过生图。'), {code:'ASSET_REFERENCE_IMAGE_EXEMPT'});
 }
 
-export async function requestAssetImage(api, projectId, assetId, payload, {recoveryOnly=false,respectReferencePreference=false,beforeDispatch,accountId}={}) {
-  const pending = readAssetImageRecovery(projectId, assetId,accountId);
+export async function requestAssetImage(api, projectId, assetId, payload, {recoveryOnly=false,respectReferencePreference=false,beforeDispatch,accountId,batchChannel=false,startOriginal=false,profiles=[]}={}) {
+  const stored = readAssetImageRecovery(projectId, assetId,accountId);
+  const pending = batchChannel&&!recoveryOnly ? matchingAssetImageRecovery(stored,payload) : stored;
   // Recovery tools must never fall through to a paid generation, even if a
   // receipt was cleared after the list was planned.
   const legacy=accountId&&!pending?readAssetImageRecovery(projectId,assetId):null;
@@ -87,6 +111,7 @@ export async function requestAssetImage(api, projectId, assetId, payload, {recov
     if(accountId&&readAssetImageRecovery(projectId,assetId))throw Error('此资产有旧版未确认的图片任务，请先核对生成历史，未提交新的生图请求。');
     if (respectReferencePreference) await verifyBatchAssetPreference(api,projectId,assetId,accountId);
     beforeDispatch?.();
+    if(stored&&!pending)clearAssetImageRecovery(projectId,assetId,accountId);
     clearAssetImageNotice(projectId,assetId,accountId);
     result = await api.mediaGenerateImage({...payload,projectId,assetId});
   }
@@ -94,7 +119,13 @@ export async function requestAssetImage(api, projectId, assetId, payload, {recov
   async function queryStoredTask(receipt,unowned) {
     let refreshed;
     try {
-      refreshed=await api.generationRefresh({id:receipt.taskId,endpoint:payload.endpoint,apiKey:payload.apiKey,
+      const channel=receipt.channel;
+      const credentials=channel?.profileId
+        ? profiles.find(profile=>profile.id===channel.profileId)||(!payload.profileId||payload.profileId===channel.profileId?payload:{})
+        : payload;
+      const libtv=receipt.provider==='libtv'||channel?.provider==='libtv'||receipt.reason==='libtv';
+      refreshed=await api.generationRefresh({id:receipt.taskId,...(!libtv?{endpoint:credentials.endpoint,apiKey:credentials.apiKey}:{}),
+        ...(startOriginal&&libtv?{startOriginal:true}:{}),
         ...(unowned||receipt.reason==='libtv'||receipt.reason==='generation'||receipt.provider==='libtv'?{projectId,assetId,assetRecovery:true}:{}),
         ...(unowned?{claimLegacy:true}:{})});
     } catch(error) {
@@ -111,7 +142,14 @@ export async function requestAssetImage(api, projectId, assetId, payload, {recov
   function handleResult(result,receipt) {
     const task=result?.pendingGeneration;
     const libtv=task?.provider==='libtv'||result?.provider==='libtv'||receipt?.provider==='libtv'||receipt?.reason==='libtv';
-    const context=libtv?{provider:'libtv',libtvCanvasUrl:officialCanvas(task?.libtvCanvasUrl||result?.libtvCanvasUrl||receipt?.libtvCanvasUrl)}:{};
+    const source=assetImageChannel(payload);
+    const reported=task||result;
+    const channel=receipt?.channel||(!receipt&&(source||reported?.provider)?{
+      ...source,provider:source?.provider||reported?.provider,profileId:source?.profileId||reported?.profileId,
+      libtvSlotId:reported?.libtvSlotId||source?.libtvSlotId,libtvIdentity:reported?.libtvIdentity||source?.libtvIdentity,
+    }:undefined);
+    const context={channel,...(libtv?{provider:'libtv',libtvCanvasUrl:officialCanvas(task?.libtvCanvasUrl||result?.libtvCanvasUrl||receipt?.libtvCanvasUrl),
+      remoteStatus:task?.remoteStatus||result?.remoteStatus||receipt?.remoteStatus}:{})};
     if((task||receipt?.taskId)&&result?.status==='failed'){
       const message=result.error||'原任务已确认失败，可以重新生成';
       if(libtv)remember(projectId,noticeAsset(assetId),{...context,message,failed:true},accountId);
@@ -121,11 +159,11 @@ export async function requestAssetImage(api, projectId, assetId, payload, {recov
     if(task||(receipt?.taskId&&result?.status!=='success')){
       const message=result?.warning||result?.error||'原任务尚未完成，刷新会继续查询原结果，不会重新生成';
       remember(projectId,assetId,{taskId:task?.id||receipt.taskId,reason:task?.provider||receipt?.reason||'generation',...context,lastError:message},accountId);
-      throw Error(message);
+      throw Object.assign(Error(message),{remoteStatus:context.remoteStatus,libtvCanvasUrl:context.libtvCanvasUrl});
     }
     if (result?.pendingDownload) {
       const {id,reason,httpStatus,upstreamCode,imageVerified}=result.pendingDownload;
-      remember(projectId, assetId, {receiptId:id,reason:reason||'network',httpStatus,upstreamCode,imageVerified},accountId);
+      remember(projectId, assetId, {receiptId:id,reason:reason||'network',httpStatus,upstreamCode,imageVerified,...context},accountId);
       throw new Error(result.error || '接口已返回结果，原图尚未取回；可重试下载，不会重新生图');
     }
     if (result?.filePath) {

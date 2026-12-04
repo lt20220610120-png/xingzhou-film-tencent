@@ -11,7 +11,7 @@ if(!process.versions.electron){
  try{
   const env={...process.env,XZ_SHOT_VIDEO_RESULTS_ROOT:root};
   delete env.ELECTRON_RUN_AS_NODE;
-  const child=spawnSync(require('electron'),[__filename],{env,windowsHide:true,stdio:'inherit',timeout:150000});
+  const child=spawnSync(require('electron'),[__filename,...process.argv.slice(2)],{env,windowsHide:true,stdio:'inherit',timeout:150000});
   if(child.error)throw child.error;
   assert.equal(child.status,0);
  }finally{
@@ -88,7 +88,8 @@ async function verifyFiles(){
 app.whenReady().then(async()=>{
  let server,win,code=0;
  try{
-  const realClip=await verifyFiles();
+  const originalTest=process.argv.includes('--libtv-original');
+  const realClip=originalTest?null:await verifyFiles();
   const fixture='scripts/fixtures/wave-three-ui.html',repo=path.join(__dirname,'..');
   const {createServer}=await import('vite');
   server=await createServer({root:repo,configFile:false,cacheDir:path.join(profile,'vite'),optimizeDeps:{entries:[fixture]},server:{host:'127.0.0.1',port:0,watch:null},logLevel:'error'});
@@ -116,7 +117,7 @@ app.whenReady().then(async()=>{
   const rows=`${grid} article[data-result-id^="imported-"]`;
   const last=operation=>`waveThree.versionRequests.filter(row=>row.operation===${JSON.stringify(operation)}).at(-1)`;
   async function enter(mode,locked=false,withLayout=false){
-   await win.loadURL(url+fixture+'?prompt-workspaces&video-results&mode='+mode+(locked?'&locked':'')+(withLayout?'&results-layout':''));
+   await win.loadURL(url+fixture+'?prompt-workspaces&video-results&mode='+mode+(locked?'&locked':'')+(withLayout?'&results-layout':'')+(originalTest?'&libtv-original':''));
    await run(`waveThree.realClip=${JSON.stringify(realClip)};localStorage.removeItem('xz-video-download-layout:wave-three-isolated')`);
    await nav('项目协作');
    await wait("!!document.querySelector('.collab-hub, .collab-rail')");
@@ -131,6 +132,33 @@ app.whenReady().then(async()=>{
   const count=selector=>`document.querySelectorAll(${JSON.stringify(selector)}).length`;
   const stableCount=async(selector,n)=>wait(count(selector)+'==='+n);
   const confirm=label=>click('.delete-confirm-veil:not([hidden]) button',label);
+  if(originalTest){
+   for(const width of [1280,1600,1920]){
+    win.setContentSize(width,900);
+    await enter(width===1280?'local':'cloud');
+    await enterBoard();
+    await choose('项目提示词版本','edition:original:qa-director');
+    const card='[data-result-id="original-node-fixture"]';
+    await wait(`document.querySelector(${JSON.stringify(card)})?.textContent.includes('未启动 · 官网待确认')`);
+    assert.ok(await run('document.documentElement.scrollWidth<=innerWidth'));
+    await wait("!!document.querySelector('.storyboard-batch-items button')");
+    await click('.storyboard-batch details summary','查看分镜进度');
+    await click('.storyboard-batch-items button','打开原画布');
+    await wait(last('open-original'));
+    await section('视频池');
+    await click('.video-pool-grid button','查看 1-1-2 的生成结果');
+    await click('.video-pool-results-dialog '+card+' button','启动原节点');
+    await wait(`${last('start-original')}?.id==='original-node-fixture'`);
+    await nav('图视生成');
+    await click('.generation-tabs button','AI图片生成');
+    await click('[data-result-id="visual-node-fixture"] button','启动原节点');
+    await wait(`${last('start-original')}?.id==='visual-node-fixture'`);
+    assert.deepEqual(await run('waveThree.attemptedPaid'),[]);
+   }
+   assert.deepEqual(outbound,[]);
+   console.log(JSON.stringify({widths:[1280,1600,1920],storyboard:true,batch:true,videoPool:true,generation:true,paidCalls:0}));
+   return;
+  }
   for(const mode of ['local','cloud'])for(const width of [1280,1600,1920]){
    win.setContentSize(width,900);
    await enter(mode);

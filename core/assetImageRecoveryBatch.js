@@ -14,10 +14,10 @@ export function planAssetImageRecovery(projectId,assets,{isBusy=()=>false,accoun
  return {targets,skipped,busy};
 }
 
-export async function runAssetImageRecoveryBatch(api,projectId,assets,{attach,profile={},isBusy,concurrency=2,isStopped,onProgress,accountId}={}){
+export async function runAssetImageRecoveryBatch(api,projectId,assets,{attach,profile={},profiles=[],isBusy,concurrency=2,isStopped,onProgress,accountId}={}){
  const plan=planAssetImageRecovery(projectId,assets,{isBusy,accountId});
  const outcome=await runArtImageBatch(plan.targets.map(asset=>({asset})),{concurrency,isStopped,onProgress,generate:async asset=>{
-  const result=await requestAssetImage(api,projectId,asset.id,{endpoint:profile.endpoint,apiKey:profile.apiKey},{recoveryOnly:true,accountId});
+  const result=await requestAssetImage(api,projectId,asset.id,{endpoint:profile.endpoint,apiKey:profile.apiKey,profileId:profile.profileId||profile.id},{recoveryOnly:true,accountId,profiles});
   if(!result?.filePath)throw new Error('原结果尚未取回有效图片，已保留恢复记录。');
   let saved;
   try { saved=await attach(asset,result); }

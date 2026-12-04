@@ -13,6 +13,7 @@ const draftFixture = fixture.has('jianying'), versionFixture=fixture.has('prompt
 if(fixture.has('long-selects'))ep.title='第1集｜隔离测试：婚礼直播、冷链基地与投资决策的完整集名测试';
 const storyboard = fixture.has('storyboard-scroll') || commercialFixture || draftFixture ? await import('./storyboard-scroll.js') : null;
 const imageBatchFixture = fixture.has('asset-image-batch');
+const channelFixture = imageBatchFixture&&fixture.has('channel-switch');
 const backgroundFixture = fixture.has('art-background');
 const adminFixture=fixture.has('admin-role-list');
 const preferenceFixture = fixture.has('asset-reference-preference')||imageBatchFixture;
@@ -120,6 +121,24 @@ if(versionFixture){
    {id:'visual-failed',kind:'video',status:'failed',resultDomain:'generation',prompt:'失败隔离结果'},
    {id:'visual-image',kind:'image',status:'success',resultDomain:'generation',prompt:'图片隔离结果'},
   ],cloud=[],next=0;
+  if(fixture.has('libtv-original')){
+   const pending={provider:'libtv',status:'uncertain',remoteStatus:'awaiting-confirmation',warning:'隔离 FETCH_FAILED',
+    libtvCanvasUrl:'https://www.liblib.tv/canvas?projectId=synthetic'};
+   resultJobs.push({...video('original-node-fixture',originalShots[1],'legacy'),...pending,jobId:'same-node',url:undefined,resultDomain:'storyboard'},
+     {...pending,id:'visual-node-fixture',kind:'image',resultDomain:'generation',prompt:'隔离图片原节点'});
+   Object.assign(answers,{
+    generationRefresh:value=>{
+     if(value.startOriginal){
+      record('start-original',value);
+      resultJobs=resultJobs.map(row=>row.id===value.id?{...row,status:'success',remoteStatus:'success',warning:''}:row);
+     }
+     return resultJobs.find(row=>row.id===value.id);
+    },
+    openExternal:url=>record('open-original',{url}),
+    storyboardBatchList:()=>[{id:'batch',running:false,counts:{'awaiting-confirmation':1},total:1,sentPercent:100,percent:0,
+     items:[{id:'entry',jobId:'original-node-fixture',label:'1-1-2',status:'awaiting-confirmation',error:pending.warning,libtvCanvasUrl:pending.libtvCanvasUrl}]}],
+   });
+  }
   if(fixture.has('results-layout'))for(let i=0;i<97;i++)resultJobs.push({id:'visual-layout-'+i,kind:'video',status:'success',resultDomain:'generation',prompt:'布局验证'});
   if(fixture.has('results-layout')){
    const states=['submitted','downloading','failed','success'];
@@ -210,6 +229,29 @@ if(preferenceFixture)Object.assign(answers,{
 if(imageBatchFixture){
   const releases=new Map();
   const albums=[];
+  if(channelFixture){
+   const model={id:'libtv-image',name:'隔离 LibTV 型号',kind:'image',schema:{properties:{}}};
+   const scope={libtvOwnerKey:'owner',libtvSlotId:'slot-a',libtvIdentity:'space-a',libtvSpaceName:'隔离空间'};
+   saved.mediaProfiles.unshift({id:'qa-libtv',name:'隔离 LibTV',kind:'image',provider:'libtv',model:model.id,modelCatalog:[model],...scope});
+   saved.mediaProfiles[1].name='隔离新渠道';
+   const key='xz-model:'+JSON.stringify([account.id,'asset-image:'+project.id+':day']);
+   localStorage.setItem(key,JSON.stringify(['qa-libtv',model.id]));
+   for(const id of ['day','night','studio-night','truck']){
+    localStorage.setItem('xz-asset-image-recovery:'+account.id+':'+project.id+':'+id,JSON.stringify({
+     taskId:'old-'+id,reason:'libtv',provider:'libtv',channel:{provider:'libtv',profileId:'qa-libtv',libtvIdentity:'space-a'},
+     libtvCanvasUrl:'https://www.liblib.tv/canvas?projectId=original',remoteStatus:'awaiting-confirmation',lastError:'隔离网络失败',
+    }));
+   }
+   qa.recoveredReceipts=[];
+   Object.assign(answers,{
+    libtvPin:()=>scope,libtvStatus:()=>({ownerKey:'owner',defaultSlotId:'slot-a',slots:[scope]}),
+    libtvModels:()=>{throw Object.assign(Error('LibTV 连接失败 · FETCH_FAILED'),{code:'LIBTV_NETWORK'});},
+    generationRefresh:value=>{
+     if(!value.inspectOnly)qa.recoveredReceipts.push(value.id);
+     return {id:value.id,provider:'libtv',profileId:'qa-libtv',remoteStatus:'awaiting-confirmation',warning:'隔离网络失败'};
+    },
+   });
+  }
   const otherProject={...project,id:'qa-second-project',name:'第二个隔离项目',episodes:[ep]};
   qa.imageRequests=[];
   qa.savedImages=albums;
@@ -219,8 +261,8 @@ if(imageBatchFixture){
     collabListProjects:[project,otherProject],
     collabGetProject:({projectId})=>projectId===project.id?project:otherProject,
     collabListAssets:({projectId})=>projectId===project.id?readPreferenceRows():[],
-    mediaGenerateImage:async ({assetId,projectId,references})=>{
-      qa.imageRequests.push({assetId,projectId,references});
+    mediaGenerateImage:async ({assetId,projectId,references,profileId,model})=>{
+      qa.imageRequests.push({assetId,projectId,references,profileId,model});
       await new Promise(resolve=>releases.set(assetId,resolve));
       if(qa.failImage===assetId)throw Error('隔离模拟：接口返回 503');
       return {filePath:'C:/isolated/'+assetId+'.png'};

@@ -54,11 +54,48 @@ app.whenReady().then(async()=>{
   const releaseAll=()=>run('waveThree.pendingImages().forEach(id=>waveThree.releaseImage(id))');
   const sizes=[1280,1600,1920];
   for(const mode of ['cloud','local']){
-   await win.loadURL(url+'scripts/fixtures/wave-three-ui.html?asset-image-batch&mode='+mode);
+   const channelTest=process.argv.includes('--channel-switch');
+   await win.loadURL(url+'scripts/fixtures/wave-three-ui.html?asset-image-batch&mode='+mode+(channelTest?'&channel-switch':''));
    await nav('项目协作');
    await wait("!!document.querySelector('.collab-hub, .collab-rail')");
    if(!await run("!!document.querySelector('.collab-rail')"))await click('.collab-hub button, .collab-hub [role=button]','进入项目');
    await section('资产');
+   if(channelTest){
+    await category('角色');
+    const oldChoice=JSON.stringify(['qa-libtv','libtv-image']);
+    const newChoice=JSON.stringify(['qa-image','qa-image']);
+    await wait(`[...document.querySelectorAll('select')].some(el=>el.value===${JSON.stringify(oldChoice)}&&el.selectedOptions[0]?.textContent.includes('隔离 LibTV 型号'))`);
+    await wait("document.body.textContent.includes('FETCH_FAILED')");
+    await select('资产批量生图模型',newChoice);
+    await generate();
+    await wait("waveThree.pendingImages().includes('day')");
+    assert.ok(await run("document.querySelector('.asset-image-batch-status').textContent.includes('隔离新渠道')"));
+    assert.equal(await run("waveThree.imageRequests.some(row=>row.assetId==='night')"),false);
+    await release('day');
+    await wait("waveThree.pendingImages().includes('night')");
+    assert.match(JSON.stringify(await run("waveThree.imageRequests.find(row=>row.assetId==='night').references")),/saved-day|#day/);
+    await release('night');
+    await section('美术');
+    await click('.art-whole-generation button, .project-composition-control button','一键生成全剧图片');
+    await click('.art-image-batch-modal button','确认开始生成');
+    await wait("waveThree.pendingImages().includes('studio-night')||waveThree.pendingImages().includes('truck')");
+    await releaseAll();
+    for(let attempt=0;attempt<100;attempt++){
+     await releaseAll();
+     if(!await run("Array.from(document.querySelectorAll('.asset-image-batch-progress-row')).some(x=>x.dataset.running==='true')"))break;
+     await pause(50);
+    }
+    assert.equal(await run("!!document.querySelector('.asset-image-batch-progress-row[data-running=true]')"),false);
+    assert.ok(await run("waveThree.imageRequests.every(row=>row.profileId==='qa-image'&&row.model==='qa-image')"));
+    assert.deepEqual(await run('waveThree.recoveredReceipts'),[]);
+    assert.equal(await run("['day','night','studio-night','truck'].some(id=>!!localStorage.getItem('xz-asset-image-recovery:wave-three-isolated:qa-project:'+id))"),false);
+    for(const width of sizes){
+     win.setContentSize(width,900);await wait('innerWidth==='+width);
+     assert.ok(await run('document.documentElement.scrollWidth<=innerWidth'));
+    }
+    assert.deepEqual(await run('waveThree.attemptedPaid'),[]);
+    continue;
+   }
    await category('道具');
    await select('道具关联数量条件','all');
    await select('资产图片并发数量','1');
@@ -137,7 +174,9 @@ app.whenReady().then(async()=>{
    assert.deepEqual(await run('waveThree.attemptedPaid'),[]);
   }
   assert.deepEqual(external,[]);
-  console.log(JSON.stringify({modes:['local','cloud'],widths:sizes,parallelCategories:true,crossPage:true,crossProject:true,unlimited:true,baseline:true,stop:true,errors:true,wholeProduction:true,episodeProduction:true,paidCalls:0}));
+  console.log(JSON.stringify(process.argv.includes('--channel-switch')
+    ?{modes:['local','cloud'],widths:sizes,channelSnapshot:true,retainedModel:true,baselineOrder:true,oldReceiptsCleared:true,paidCalls:0}
+    :{modes:['local','cloud'],widths:sizes,parallelCategories:true,crossPage:true,crossProject:true,unlimited:true,baseline:true,stop:true,errors:true,wholeProduction:true,episodeProduction:true,paidCalls:0}));
  }catch(error){
   console.error(error);
   if(win&&!win.isDestroyed())console.error(await win.webContents.executeJavaScript('document.body.innerText.slice(0,2300)').catch(()=>null));

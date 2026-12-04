@@ -17,6 +17,6 @@ async function verifyReceipt({manager, service, job, owner, payload, signal, che
   return manager.claimLibTVJob(job, owner, scope);
 }
 function taskReceipt(job) {
-  return {id:job.id,provider:'libtv',libtvCanvasUrl:job.libtvCanvasUrl || (job.libtvProjectId ? 'https://www.liblib.tv/canvas?projectId='+encodeURIComponent(job.libtvProjectId) : undefined)};
+  return {id:job.id,provider:'libtv',profileId:job.profileId,libtvSlotId:job.libtvSlotId,libtvIdentity:job.libtvIdentity,remoteStatus:job.remoteStatus,libtvCanvasUrl:job.libtvCanvasUrl || (job.libtvProjectId ? 'https://www.liblib.tv/canvas?projectId='+encodeURIComponent(job.libtvProjectId) : undefined)};
 }
 module.exports = {verifyReceipt,taskReceipt};

@@ -132,7 +132,10 @@ function spawnCLI(binary,args,{configDir,cwd,cacheDir,authToken,onStderr,signal,
   child.on('close',code=>{children.delete(child);signal?.removeEventListener('abort',abort);
    if(signal?.aborted)return reject(Error('本地等待已停止，官方任务可能仍在运行；请查询原画布，不要重复生成'));
    if(oversize)return reject(Error('LibTV 原画布节点响应超过读取大小限制'));
-   if(code!==0){try{const terminal=parseCLIJSON(stdout);if(args.includes('--run')&&[3,4].includes(Number(terminal.status)))return resolve(terminal);}catch{}return reject(cliFailure(errorText,args[0]));}
+   if(code!==0){try{const terminal=parseCLIJSON(stdout);if(args.includes('--run')&&[3,4].includes(Number(terminal.status)))return resolve(terminal);}catch{}const error=cliFailure(errorText,args[0]);
+    // The pinned CLI emits this line in its load step, before its paid submit.
+    if(args.includes('--run')&&/(?:^|\n)拉取画布失败(?:[\s：:[［]|$)/.test(errorText))error.launchNotSent=true;
+    return reject(error);}
    if(args[0]==='download')return resolve({ok:true});
    try{resolve(parseCLIJSON(stdout));}catch{if(args[0]==='login'||args[0]==='logout')resolve({ok:true});else reject(Error('LibTV 返回格式暂无法识别，请查看官方画布'));}
   });
@@ -361,6 +364,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    const error=options.attemptDeadline?.aborted
     ? route?.timeoutFailure?.()||networkFailure('ETIMEDOUT')
     : route?.diagnose?.(reason)||reason;
+   if(reason?.launchNotSent)error.launchNotSent=true;
    if(error?.code==='LIBTV_AUTH'){clearMetadata(s);s.verifiedNames?.clear();}
    if(error?.code==='LIBTV_NETWORK'){
     if(!upload||canRetry(error))channel?.invalidate?.(error.routeHint);
@@ -674,7 +678,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
     const scope=session(owner,task),order=Date.parse(task.createdAt)||clock();
     try{
      const result=await base.run(scope,task,options);
-     if(recordQuota(scope,task,result,true,order))throw Object.assign(Error('当前空间积分不足'),{code:'LIBTV_QUOTA'});
+     if(recordQuota(scope,{...task,libtvRunStarted:true},result,true,order))throw Object.assign(Error('当前空间积分不足'),{code:'LIBTV_QUOTA'});
      return result;
     }catch(error){
      if(error.code==='LIBTV_QUOTA'){

@@ -14,7 +14,7 @@ async function run(kind,{recovering=false,reference=false,local=false}={}){
  const other={id:'other',name:'【其他造型】',category:'character',images:[{id:'ref-image',url:'https://example.test/ref.png'}]};
  const assets=[asset,other],calls=[],errors=[];
  const api={collabListAssets:async()=>assets,mediaGenerateImage:async p=>{calls.push(p);return {};},generationRefresh:async()=>{calls.push('recover');return {status:'success',filePath:'old.png'};},collabAttachGeneratedAssetImage:async()=>({id:'saved',url:'https://example.test/saved.png'})};
- const scope={...core,...recovery,...refs,...batchCore,api,project:{id:crypto.randomUUID(),style:''},asset,assets,pendingImage:recovering?{taskId:'old-task'}:null,
+ const scope={state:{mediaProfiles:[]},...core,...recovery,...refs,...batchCore,api,project:{id:crypto.randomUUID(),style:''},asset,assets,pendingImage:recovering?{taskId:'old-task'}:null,
   accountId:'a',refId:local?'__local__':reference?'other':null,localStorage:{getItem:k=>k.startsWith('xz-asset-local-reference:')?(local?JSON.stringify({id:'local',kind:'image',filePath:'C:/managed-media/reference.png',name:'参考.png'}):null):local?'__local__':reference?'other':null},generating:false,busy:false,canEdit:true,size:'1024x1024',profile:{id:'mock'},batchProfile:{id:'mock'},batchSize:'1024x1024',
   projectCharacterComposition:()=>({}),generatingAssetIdsRef:{current:new Set()},batchSelectedIds:['doctor'],batchBusy:false,referencePreference:{updating:{current:false}},imageConcurrency:1,stopImages:{current:false},episode:1,
   setError:e=>errors.push(e),setExportError:e=>errors.push(e),setBusy:()=>{},setGeneratingAssetIds:()=>{},setBatchBusy:()=>{},setWholeDialog:()=>{},setImageProgress:()=>{},setLocalImages:()=>{},setSelectedImageId:()=>{},

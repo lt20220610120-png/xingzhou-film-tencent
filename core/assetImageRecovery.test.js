@@ -87,3 +87,32 @@ test('pausing during a fresh preference read prevents the queued asset from subm
  await assert.rejects(work,/已暂停/);
  assert.equal(paid,0);
 });
+
+test('workspace batches honor new provider, profile and LibTV space while dedicated recovery uses the original',async()=>{
+ const make=(provider,profileId,libtvSlotId)=>({provider,profileId,libtvSlotId,libtvIdentity:libtvSlotId,model:'model'});
+ const original=make('libtv','original','old-space');
+ for(const [index,next] of [make('codexLocal','codex'),make('libtv','new-profile','old-space'),make('libtv','original','new-space'),{...original,model:'new-model'}].entries()){
+  const project='channel-'+index;
+  const calls=[];
+  const api={mediaGenerateImage:async payload=>{
+   calls.push(['generate',payload.provider,payload.profileId,payload.libtvSlotId]);
+   if(calls.length===1)return {pendingGeneration:{id:'original',provider:'libtv',remoteStatus:'awaiting-confirmation'},error:'暂未确认'};
+   return {filePath:'new.png'};
+  },generationRefresh:async payload=>{calls.push(['recover',payload.id,payload.startOriginal]);return {status:'success',filePath:'old.png'};}};
+  await assert.rejects(requestAssetImage(api,project,'asset',original),/暂未确认/);
+  const result=await requestAssetImage(api,project,'asset',next,{batchChannel:true});
+  assert.equal(result.filePath,index===3?'old.png':'new.png');
+  assert.equal(calls[1][0],index===3?'recover':'generate');
+  if(index!==3)assert.deepEqual(calls[1],['generate',next.provider,next.profileId,next.libtvSlotId]);
+  clearAssetImageRecovery(project,'asset');
+ }
+ const api={
+  mediaGenerateImage:async()=>({pendingGeneration:{id:'job',provider:'libtv',remoteStatus:'awaiting-confirmation'}}),
+  generationRefresh:async value=>{assert.equal(value.id,'job');assert.equal(value.startOriginal,true);assert.equal(value.apiKey,undefined);return {status:'success',filePath:'original.png'};},
+ };
+ await assert.rejects(requestAssetImage(api,'dedicated','asset',original));
+ const recovered=await requestAssetImage(api,'dedicated','asset',{...make('codexLocal','new'),apiKey:'synthetic'},
+  {batchChannel:true,recoveryOnly:true,startOriginal:true});
+ assert.equal(recovered.filePath,'original.png');
+ clearAssetImageRecovery('dedicated','asset');
+});

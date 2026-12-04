@@ -44,7 +44,7 @@ export function assetImageActivity(projectId, accountId) {
     setIds(new Set(idsRef.current));
    }
   },
-  start(jobs,{label,concurrency,generate,onAttached}) {
+  start(jobs,{label,channel,concurrency,generate,onAttached}) {
    if(revoked||directorySwitching)return;
    const available=jobs.filter(({asset})=>!idsRef.current.has(asset.id));
    if(!available.length)return;
@@ -52,7 +52,7 @@ export function assetImageActivity(projectId, accountId) {
    const claims=new Map(available.map(({asset})=>[asset.id,reserve(asset.id)]));
    const controller=new AbortController();
    const id=++nextBatch;
-   const batch={controller,status:{id,label,total:available.length,completed:0,failed:0,failures:[],running:true,stopping:false,remaining:0}};
+   const batch={controller,status:{id,label,channel,total:available.length,completed:0,failed:0,failures:[],running:true,stopping:false,remaining:0}};
    for(const [oldId,old] of batches) {
     if(!old.status.running&&old.status.label===label)batches.delete(oldId);
    }
@@ -69,7 +69,7 @@ export function assetImageActivity(projectId, accountId) {
     onProgress:progress=>update(progress),
     onResult:result=>{
      if(result.status==='fulfilled'&&!revoked)onAttached?.(result.asset,result.value);
-     if(result.status==='rejected')update({failures:[...batch.status.failures,{name:result.asset.name,error:result.reason?.message||'图片处理失败'}]});
+     if(result.status==='rejected')update({failures:[...batch.status.failures,{name:result.asset.name,error:result.reason?.message||'图片处理失败',asset:result.asset,remoteStatus:result.reason?.remoteStatus,libtvCanvasUrl:result.reason?.libtvCanvasUrl}]});
      claims.get(result.asset.id)(result);
      claims.delete(result.asset.id);
      setIds(new Set(idsRef.current));
@@ -80,6 +80,14 @@ export function assetImageActivity(projectId, accountId) {
    });
    setIds(new Set(idsRef.current));refreshBatches();
    return batch.work;
+  },
+  recoveredOriginal(id){
+   for(const batch of batches.values()){
+    const before=batch.status.failures;
+    const failures=before.filter(row=>row.asset.id!==id||row.remoteStatus!=='awaiting-confirmation');
+    if(before.length!==failures.length)batch.status={...batch.status,failures,failed:failures.length};
+   }
+   refreshBatches();
   },
   stop(id){batches.get(id)?.stop();},
   dismiss(id){

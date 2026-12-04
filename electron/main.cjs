@@ -764,7 +764,25 @@ const prepareVideoReferences=require('./niney-reference-upload.cjs').createNiney
   },
 });
 require('./feituo-client.cjs').configurePublicImagePreparation(prepareVideoReferences.publicImages);
-const generationManagers=createGenerationManagers({beforeSubmit:()=>licenseClient.requireActive(),beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
+async function authorizeLibTVRestart(job,{signal,manual,directory}) {
+ const owner=String(readCloudSession()?.account?.id||'');
+ const guard=()=>{
+  signal?.throwIfAborted();
+  if(!owner||job.referenceAccountId!==owner||owner!==String(readCloudSession()?.account?.id||'')||
+    directoryMigration||path.resolve(mediaDir())!==directory)throw Error('账号或资料目录已变化，未启动原节点');
+ };
+ guard();
+ await licenseClient.requireActive();
+ if(job.projectId){
+  const project=await collabService.getProject({projectId:job.projectId});
+  if(!project||project.locked||project.deleted_at||!['producer','collaborator','artist_collaborator'].includes(project.myRole))throw Error('项目已锁定或没有编辑权限');
+ }
+ let checkBatch;
+ if(job.storyboardBatchRunId)checkBatch=await currentStoryboardBatch().assertRestart(job,{manual});
+ guard();
+ return ()=>{guard();checkBatch?.();};
+}
+const generationManagers=createGenerationManagers({beforeSubmit:()=>licenseClient.requireActive(),beforeLibTVRestart:authorizeLibTVRestart,beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
 const jobs=()=>generationManagers(mediaDir());
 async function manageGenerationReferences(action,payload={}){
  const session=readCloudSession();if(!session?.token||!session.account?.id)throw Error('请先登录行舟账号');
@@ -871,7 +889,10 @@ ipcMain.handle('generation-refresh',async(event,p)=>{
  const manager=jobs(),job=manager.list({includeArchived:true}).find(j=>j.id===p.id);
  const owner=String(readCloudSession()?.account?.id||'');
  if(!job)throw Error('原任务记录不存在，请核对生成历史');
- if(p.inspectOnly && job.provider!=='libtv')return null;
+ if(p.inspectOnly&&job.provider!=='libtv'){
+  if(!owner||job.referenceAccountId!==owner||job.projectId!==p.projectId||job.assetId!==p.assetId)return null;
+  return {id:job.id,profileId:job.profileId,provider:job.provider,warning:job.warning||job.error||''};
+ }
  if(p.claimLegacy && job.provider!=='libtv')throw Error('缺少可核对的原 LibTV 任务归属，请核对生成历史');
  if(job.referenceAccountId&&String(job.referenceAccountId)!==owner)throw Error('请切回原账号查询生成结果');
  let accountId;
@@ -884,7 +905,7 @@ ipcMain.handle('generation-refresh',async(event,p)=>{
    }});
   if(p.inspectOnly)return {...require('./libtv-asset-recovery.cjs').taskReceipt(verified),warning:verified.warning||verified.error||''};
  }
- return manager.refresh({id:p.id,apiKey:p.apiKey,endpoint:p.endpoint,accountId,manual:p.background!==true,signal:event.securitySignal});
+ return manager.refresh({id:p.id,apiKey:p.apiKey,endpoint:p.endpoint,accountId,manual:p.background!==true,startOriginal:p.startOriginal===true&&p.background!==true,signal:event.securitySignal});
 });
 function startVideoMonitor(){
  videoMonitor=require('./generation-monitor.cjs').createGenerationMonitor({jobs,getProfiles:async()=>{

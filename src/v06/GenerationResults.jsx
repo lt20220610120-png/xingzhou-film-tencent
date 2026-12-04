@@ -10,7 +10,7 @@ import { useWorkspaceActive } from '../components/WorkspacePresence.jsx';
 import './GenerationResults.css';
 
 const names = { submitting: '提交中', submitted: '排队 / 生成中', downloading: '已生成 · 下载中', success: '已成功', failed: '失败', uncertain: '待核对' };
-const resultStatus=task=>task.status==='submitted'&&task.remoteStatus==='awaiting-canvas'?'待在 LibTV 生成':names[task.status]||task.status;
+const resultStatus=task=>task.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认':task.remoteStatus==='launching'?'正在核对启动':task.status==='submitted'&&task.remoteStatus==='awaiting-canvas'?'待在 LibTV 生成':names[task.status]||task.status;
 const clearable = task => ['success', 'failed', 'uncertain'].includes(task.status);
 const resultPageSize = 48;
 const cardKey=task=>task.localResult===undefined?task.id:videoResultKey(task);
@@ -21,7 +21,7 @@ function storageSize(bytes = 0) {
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
 
-export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, onDeleteMany, onClear, compact=tasks.every(t=>t.kind==='video'),square=false,inline=false,headerAction,feedback,onShare,selectedKeys,onSelect,latestId,deleteScope }) {
+export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, onDeleteMany, onClear, compact=tasks.every(t=>t.kind==='video'),square=false,inline=false,headerAction,feedback,onShare,selectedKeys,onSelect,latestId,deleteScope,canStartOriginal=true }) {
   const active=useWorkspaceActive();
   const [preview, setPreview] = useState(null), [error, setError] = useState('');
   const [cleanup, setCleanup] = useState(null), [busy, setBusy] = useState(false), [notice, setNotice] = useState('');
@@ -99,11 +99,12 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
     {error && !cleanup && <p className="collab-error" role="alert">{error}</p>}
     {notice && <p className="generation-cleanup-notice" role="status">{notice}</p>}
     {feedback}
-    <div className="generation-result-grid">{tasks.slice(0,limit).map(task => <article key={cardKey(task)} data-result-id={task.id}>
-      <header>{(onSelect||canDelete)&&<label className="generation-result-select"><input type="checkbox" aria-label={`选择结果 ${task.id}`} checked={selection.includes(cardKey(task))} disabled={busy} onChange={()=>toggle(task)}/>{!inline&&(latestId===task.id?'最新':'选择')}</label>}<span className={`status-${task.status}`} title={task.watermarkNotice||undefined}>{resultStatus(task)}{task.status==='success'&&task.watermarkNotice?' · 社区水印':''}</span>{square&&(task.error||task.warning)&&<HoverInfo label="查看任务提示" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}<small>{task.kind === 'video' ? task.duration?`${task.duration} 秒`:'' : '图片'}</small></header>
+    <div className="generation-result-grid">{tasks.slice(0,limit).map(task => <article key={cardKey(task)} data-result-id={task.id} data-awaiting-original={task.remoteStatus==='awaiting-confirmation'||undefined}>
+      <header>{(onSelect||canDelete)&&<label className="generation-result-select"><input type="checkbox" aria-label={`选择结果 ${task.id}`} checked={selection.includes(cardKey(task))} disabled={busy} onChange={()=>toggle(task)}/>{!inline&&(latestId===task.id?'最新':'选择')}</label>}<span className={`status-${task.status}`} title={task.watermarkNotice||undefined}>{resultStatus(task)}{task.status==='success'&&task.watermarkNotice?' · 社区水印':''}</span>{square&&task.remoteStatus!=='awaiting-confirmation'&&(task.error||task.warning)&&<HoverInfo label="查看任务提示" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}<small>{task.kind === 'video' ? task.duration?`${task.duration} 秒`:'' : '图片'}</small></header>
       {(task.filePath || task.url) ? <button className="generation-result-preview" aria-label="预览生成结果" onClick={() => setPreview(task)}>
         {task.kind === 'image' ? <img loading="lazy" decoding="async" src={mediaSource(task)} alt="生成图片"/> : <video src={mediaSource(task)} preload={square?'metadata':'none'} muted/>}<span>点击预览</span>
-      </button> : <div className="generation-result-placeholder"><Film/><span>{resultStatus(task)}</span></div>}
+      </button> : <div className="generation-result-placeholder"><Film/><span>{resultStatus(task)}</span>
+        {square&&task.remoteStatus==='awaiting-confirmation'&&(task.error||task.warning)&&<HoverInfo label="查看未启动原因" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}</div>}
       <p className="generation-result-prompt" title={task.importedFilename||task.originalPrompt||task.prompt}>{task.importedFilename||task.originalPrompt||task.prompt}</p>
       {!square&&<><small>{models.find(model => model.id === task.model)?.name || task.model}</small>
       {task.jobId && <small title={task.jobId}>任务 {task.jobId}</small>}
@@ -111,7 +112,12 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
       {(task.error || task.warning) && <details className="generation-result-error"><summary>{task.status === 'failed' ? '查看失败原因' : '查看任务提示'}</summary><p>{task.error || task.warning}</p></details>}</>}
       <footer><div className="generation-card-actions">
         {task.likeCanvasUrl&&<button className="secondary" aria-label="Like 原画布" title="Like 原画布" onClick={()=>api.openExternal(task.likeCanvasUrl)}>{square?<ExternalLink size={14}/>:'Like 原画布'}</button>}
-        {task.libtvCanvasUrl&&<button className="secondary" aria-label="LibTV 原画布" title="LibTV 原画布" onClick={()=>api.openExternal(task.libtvCanvasUrl)}>{square?<ExternalLink size={14}/>:(task.remoteStatus==='awaiting-canvas'?'打开 LibTV 生成':'LibTV 原画布')}</button>}
+        {canStartOriginal&&task.remoteStatus==='awaiting-confirmation'&&<button className="secondary" disabled={busy} onClick={async()=>{
+          setBusy(true);setError('');
+          try{await api.generationRefresh({id:task.id,startOriginal:true});await onRefresh?.();}
+          catch(cause){setError(cause.message);}finally{setBusy(false);}
+        }}>启动原节点</button>}
+        {task.libtvCanvasUrl&&<button className="secondary" aria-label={task.remoteStatus==='awaiting-confirmation'?'打开原画布':'LibTV 原画布'} title={task.remoteStatus==='awaiting-confirmation'?'打开原画布':'LibTV 原画布'} onClick={()=>api.openExternal(task.libtvCanvasUrl)}>{task.remoteStatus==='awaiting-confirmation'&&!square?'打开原画布':square?<ExternalLink size={14}/>:(task.remoteStatus==='awaiting-canvas'?'打开 LibTV 生成':'LibTV 原画布')}</button>}
         {onReuse && task.source!=='imported' && <button className="secondary" aria-label="复用" title="复用" onClick={() => onReuse(task)}><Copy size={14}/>{!square&&'复用'}</button>}
         {onShare&&task.localResult&&!task.mediaId&&task.status==='success'&&<button className="secondary" aria-label="上传到云端" title="上传到云端" disabled={busy} onClick={async()=>{setBusy(true);setError('');try{await onShare(task);setNotice('已上传到云端');await onRefresh?.();}catch(e){setError(e.message);}finally{setBusy(false);}}}>{inline?<CloudUpload size={14}/>:'上传到云端'}</button>}
         {(task.filePath || task.url) && <button className="secondary" aria-label="下载" title="下载" onClick={() => download(task)}><Download size={14}/>下载</button>}
