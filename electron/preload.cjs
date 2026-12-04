@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('xingzhou',{
  libtvPin:p=>libtvInvoke('libtv-pin',p),libtvSlotAction:p=>libtvInvoke('libtv-slot-action',p),
  libtvProjects:p=>libtvInvoke('libtv-projects',p),libtvCreateProject:p=>libtvInvoke('libtv-create-project',p),libtvUseProject:p=>libtvInvoke('libtv-use-project',p),libtvStatus:p=>libtvInvoke('libtv-status',p),libtvLogin:p=>libtvInvoke('libtv-login',p),libtvLogout:p=>libtvInvoke('libtv-logout',p),libtvModels:p=>libtvInvoke('libtv-models',p),libtvModelSchema:p=>libtvInvoke('libtv-model-schema',p),libtvAccounts:p=>libtvInvoke('libtv-accounts',p),libtvUseAccount:p=>libtvInvoke('libtv-use-account',p),libtvCancelLogin:p=>libtvInvoke('libtv-cancel-login',p),
  libtvCancelGeneration:p=>libtvInvoke('libtv-cancel-generation',p),
+ onLibTVResult:callback=>{const listener=(_,value)=>callback(value);ipcRenderer.on('libtv-result-changed',listener);return()=>ipcRenderer.removeListener('libtv-result-changed',listener);},
  onLibTVProgress:callback=>{const listener=(_,value)=>callback(value);ipcRenderer.on('libtv-preparation-progress',listener);return()=>ipcRenderer.removeListener('libtv-preparation-progress',listener);},
  chatgptWebStatus:()=>ipcRenderer.invoke('chatgpt-web-status'),chatgptWebOpenLogin:()=>ipcRenderer.invoke('chatgpt-web-login'),
  geminiWebStatus:()=>ipcRenderer.invoke('gemini-web-status'),geminiWebOpenLogin:()=>ipcRenderer.invoke('gemini-web-login'),geminiWebModels:()=>ipcRenderer.invoke('gemini-web-models'),

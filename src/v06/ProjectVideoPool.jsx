@@ -1,3 +1,4 @@
+import {refreshLibTVResults} from './libtvResultRefresh.js';
 import {useStoryboardVideoImport} from './useStoryboardVideoImport.js';
 import {storyboardVideoMatcher} from '../../core/storyboardWorkspaces.js';
 import {useWorkspacePolling} from './useWorkspacePolling.js';
@@ -12,6 +13,7 @@ import {Dialog} from './GlobalTools.jsx';
 import {JianyingDraftExport} from './JianyingDraftExport.jsx';
 export function ProjectVideoPool({project,api,state,accountId,onOpenStoryboard,canDelete=false}){
  const [rows,setRows]=useState([]),[episodes,setEpisodes]=useState(null),[scene,setScene]=useState(''),[automatic,setAutomatic]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+ const [checking,setChecking]=useState(false);
  const [status,setStatus]=useState('all'),[page,setPage]=useState(1),[opened,setOpened]=useState(null),[selections,setSelections]=useState(()=>new Map()),[deleting,setDeleting]=useState(null),[deleteError,setDeleteError]=useState('');
  const [downloadReport,setDownloadReport]=useState(null),[progress,setProgress]=useState(null),[backgroundDownload,setBackgroundDownload]=useState(false),[uploadConfirm,setUploadConfirm]=useState(null);
  const downloadRequest=useRef(null);
@@ -25,7 +27,7 @@ export function ProjectVideoPool({project,api,state,accountId,onOpenStoryboard,c
  const remove=async records=>{const result=await api.projectVideoDelete({projectId:project.id,storyboardVersionId:project.storyboardVersionId,ids:records.map(videoExportId)});for(const key of result.removedKeys||[])hiddenKeys.current.add(key);setSelections(old=>new Map([...old].flatMap(([id,keys])=>{const kept=keys.filter(key=>!hiddenKeys.current.has(key));return kept.length!==keys.length&&!kept.length?[]:[[id,kept]];})));setRows(old=>old.map(g=>{const kept=g.results.filter(r=>!hiddenKeys.current.has(videoResultKey(r)));return groupProjectVideos(kept.length?kept:[{...g,status:'not-started'}])[0];}));setNotice(`已删除 ${result.removed} 条${result.errors?.length?'；'+result.errors.join('；'):''}`);window.dispatchEvent(new Event('xz-video-pool-refresh'));return result;};
  useEffect(()=>{
   setSelections(new Map());hiddenKeys.current.clear();sharedJobs.current.clear();setDeleting(null);setOpened(null);
-  setRows([]);setEpisodes(null);setScene('');setUploading(0);setUploadErrors([]);setUploadConfirm(null);
+  setRows([]);setEpisodes(null);setScene('');setChecking(false);setUploading(0);setUploadErrors([]);setUploadConfirm(null);
   downloadRequest.current=null;setBusy(false);setBackgroundDownload(false);setDownloadReport(null);setProgress(null);setNotice('');
  },[scopeKey]);
  useEffect(()=>api.onProjectVideoExportProgress?.(value=>{
@@ -48,7 +50,7 @@ export function ProjectVideoPool({project,api,state,accountId,onOpenStoryboard,c
  },[scopeKey,api]);
  const latest=useRef({state,project});latest.current={state,project};
  const reads=useRef(null);
- if(reads.current?.scope!==scopeKey)reads.current={scope:scopeKey,tasks:[],cloudMedia:[],mediaAt:0,mediaPending:false,querying:new Set()};
+ if(reads.current?.scope!==scopeKey)reads.current={scope:scopeKey,tasks:[],cloudMedia:[],mediaAt:0,mediaPending:false,querying:new Set(),waken:false};
  const load=useWorkspacePolling(async current=>{
   const view=reads.current;
   const display=()=>{
@@ -61,7 +63,8 @@ export function ProjectVideoPool({project,api,state,accountId,onOpenStoryboard,c
    if(!current())return;
    view.tasks=tasks;display();
    const matchesVersion=storyboardVideoMatcher(latest.current.project);
-   for(const task of tasks.filter(t=>t.projectId===project.id&&matchesVersion(t)&&!['success','failed'].includes(t.status)&&t.remoteStatus!=='awaiting-confirmation'&&(t.jobId||t.status==='downloading'))){
+   if(!view.waken){view.waken=true;void refreshLibTVResults(api,tasks.filter(matchesVersion),{sleepingOnly:true}).catch(()=>{});}
+   for(const task of tasks.filter(t=>t.provider!=='libtv'&&t.projectId===project.id&&matchesVersion(t)&&!['success','failed'].includes(t.status)&&t.remoteStatus!=='awaiting-confirmation'&&(t.jobId||t.status==='downloading'))){
     if(view.querying.has(task.id)||task.nextPollAt&&task.nextPollAt>Date.now())continue;
     const profile=generationMediaProfiles(latest.current.state,'video').find(p=>p.id===task.profileId);
     if(!profile&&task.provider!=='libtv')continue;
@@ -84,6 +87,20 @@ export function ProjectVideoPool({project,api,state,accountId,onOpenStoryboard,c
   window.addEventListener('xz-video-pool-refresh',reload);
   return()=>window.removeEventListener('xz-video-pool-refresh',reload);
  },[scopeKey,load]);
+ useEffect(()=>api.onLibTVResult?.(row=>{
+  if(row.kind==='video'&&row.projectId===project.id&&String(row.referenceAccountId)===String(accountId))void load({afterCurrent:true});
+ }),[api,project.id,accountId,load]);
+ const refreshOriginalVideos=async()=>{
+  setChecking(true);setError('');
+  const expected=scopeKey;
+  try{
+   reads.current.mediaAt=0;
+   await load({afterCurrent:true});
+   if(scope.current!==expected)return;
+   await refreshLibTVResults(api,reads.current.tasks.filter(storyboardVideoMatcher(project)));
+  }catch(error){if(scope.current===expected)setError(error.message);}
+  finally{if(scope.current===expected){setChecking(false);void load({afterCurrent:true});}}
+ };
  const scoped=filterProjectVideos(rows,{episodes,scene}),active=rows.find(row=>row.id===opened);
  const episodeOptions=[...new Set(rows.map(row=>row.episode).filter(Boolean))].sort((a,b)=>a-b);
  const singleEpisode=episodes?.length===1?episodes[0]:null;
@@ -181,7 +198,7 @@ export function ProjectVideoPool({project,api,state,accountId,onOpenStoryboard,c
   {downloadReport.watermarkNotice&&<p>{downloadReport.watermarkNotice}</p>}
   {!!failureGroups.size&&<details><summary>查看未完成镜头</summary><ul>{[...failureGroups].map(([reason,items])=><li key={reason}><strong>{reason}</strong><span>{[...new Set(items.map(row=>row.label))].join('、')}</span></li>)}</ul></details>}
  </div>}{error&&<p role="alert" className="collab-error">{error}</p>}{notice&&<p role="status">{notice}</p>}{!!uploadErrors.length&&<details className="video-pool-upload-errors"><summary>查看上传失败原因</summary><ul>{uploadErrors.map(row=><li key={row.jobId}>{row.label} · {row.message}</li>)}</ul></details>}</>;
- return <section className="project-video-pool"><header><h2>视频池</h2><div className="video-pool-header-actions"><label className="video-pool-check"><input type="checkbox" checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/>自动刷新</label><button aria-label="刷新视频状态" onClick={()=>window.dispatchEvent(new Event('xz-video-pool-refresh'))}><RefreshCw size={15}/>刷新</button><button className="secondary" disabled={busy||!shown.some(g=>g.successful.length)} onClick={()=>chooseAll(shown)}>全选分镜</button><button className="secondary" disabled={busy||!successful.length} onClick={()=>clearSelection(shown)}>取消全选</button>{canDelete&&<button className="danger secondary" disabled={busy||!!uploading||!deletableRecords.length} onClick={()=>{setDeleteError('');setDeleting(deletableRecords);}}><Trash2 size={15}/>删除所选（{deletableRecords.length}）</button>}{uploadButton(uploadable,fullDownload?'全剧':rangeName)}
+ return <section className="project-video-pool"><header><h2>视频池</h2><div className="video-pool-header-actions"><label className="video-pool-check"><input type="checkbox" checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/>自动刷新</label><button aria-label="刷新视频状态" disabled={checking} aria-busy={checking} onClick={refreshOriginalVideos}><RefreshCw size={15}/>{checking?'核验中…':'刷新'}</button><button className="secondary" disabled={busy||!shown.some(g=>g.successful.length)} onClick={()=>chooseAll(shown)}>全选分镜</button><button className="secondary" disabled={busy||!successful.length} onClick={()=>clearSelection(shown)}>取消全选</button>{canDelete&&<button className="danger secondary" disabled={busy||!!uploading||!deletableRecords.length} onClick={()=>{setDeleteError('');setDeleting(deletableRecords);}}><Trash2 size={15}/>删除所选（{deletableRecords.length}）</button>}{uploadButton(uploadable,fullDownload?'全剧':rangeName)}
   <JianyingDraftExport key={scopeKey} api={api} label="导出剪映草稿" disabled={busy||!draftShotIds.length} help selection={{projectId:project.id,storyboardVersionId:project.storyboardVersionId,ids:selectedProjectVideos(scoped,selections).map(videoExportId),scopeShotIds:draftShotIds}}/>
   <button className="primary" disabled={busy||backgroundDownload||!!uploading||!successful.length} onClick={()=>download()}><Download size={15}/>{progress?'正在下载…':`下载${fullDownload?'全剧':rangeName}（${successful.length}）`}</button></div></header>
  <div className="video-pool-toolbar"><div className="video-pool-status-tabs" role="group" aria-label="视频状态">{groups.map(([key,label,matches])=><button key={key} aria-pressed={key===status} onClick={()=>setStatus(key)}>{label}<span>{scoped.filter(matches).length}</span></button>)}</div><details className="video-pool-episode-picker"><summary aria-label="视频池集数">

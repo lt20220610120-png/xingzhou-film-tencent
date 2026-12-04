@@ -403,7 +403,7 @@ function ForceEpisodeAnalysisDialog({ episodeNumber, onCancel, onConfirm }) {
  * 生图框（美术/资产共用）：模型 + 画幅 + @参考 + 生成/上传
  * ================================================================ */
 const imageConcurrencyOptions = [1,2,3,4,6,8,12,16,24,0].map(n=><option key={n} value={n}>{n?`${n} 张`:'不限并发'}</option>);
-function AssetImageBatchProgress({batches,activity,canEdit,api,restart}) {
+function AssetImageBatchProgress({batches,activity,canEdit,api,restart,recheck}) {
   const [restarting,setRestarting]=useState(null),[restartError,setRestartError]=useState('');
   if(!batches.length)return null;
   return <div className="asset-image-batch-progress" aria-label="项目生图进度">
@@ -412,10 +412,20 @@ function AssetImageBatchProgress({batches,activity,canEdit,api,restart}) {
       {canEdit&&batch.running&&<button className="secondary" type="button" disabled={batch.stopping} onClick={()=>activity.stop(batch.id)}>停止后续生成</button>}
       {!batch.running&&<button type="button" className="ghost asset-image-batch-dismiss" aria-label={`关闭${batch.label}记录`} title="关闭记录" onClick={()=>activity.dismiss(batch.id)}><X size={15}/></button>}
       {batch.error&&<div className="collab-error" role="alert">{batch.error}</div>}
-      {!!batch.failures.length&&<details><summary>查看失败详情（{batch.failed}）</summary><ul>{batch.failures.map((row,index)=><li key={index}>{row.name} · {row.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认 · ':''}{readableCloudError(row.error)}
-        {row.remoteStatus==='awaiting-confirmation'&&<>{canEdit&&<button type="button" className="ghost" disabled={restarting!==null} onClick={async()=>{
+      {!!batch.failures.length&&<details><summary>查看失败详情（{batch.failed}）</summary><ul>{canEdit&&batch.failures.some(row=>row.libtvTaskId)&&<li><button type="button" className="secondary" disabled={restarting!==null} onClick={async()=>{
+        setRestarting(batch.id);setRestartError('');
+        const rows=batch.failures.filter(row=>row.libtvTaskId),errors=[];
+        try{
+          for(let i=0;i<rows.length;i+=3)await Promise.all(rows.slice(i,i+3).map(async row=>{
+            try{if(await recheck(row.asset,row.libtvTaskId))activity.recoveredOriginal(row.asset.id,row.libtvTaskId);}
+            catch(error){errors.push(row.name+' · '+readableCloudError(error));}
+          }));
+          setRestartError(errors.length?errors.slice(0,3).join('；'):'');
+        }finally{setRestarting(null);}
+      }}>{restarting===batch.id?'正在核验原任务…':'一键重查所有原任务'}</button></li>}{batch.failures.map((row,index)=><li key={index}>{row.name} · {row.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认 · ':''}{readableCloudError(row.error)}
+        {row.libtvCanvasUrl&&<>{canEdit&&(row.libtvIdleVerified||row.libtvIdleVerified===undefined&&row.remoteStatus==='awaiting-confirmation')&&<button type="button" className="ghost" disabled={restarting!==null} onClick={async()=>{
           setRestarting(row.asset.id);setRestartError('');
-          try{if(await restart(row.asset))activity.recoveredOriginal(row.asset.id);}catch(error){setRestartError(readableCloudError(error));}finally{setRestarting(null);}
+          try{if(await restart(row.asset))activity.recoveredOriginal(row.asset.id,row.libtvTaskId);}catch(error){setRestartError(readableCloudError(error));}finally{setRestarting(null);}
         }}>启动原节点</button>}{row.libtvCanvasUrl&&<button type="button" className="ghost" onClick={()=>api.openExternal(row.libtvCanvasUrl)}>打开原画布</button>}</>}
       </li>)}</ul></details>}
     </div>)}
@@ -520,12 +530,22 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
   const [,bumpNoticeRevision]=useState(0);
   const notice=readAssetImageNotice(project.id,asset.id,accountId);
   const inspectTaskId=pendingImage?.taskId?pendingImage.taskId:null;
+  const inspectLive=workspaceActive&&pendingImage?.provider==='libtv'&&!pendingImage?.filePath;
+  useEffect(()=>{
+    const listener=({detail})=>{
+      if(detail.assetId!==asset.id||detail.projectId!==project.id||String(detail.accountId)!==String(accountId))return;
+      bumpNoticeRevision(n=>n+1);
+      if(detail.attached){setError('');void Promise.resolve(refresh({assetsOnly:true,afterCurrent:true})).catch(()=>{});}
+    };
+    window.addEventListener('xz-libtv-asset-changed',listener);
+    return()=>window.removeEventListener('xz-libtv-asset-changed',listener);
+  },[asset.id,project.id,accountId,refresh]);
   useEffect(()=>{
     if(!inspectTaskId||!api.generationRefresh)return;
     let mounted=true;
-    inspectAssetReceipt(api,project.id,asset.id,accountId,inspectTaskId).then(changed=>{if(changed&&mounted)bumpNoticeRevision(n=>n+1);});
+    inspectAssetReceipt(api,project.id,asset.id,accountId,inspectTaskId,{live:inspectLive}).then(changed=>{if(changed&&mounted)bumpNoticeRevision(n=>n+1);});
     return ()=>{mounted=false;};
-  },[api,project.id,asset.id,accountId,inspectTaskId]);
+  },[api,project.id,asset.id,accountId,inspectTaskId,inspectLive]);
   const generate = async (options) => {
     const recoverOnly=Boolean(pendingImage)||options?.recoverLegacy===true;
     if (generating || busy || !canEdit) return;
@@ -635,11 +655,11 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
           }
         }}>解除旧版生图记录</button>}
         {pendingImage ? <section className="image-recovery-panel" aria-label="图片结果恢复">
-          <strong>{pendingImage.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认':pendingImage.filePath?'原图等待保存':pendingImage.taskId?'生成任务待恢复':'图片结果待取回'}</strong>
+          <strong>{pendingImage.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认':pendingImage.remoteStatus==='queued'?'官网排队中':pendingImage.remoteStatus==='running'?'官网生成中'+(Number.isFinite(pendingImage.progress)?' · '+pendingImage.progress+'%':''):pendingImage.filePath?'原图等待保存':pendingImage.taskId?'生成任务待恢复':'图片结果待取回'}</strong>
           <p>{assetImageRecoverySummary(pendingImage)}</p>
           <div className="image-recovery-row"><button className="primary" onClick={generate} disabled={generating||busy||!canEdit||pendingImage.reason==='expired'}>{generating||busy?<Loader2 size={14} className="spin"/>:<RefreshCw size={14}/>} {generating||busy?'处理中…':pendingImage.filePath?'继续保存图片':pendingImage.taskId?'查询原任务':'重试取回原图'}</button><button className="secondary" onClick={uploadLocal} disabled={busy||generating||!canEdit}><Upload size={14}/> 上传原图</button></div>
           <div className={`image-recovery-row${pendingImage.receiptId?'':' image-recovery-single'}`}>
-            {pendingImage.remoteStatus==='awaiting-confirmation'&&canEdit&&<button className="secondary" disabled={busy||generating} onClick={()=>generate({startOriginal:true})}>启动原节点</button>}{pendingImage.libtvCanvasUrl&&<button className="secondary" onClick={()=>api.openExternal(pendingImage.libtvCanvasUrl)}>打开原画布</button>}
+            {(pendingImage.libtvIdleVerified||pendingImage.libtvIdleVerified===undefined&&pendingImage.remoteStatus==='awaiting-confirmation')&&canEdit&&<button className="secondary" disabled={busy||generating} onClick={()=>generate({startOriginal:true})}>启动原节点</button>}{pendingImage.libtvCanvasUrl&&<button className="secondary" onClick={()=>api.openExternal(pendingImage.libtvCanvasUrl)}>打开原画布</button>}
             {pendingImage.receiptId&&<button className="secondary" disabled={busy||generating||!api.mediaOpenImageResult} onClick={async()=>{try{await api.mediaOpenImageResult({receiptId:pendingImage.receiptId});setError('已打开结果地址。如能看到原图，可保存后点击上传原图。');}catch(e){setError(e.message);}}}>打开结果地址</button>}
             <button className="secondary image-recovery-abandon" disabled={busy||generating||!canEdit} onClick={async ()=>{if((await confirmAction(`${pendingImage.taskId?'原生成任务可能仍在运行，放弃恢复不会取消上游任务。':'原恢复记录仍保留在本机。'}确定放弃旧结果？之后点击“生成图片”会重新调用接口并可能产生费用。`, {danger:true}))){clearAssetImageRecovery(project.id,asset.id,accountId);setError('已放弃旧结果；可上传原图，或点击“生成图片”提交新任务（可能产生费用）。');}}}>放弃旧结果</button>
           </div>
@@ -1080,7 +1100,10 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
     });
   };
   const wholeControls=<button className="primary" disabled={!canEdit||referencePreference.busy||!wholeCount} onClick={()=>setWholeDialog(true)}><Sparkles size={14}/> 一键生成全剧图片</button>;
-  const imageProgress=<AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit} api={api} restart={asset=>onGenerateImage({asset,profile:{},recoveryOnly:true,startOriginal:true})}/>;
+  const imageProgress=<AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit} api={api} restart={asset=>onGenerateImage({asset,profile:{},recoveryOnly:true,startOriginal:true})} recheck={(asset,taskId)=>{
+    if(readAssetImageRecovery(project.id,asset.id,accountId)?.taskId!==taskId)return;
+    return onGenerateImage({asset,profile:{},recoveryOnly:true});
+  }}/>;
   const wholeModal=workspaceActive&&wholeDialog&&createPortal(
     <div className="veil"><div className="modal art-image-batch-modal" role="dialog" aria-modal="true" aria-label="确认生成全剧图片">
       <header><h2>生成全剧图片</h2><button className="ghost" aria-label="关闭" onClick={()=>setWholeDialog(false)}><X size={18}/></button></header>
@@ -1348,7 +1371,10 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
       </div>}
       <AssetReferencePreferenceActions preference={referencePreference} category={category} selected={referencePreferenceTargets} assets={categoryAssets} batchBusy={batchBusy} generatingIds={generatingAssetIds}/>
       </div>
-      <AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit} api={api} restart={asset=>onGenerateImage({asset,profile:{},recoveryOnly:true,startOriginal:true})}/>
+      <AssetImageBatchProgress activity={activity} batches={batches} canEdit={canEdit} api={api} restart={asset=>onGenerateImage({asset,profile:{},recoveryOnly:true,startOriginal:true})} recheck={(asset,taskId)=>{
+    if(readAssetImageRecovery(project.id,asset.id,accountId)?.taskId!==taskId)return;
+    return onGenerateImage({asset,profile:{},recoveryOnly:true});
+  }}/>
       {batchError&&<div className="collab-error" role="alert">{batchError}</div>}
       <div className="art-workbench-subhead"><span>全剧{ASSET_CATEGORIES[category]} · {onlyMissing||propFiltering?`${displayAssets.length}/${categoryAssets.length}`:categoryAssets.length} 项<span className="art-workbench-caption">{category === 'character' ? '按人物定位，框内切换妆造' : '提示词与生成结果一一对应'}</span></span><div className="asset-view-filters"><button type="button" className={`secondary asset-missing-filter ${onlyMissing?'active':''}`} aria-pressed={onlyMissing} onClick={()=>setOnlyMissing(value=>!value)}>只看未生成（{pendingAssets.length}）</button><input type="search" aria-label="搜索全剧资产" placeholder="搜索角色、妆造或资产" value={search} onChange={(event) => setSearch(event.target.value)} /></div></div>
       {onlyMissing&&!showArchived&&<section className="asset-recovery-batch" aria-label="未生成图片批量恢复">

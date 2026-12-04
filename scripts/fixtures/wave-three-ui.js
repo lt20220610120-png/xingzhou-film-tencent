@@ -417,11 +417,12 @@ if(fixture.has('asset-image-delete')){
 }
 if(fixture.has('libtv-recovery')){
  const bridge=window.receiptFixture,receipt=await bridge.state();
- localStorage.setItem(`xz-asset-image-recovery:${account.id}:${receipt.projectId}:${receipt.assetId}`,JSON.stringify({taskId:receipt.id,reason:'generation'}));
+ localStorage.setItem(`xz-asset-image-recovery:${account.id}:${receipt.projectId}:${receipt.assetId}`,JSON.stringify({taskId:receipt.id,reason:fixture.has('automatic')?'libtv':'generation',...(fixture.has('automatic')?{provider:'libtv',remoteStatus:'awaiting-confirmation'}:{})}));
  Object.assign(answers,{
   collabListProjects:()=>bridge.call('listProjects'),collabGetProject:p=>bridge.call('getProject',p),
   collabListAssets:p=>bridge.call('listAssets',p),collabListMedia:p=>bridge.call('listMedia',p),
   generationRefresh:p=>bridge.call('refresh',p),collabAttachGeneratedAssetImage:p=>bridge.call('attach',p),
+  ...(fixture.has('automatic')?{onLibTVResult:bridge.onResult,generationList:()=>bridge.call('generationList')}:{})
  });
 }
 if(fixture.has('storyboard-duration209')){
@@ -450,7 +451,7 @@ window.xingzhou = new Proxy(enumerableBridge, { get(_, key) {
   if (typeof key !== 'string' || key === 'then') return undefined;
   if (key === 'onLicenseState') return callback => {qa.licenseChanged=callback;return ()=>{qa.licenseChanged=null;};};
   if(key==='onProjectEditing'&&fixture.has('editing-workspace'))return window.editingFixture.onProgress;
-  if(key==='onProjectVideoExportProgress'&&answers[key])return answers[key];
+  if(['onProjectVideoExportProgress','onLibTVResult'].includes(key)&&answers[key])return answers[key];
   if (key.startsWith('on')) return () => () => {};
   return async (...args) => {
     qa.counts[key] = (qa.counts[key] || 0) + 1;

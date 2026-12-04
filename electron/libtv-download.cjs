@@ -77,7 +77,7 @@ async function validateMedia(file,kind,signal) {
     return path.extname(file).toLowerCase();
   } finally { probe.close(); }
 }
-async function downloadResult({task,destDir,signal,command,retryDelays,attemptTimeout,preferredWatermark=true,onWatermarkConfirmed,validate=validateMedia}) {
+async function downloadResult({task,destDir,signal,command,retryDelays,attemptTimeout,recheck,preferredWatermark=true,onWatermarkConfirmed,validate=validateMedia}) {
   const dir=await containedDirectory(destDir,['libtv-'+task.id]);
   const key=createHash('sha256').update(JSON.stringify([task.id,task.libtvIdentity,task.libtvProjectId,task.libtvNodeId])).digest('hex');
   let watermark=preferredWatermark,negotiated=false,attempt=0,retryRoute;
@@ -117,6 +117,9 @@ async function downloadResult({task,destDir,signal,command,retryDelays,attemptTi
       if(!keep) await fs.promises.rm(stage,{recursive:true,force:true});
     }
     await wait(retryDelays[attempt++],undefined,{signal});
+    if(recheck){
+      try{await recheck();}catch(error){signal.throwIfAborted();if(!error.retryable)throw error;}
+    }
   }
 }
 module.exports={downloadResult,downloadDiagnostic};

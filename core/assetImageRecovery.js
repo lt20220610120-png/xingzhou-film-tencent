@@ -39,20 +39,21 @@ function officialCanvas(value) {
     if(url.origin==='https://www.liblib.tv' && !url.username && !url.password && url.pathname==='/canvas' && /^[a-zA-Z0-9_-]{1,256}$/.test(id||'')) return url.origin+'/canvas?projectId='+encodeURIComponent(id);
   } catch {}
 }
-export async function inspectAssetReceipt(api,projectId,assetId,accountId,taskId) {
+export async function inspectAssetReceipt(api,projectId,assetId,accountId,taskId,{live=false}={}) {
   const read=()=>readAssetImageRecovery(projectId,assetId,accountId);
   if(!taskId||read()?.taskId!==taskId)return false;
   let info;
-  try { info=await api.generationRefresh({id:taskId,projectId,assetId,inspectOnly:true}); }
+  try { info=await api.generationRefresh({id:taskId,projectId,assetId,...(live?{assetRecovery:true}:{inspectOnly:true})}); }
   catch(error) {
     const current=read();
     if(current?.taskId!==taskId||current.filePath)return false;
     remember(projectId,assetId,{...current,lastError:error.message},accountId);
     return true;
   }
+  if(live)return !!reconcileLibTVAssetReceipt(info||{},accountId);
   const current=read();
   if(!info||current?.taskId!==taskId||current.filePath)return false;
-  remember(projectId,assetId,{...current,channel:assetImageChannel({...info,id:undefined})||current.channel,provider:info.provider||current.provider,libtvCanvasUrl:officialCanvas(info.libtvCanvasUrl)||current.libtvCanvasUrl,remoteStatus:info.remoteStatus,lastError:info.warning||current.lastError},accountId);
+  remember(projectId,assetId,{...current,channel:assetImageChannel({...info,id:undefined})||current.channel,provider:info.provider||current.provider,libtvCanvasUrl:officialCanvas(info.libtvCanvasUrl)||current.libtvCanvasUrl,remoteStatus:info.remoteStatus,libtvIdleVerified:info.libtvIdleVerified,lastError:info.warning||current.lastError},accountId);
   return true;
 }
 export async function inspectBatchImageReceipts(api,projectId,assets,accountId,profile) {
@@ -64,6 +65,23 @@ export async function inspectBatchImageReceipts(api,projectId,assets,accountId,p
       return inspectAssetReceipt(api,projectId,asset.id,accountId,receipt.taskId);
     }));
   }
+}
+export function reconcileLibTVAssetReceipt(job,accountId){
+ const {projectId,assetId,id}=job;
+ if(job.provider!=='libtv'||!projectId||!assetId||String(job.referenceAccountId)!==String(accountId))return null;
+ const receipt=readAssetImageRecovery(projectId,assetId,accountId);
+ if(receipt?.taskId!==id)return null;
+ if(job.status==='failed'){
+  remember(projectId,noticeAsset(assetId),{message:job.error,failed:true,libtvCanvasUrl:officialCanvas(job.libtvCanvasUrl)},accountId);
+  clearAssetImageRecovery(projectId,assetId,accountId);
+  return {failed:true};
+ }
+ const updated={...receipt,provider:'libtv',remoteStatus:job.remoteStatus,libtvIdleVerified:job.libtvIdleVerified,progress:job.libtvProgress,
+  libtvCanvasUrl:officialCanvas(job.libtvCanvasUrl)||receipt.libtvCanvasUrl,lastError:job.warning||job.error||'',
+  ...(job.status==='success'&&job.filePath?{filePath:job.filePath}:{})};
+ remember(projectId,assetId,updated,accountId);
+ if(job.watermarkNotice)remember(projectId,noticeAsset(assetId),{message:job.watermarkNotice,provider:'libtv'},accountId);
+ return updated;
 }
 export function recordAssetSaveFailure(projectId,assetId,accountId,error) {
   const current=readAssetImageRecovery(projectId,assetId,accountId);
@@ -150,7 +168,7 @@ export async function requestAssetImage(api, projectId, assetId, payload, {recov
       ...source,provider:source?.provider||reported?.provider,profileId:source?.profileId||reported?.profileId,
       libtvSlotId:reported?.libtvSlotId||source?.libtvSlotId,libtvIdentity:reported?.libtvIdentity||source?.libtvIdentity,
     }:undefined);
-    const context={channel,...(libtv?{provider:'libtv',libtvCanvasUrl:officialCanvas(task?.libtvCanvasUrl||result?.libtvCanvasUrl||receipt?.libtvCanvasUrl),
+    const context={channel,...(libtv?{provider:'libtv',libtvIdleVerified:reported?.libtvIdleVerified,libtvCanvasUrl:officialCanvas(task?.libtvCanvasUrl||result?.libtvCanvasUrl||receipt?.libtvCanvasUrl),
       remoteStatus:task?.remoteStatus||result?.remoteStatus||receipt?.remoteStatus}:{})};
     if((task||receipt?.taskId)&&result?.status==='failed'){
       const message=result.error||'原任务已确认失败，可以重新生成';
@@ -161,7 +179,7 @@ export async function requestAssetImage(api, projectId, assetId, payload, {recov
     if(task||(receipt?.taskId&&result?.status!=='success')){
       const message=result?.warning||result?.error||'原任务尚未完成，刷新会继续查询原结果，不会重新生成';
       remember(projectId,assetId,{taskId:task?.id||receipt.taskId,reason:task?.provider||receipt?.reason||'generation',...context,lastError:message},accountId);
-      throw Object.assign(Error(message),{remoteStatus:context.remoteStatus,libtvCanvasUrl:context.libtvCanvasUrl});
+      throw Object.assign(Error(message),{remoteStatus:context.remoteStatus,libtvIdleVerified:context.libtvIdleVerified,libtvCanvasUrl:context.libtvCanvasUrl,libtvTaskId:task?.id||receipt?.taskId});
     }
     if (result?.pendingDownload) {
       const {id,reason,httpStatus,upstreamCode,imageVerified}=result.pendingDownload;
@@ -169,7 +187,7 @@ export async function requestAssetImage(api, projectId, assetId, payload, {recov
       throw new Error(result.error || '接口已返回结果，原图尚未取回；可重试下载，不会重新生图');
     }
     if (result?.filePath) {
-      remember(projectId,assetId,{filePath:result.filePath,...context},accountId);
+      remember(projectId,assetId,{filePath:result.filePath,...(libtv&&(result.id||receipt?.taskId)?{taskId:result.id||receipt?.taskId}:{}),...context},accountId);
       if(libtv&&result.watermarkNotice)remember(projectId,noticeAsset(assetId),{...context,message:result.watermarkNotice},accountId);
     }
     return result;

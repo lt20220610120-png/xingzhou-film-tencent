@@ -221,7 +221,7 @@ test('remote queue and canvas-only modes keep tracking without restarting',async
 
  const canvas=originalNodeFixture(t,'video'),other=canvas.open(),prepared=await canvas.submit(other,'canvas');
  assert.equal(prepared.remoteStatus,'awaiting-canvas');
- assert.equal((await other.refresh({id:prepared.id,accountId:'owner',manual:true,startOriginal:true})).remoteStatus,'awaiting-canvas');
+ assert.equal((await other.refresh({id:prepared.id,accountId:'owner',manual:true})).remoteStatus,'awaiting-canvas');
  assert.equal(canvas.calls.start.length,0);
 });
 test('a stop or account change before original-node dispatch prevents all paid retries',async t=>{
@@ -230,4 +230,20 @@ test('a stop or account change before original-node dispatch prevents all paid r
  await assert.rejects(manager.waitForCompletion(job.id),/账号已切换/);
  assert.equal(calls.start.length,1);
  assert.equal(manager.list()[0].remoteStatus,'awaiting-confirmation');
+});
+
+test('official result publication may take longer than 5.5 seconds and always rechecks the same original node before retry',async t=>{
+ const root=isolated(t),sequence=[],started=Date.now();
+ let calls=0;
+ const result=await receipt(root,async args=>{
+  sequence.push('download');
+  assert.equal(args[args.indexOf('-n')+1],'node');
+  assert.equal(args[args.indexOf('-p')+1],'project');
+  assert.equal(args[args.indexOf('--watermark')+1],'true');
+  if(++calls<3)throw downloadDiagnostic('水印接口未返回可下载地址');
+  fs.writeFileSync(path.join(args.at(-1),'output.png'),image);
+ },{retryDelays:[2500,3100],recheck:async()=>{sequence.push('query');}});
+ assert.ok(Date.now()-started>=5500);
+ assert.deepEqual(sequence,['download','query','download','query','download']);
+ assert.ok(result.watermarkNotice);
 });

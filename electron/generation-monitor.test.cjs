@@ -22,3 +22,29 @@ test('independent monitor polls own original tasks concurrently and never submit
  const first=m.pump();await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['slow','ready']);await m.pump();assert.equal(calls.filter(i=>i==='slow').length,1);release();await first;assert(!calls.includes('unknown'));assert(!calls.includes('failed'));assert(!calls.includes('other'));
 });
 test('monitor retries read failures with cooldown and rejects changed provider and inactive owner',async()=>{let now=100000,calls=0,owner='owner';const tasks=[{id:'a',kind:'video',status:'downloading',url:'https://cdn.invalid/a',profileId:'v',endpoint:'https://old.invalid',referenceAccountId:'owner'}],profiles=[{id:'v',endpoint:'https://changed.invalid'}];const m=createGenerationMonitor({authorize:async()=>owner?{id:owner}:null,jobs:()=>({list:()=>tasks,refresh:async()=>{calls++;throw Error('network');}}),getProfiles:async()=>profiles,now:()=>now});await m.pump();assert.equal(calls,0);profiles[0].endpoint='https://old.invalid';await m.pump();assert.equal(calls,1);await m.pump();assert.equal(calls,1);now+=31000;await m.pump();assert.equal(calls,2);owner='';now+=31000;await m.pump();assert.equal(calls,2);});
+
+test('LibTV monitors pending and manual-canvas original nodes with staggered idle backoff and no write authorization',async()=>{
+ const {libtvPollAt}=require('./generation-monitor.cjs');
+ const hour=3600000;
+ let now=100*hour;
+ const tasks=[
+  {id:'awaiting',kind:'image',status:'uncertain',remoteStatus:'awaiting-confirmation'},
+  {id:'canvas',kind:'video',status:'submitted',remoteStatus:'awaiting-canvas'},
+  {id:'sleeping',kind:'image',status:'downloading',libtvLastChangeAt:now-25*hour,libtvLastQueryAt:now-hour},
+ ].map(row=>({provider:'libtv',libtvProjectId:'project',libtvNodeId:row.id,referenceAccountId:'owner',...row}));
+ assert.equal(libtvPollAt(tasks[2],now),Infinity);
+ const reads=[];
+ const monitor=createGenerationMonitor({jobs:()=>({list:()=>tasks,refresh:async options=>{
+  assert.equal(options.startOriginal,undefined);
+  const row=tasks.find(j=>j.id===options.id);
+  row.libtvLastQueryAt=now;reads.push(row.id);return row;
+ }}),getProfiles:()=>assert.fail('LibTV does not use other providers’ settings'),authorize:async()=>({id:'owner'}),now:()=>now});
+ await monitor.pump();
+ assert.deepEqual(reads,['awaiting','canvas']);
+ await monitor.pump();
+ assert.equal(reads.length,2);
+ tasks[2].libtvWakeAt=now;
+ await monitor.pump();
+ assert.equal(reads.at(-1),'sleeping');
+ assert.equal(libtvPollAt({...tasks[2],libtvWakeAt:now-15*60*1000},now),now+30000);
+});

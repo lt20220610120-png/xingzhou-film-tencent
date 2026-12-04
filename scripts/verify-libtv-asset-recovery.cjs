@@ -9,6 +9,7 @@ const {createGenerationJobs}=require('../electron/generation-jobs.cjs');
 const {createLibTVService}=require('../electron/libtv-service.cjs');
 const {verifyReceipt}=require('../electron/libtv-asset-recovery.cjs');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-recover-libtv-'));
+const automatic=process.argv.includes('--automatic');
 const account={id:'wave-three-isolated',username:'qa',isProducer:true};
 app.setPath('userData',root);
 app.setPath('sessionData',root);
@@ -32,11 +33,17 @@ app.whenReady().then(async()=>{
   const syntheticCredential=JSON.stringify({fixture:'synthetic-slot-credential'});
   fs.writeFileSync(path.join(legacy,'credentials.enc'),safeStorage.encryptString(syntheticCredential));
   const png=nativeImage.createFromBitmap(Buffer.alloc(4*3*4,255),{width:4,height:3}).toPNG();
-  let downloads=0,paid=0,saveAttempts=0;
+  let downloads=0,paid=0,saveAttempts=0,remote='idle',reads=0;
   const runCLI=async(args)=>{
    if(args.includes('--run')){paid++;throw Error('隔离环境不允许生成');}
    if(args[0]==='account')return {user:{uuid:'test-libtv',nickname:'测试账号'},activeAccount:{accountId:1},teamId:0};
-   if(args[0]==='node')return {nodeKey:'node',data:{url:['https://cdn.example.test/original.png']}};
+   if(args[0]==='node'){
+    reads++;
+    const url=!automatic||remote==='done'?['https://cdn.example.test/original.png']:[];
+    const status=({queued:0,running:1,done:2})[remote];
+    return {nodeKey:'node',nodeType:'image',data:{url,params:{},...(automatic&&status!==undefined?{taskInfo:{
+     status,taskId:'already-submitted',loading:status!==2,progressPercent:status===1?46:status===0?1:100}}:{})}};
+   }
    assert.equal(args[0],'download');
    assert.ok(args.includes('--watermark'));
    const output=args[args.indexOf('-o')+1];
@@ -47,12 +54,13 @@ app.whenReady().then(async()=>{
   connector=createLibTVService({root:path.join(root,'connector'),safeStorage,ensureBinary:async()=>'/mock/libtv',runCLI});
   const info=await connector.status(account.id);
   assert.ok(info.identity);
-  const receipt={id:'synthetic-recovery',provider:'libtv',status:'downloading',kind:'image',libtvOwnerKey:ownerKey,libtvIdentity:info.identity,libtvNodeId:'node',libtvProjectId:'original',libtvCanvasUrl:'https://www.liblib.tv/canvas?projectId=original',projectId:store.id,assetId:asset.id};
+  const receipt={id:'synthetic-recovery',provider:'libtv',status:automatic?'uncertain':'downloading',...(automatic?{referenceAccountId:account.id,remoteStatus:'awaiting-confirmation',libtvKnownUnsent:true}:{}),kind:'image',libtvOwnerKey:ownerKey,libtvIdentity:info.identity,libtvNodeId:'node',libtvProjectId:'original',libtvCanvasUrl:'https://www.liblib.tv/canvas?projectId=original',projectId:store.id,assetId:asset.id};
   fs.writeFileSync(path.join(root,'generation-jobs.json'),JSON.stringify([receipt]));
-  const jobs=createGenerationJobs(root,{libtvService:connector});
+  const jobs=createGenerationJobs(root,{libtvService:connector,onLibTVUpdate:row=>{if(automatic&&win)win.webContents.send('fixture-libtv-result',row);}});
   ipcMain.handle('fixture-state',()=>receipt);
   ipcMain.handle('fixture-call',async(_,method,p)=>{
    if(['listProjects','getProject','listAssets','listMedia'].includes(method))return local[method](p);
+   if(method==='generationList')return jobs.list();
    if(method==='refresh'){
     const job=jobs.list()[0];
     await verifyReceipt({manager:jobs,service:connector,job,owner:account.id,payload:p,checkProject:async(id,a)=>assert.ok((await local.listAssets({projectId:id})).some(row=>row.id===a))});
@@ -60,11 +68,11 @@ app.whenReady().then(async()=>{
     return jobs.refresh({id:receipt.id,accountId:account.id,manual:true});
    }
    assert.equal(method,'attach');saveAttempts++;
-   if(saveAttempts===1)throw Error('模拟断线，保存失败');
+   if(!automatic&&saveAttempts===1)throw Error('模拟断线，保存失败');
    return local.attachGeneratedAssetImage(p);
   });
   const preload=path.join(root,'preload.cjs');
-  fs.writeFileSync(preload,"const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('receiptFixture',{state:()=>ipcRenderer.invoke('fixture-state'),call:(m,p)=>ipcRenderer.invoke('fixture-call',m,p)});");
+  fs.writeFileSync(preload,"const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('receiptFixture',{state:()=>ipcRenderer.invoke('fixture-state'),call:(m,p)=>ipcRenderer.invoke('fixture-call',m,p),onResult:fn=>{const listener=(_,data)=>fn(data);ipcRenderer.on('fixture-libtv-result',listener);return()=>ipcRenderer.removeListener('fixture-libtv-result',listener);}});");
   win=new BrowserWindow({show:false,width:1280,height:900,webPreferences:{preload,backgroundThrottling:false}});
   const external=[];
   win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},({url},cb)=>{if(!url.startsWith(base))external.push(url);cb({cancel:!url.startsWith(base)});});
@@ -76,15 +84,28 @@ app.whenReady().then(async()=>{
   const run=js=>win.webContents.executeJavaScript(js,true);
   const wait=async js=>{for(let i=0;i<150;i++){const ok=await run(js);if(ok)return ok;await pause(60);}throw Error('等待超时 '+js+' '+(await run('document.body.innerText')).slice(-700));};
   const click=(label,sel='button')=>wait('(()=>{const b=[...document.querySelectorAll('+JSON.stringify(sel)+')].find(b=>!b.disabled&&b.getClientRects().length&&b.textContent.trim()==='+JSON.stringify(label)+');if(!b)return false;b.click();return true})()');
-  await win.loadURL(base+'scripts/fixtures/wave-three-ui.html?libtv-recovery');
+  await win.loadURL(base+'scripts/fixtures/wave-three-ui.html?libtv-recovery'+(automatic?'&automatic':''));
   await click('项目协作','#app-sidebar button');
   await wait("!!document.querySelector('.collab-rail,.collab-hub')");
   if(!await run("!!document.querySelector('.collab-rail')"))await click('进入项目','.collab-hub button');
   await click('资产','.collab-rail button');
+  if(automatic){
+   let clock=Date.now();
+   const monitor=require('../electron/generation-monitor.cjs').createGenerationMonitor({jobs:()=>jobs,
+    authorize:async()=>account,getProfiles:async()=>[],now:()=>clock});
+   for(const [stage,label] of [['queued','官网排队中'],['running','官网生成中'],['done','']]){
+    remote=stage;clock+=10000;
+    const before=reads;
+    await monitor.pump();
+    assert.ok(reads>before,'巡检必须实际查询官网模拟节点');
+    if(label)await wait("document.querySelector('.image-recovery-panel')?.innerText.includes("+JSON.stringify(label)+")");
+   }
+  }else{
   await click('查询原任务');
   await wait("document.querySelector('.image-recovery-panel')?.innerText.includes('原图等待保存')");
   assert.equal(downloads,1);
   await click('继续保存图片');
+  }
   await wait("!![...document.querySelectorAll('.collab-asset-image-button img')].find(img=>img.complete&&img.naturalWidth===4&&img.naturalHeight===3)");
   for(const width of [1280,1600,1920]){
    win.setContentSize(width,900);await wait('innerWidth==='+width);
@@ -96,13 +117,13 @@ app.whenReady().then(async()=>{
   const job=jobs.list()[0];
   await Promise.all([1,2].map(()=>local.attachGeneratedAssetImage({projectId:store.id,assetId:asset.id,filePath:job.filePath,accountId:account.id})));
   assert.equal((await local.listAssets({projectId:store.id}))[0].images.length,1);
-  assert.deepEqual([downloads,saveAttempts,paid],[1,2,0]);assert.deepEqual(external,[]);
+  assert.deepEqual([downloads,saveAttempts,paid],[1,automatic?1:2,0]);assert.deepEqual(external,[]);
   assert.equal(job.referenceAccountId,account.id);
   assert.equal(fs.existsSync(path.join(legacy,'credentials.json')),false);
   const sealed=fs.readFileSync(path.join(legacy,'credentials.enc'));
   assert.equal(sealed.includes('synthetic-slot-credential'),false);
   assert.equal(safeStorage.decryptString(sealed),syntheticCredential);
-  console.log(JSON.stringify({widths:[1280,1600,1920],downloads,saveAttempts,paid,images:1,pixels:[4,3],legacyClaim:true,systemEncryption:true}));
+  console.log(JSON.stringify({widths:[1280,1600,1920],downloads,saveAttempts,paid,images:1,pixels:[4,3],legacyClaim:!automatic,automatic,systemEncryption:true}));
  }catch(e){exitCode=1;console.error(e);}
  finally{win?.destroy();await connector?.close();await server?.close();app.exit(exitCode);}
 });

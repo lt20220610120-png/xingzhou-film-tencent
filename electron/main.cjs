@@ -782,7 +782,15 @@ async function authorizeLibTVRestart(job,{signal,manual,directory}) {
  guard();
  return ()=>{guard();checkBatch?.();};
 }
-const generationManagers=createGenerationManagers({beforeSubmit:()=>licenseClient.requireActive(),beforeLibTVRestart:authorizeLibTVRestart,beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
+function broadcastLibTVResult(job,dir){
+ const contents=mainWindow?.webContents;
+ if(!contents||contents.isDestroyed()||directoryMigration||path.resolve(dir)!==path.resolve(mediaDir())||
+    String(job.referenceAccountId)!==String(readCloudSession()?.account?.id||''))return;
+ const {id,projectId,assetId,kind,status,remoteStatus,libtvProgress,libtvIdleVerified,warning,error,filePath,libtvCanvasUrl,watermarkNotice,episode}=job;
+ contents.send('libtv-result-changed',{id,projectId,assetId,kind,status,remoteStatus,libtvProgress,libtvIdleVerified,
+  warning,error,filePath,libtvCanvasUrl,watermarkNotice,episode,provider:'libtv',referenceAccountId:job.referenceAccountId});
+}
+const generationManagers=createGenerationManagers({onLibTVUpdate:broadcastLibTVResult,beforeSubmit:()=>licenseClient.requireActive(),beforeLibTVRestart:authorizeLibTVRestart,beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
 const jobs=()=>generationManagers(mediaDir());
 async function manageGenerationReferences(action,payload={}){
  const session=readCloudSession();if(!session?.token||!session.account?.id)throw Error('请先登录行舟账号');

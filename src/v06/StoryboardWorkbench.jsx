@@ -295,6 +295,7 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
    return m||[];
   }catch(e){if(current())setError(e.message||'素材读取失败，请重试');}
  },{scope:JSON.stringify([accountId,project.id]),delay:8000});
+ useEffect(()=>api.onLibTVResult?.(row=>{if(row.kind==='video'&&row.projectId===project.id&&String(row.referenceAccountId)===String(accountId))void updateMedia({afterCurrent:true});}),[api,project.id,accountId,updateMedia]);
  const loadMedia=()=>updateMedia({afterCurrent:true});
  const videosByShot=useMemo(()=>{
   const index=new Map();

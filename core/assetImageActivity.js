@@ -69,7 +69,7 @@ export function assetImageActivity(projectId, accountId) {
     onProgress:progress=>update(progress),
     onResult:result=>{
      if(result.status==='fulfilled'&&!revoked)onAttached?.(result.asset,result.value);
-     if(result.status==='rejected')update({failures:[...batch.status.failures,{name:result.asset.name,error:result.reason?.message||'图片处理失败',asset:result.asset,remoteStatus:result.reason?.remoteStatus,libtvCanvasUrl:result.reason?.libtvCanvasUrl}]});
+     if(result.status==='rejected')update({failures:[...batch.status.failures,{name:result.asset.name,error:result.reason?.message||'图片处理失败',asset:result.asset,remoteStatus:result.reason?.remoteStatus,libtvCanvasUrl:result.reason?.libtvCanvasUrl,libtvIdleVerified:result.reason?.libtvIdleVerified,libtvTaskId:result.reason?.libtvTaskId}]});
      claims.get(result.asset.id)(result);
      claims.delete(result.asset.id);
      setIds(new Set(idsRef.current));
@@ -81,10 +81,10 @@ export function assetImageActivity(projectId, accountId) {
    setIds(new Set(idsRef.current));refreshBatches();
    return batch.work;
   },
-  recoveredOriginal(id){
+  recoveredOriginal(id,taskId){
    for(const batch of batches.values()){
     const before=batch.status.failures;
-    const failures=before.filter(row=>row.asset.id!==id||row.remoteStatus!=='awaiting-confirmation');
+    const failures=before.filter(row=>row.asset.id!==id||(taskId?row.libtvTaskId!==taskId:!row.libtvTaskId&&row.remoteStatus!=='awaiting-confirmation'));
     if(before.length!==failures.length)batch.status={...batch.status,failures,failed:failures.length};
    }
    refreshBatches();

@@ -24,6 +24,7 @@ export function GenerationWorkspace({state,api,setState,getState,saveLocal,accou
    try {const rows=await api.generationList({domain:'generation'});if(current()){setTasks((rows||[]).filter(isGenerationWorkspaceJob));setError('');}}
    catch (cause) {if(current())setError(cause.message);}
  },{scope:account?.id,delay:4000});
+ useEffect(()=>api.onLibTVResult?.(row=>{if(!row.projectId&&String(row.referenceAccountId)===String(account?.id))void load({afterCurrent:true});}),[api,account?.id,load]);
  useEffect(()=>{if(!active)setSettings(false);},[active]);
  const change=useCallback(value=>setDrafts(current=>{const next={...current,[kind]:value};queueDraft(draftKey,next);return next;}),[kind,draftKey]);
  const submit=useCallback(async input=>{await api.generationSubmit(input);await load({afterCurrent:true});},[api,load]);

@@ -86,6 +86,7 @@ test('a paid LibTV network failure only queries the original node during recover
  const service={
   prepare:async()=>{prepares++;return {jobId:'original',libtvNodeId:'original',libtvProjectId:'canvas'};},
   run:async(_account,_task,{beforeRun})=>{beforeRun();runs++;throw Object.assign(Error('模拟提交连接重置'),{code:'LIBTV_NETWORK',networkCode:'ECONNRESET'});},
+  download:async(_account,job)=>{assert.equal(job.libtvNodeId,'original');return {filePath:path.join(directory,'official.mp4')};},
   query:async(_account,job)=>{reads++;assert.equal(job.libtvNodeId,'original');return reads===1?{}:{data:{url:['https://cdn.example.invalid/result.mp4']}};},
  };
  const jobs=createGenerationJobs(directory,{libtvService:service});
@@ -116,4 +117,48 @@ test('canvas-only submissions never run a node and recover its manually generate
   state='done';assert.equal((await refresh()).status,'success');
   assert.equal(downloads,1);assert.equal(runs,0);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('read-only refresh never starts a verified idle node, follows website transitions and downloads by node',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-follow-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const updates=[];
+ fs.writeFileSync(path.join(dir,'generation-jobs.json'),JSON.stringify([{id:'job',provider:'libtv',kind:'image',status:'uncertain',
+  remoteStatus:'awaiting-confirmation',libtvNodeId:'n',libtvProjectId:'p',libtvKnownUnsent:true}]));
+ let remote,downloads=0;
+ const jobs=createGenerationJobs(dir,{onLibTVUpdate:job=>updates.push(job.status+':'+job.remoteStatus),libtvService:{
+  query:async(_user,job)=>{assert.equal(job.libtvNodeId,'n');return {nodeKey:'n',nodeType:'image',data:{params:{},url:[],...remote}};},
+  run:async()=>assert.fail('a query must never start generation'),
+  async download(){if(!downloads++)throw Object.assign(Error('等待水印服务'),{code:'LIBTV_RESULT_PENDING'});return {filePath:path.join(dir,'verified.png')};}
+ }});
+ const read=()=>jobs.refresh({id:'job',accountId:'fixture',manual:true});
+ assert.equal((await read()).libtvIdleVerified,true);
+ remote={taskInfo:{taskId:'original',status:0,loading:true,progressPercent:1}};
+ assert.equal((await read()).remoteStatus,'queued');
+ remote.taskInfo={taskId:'original',status:1,loading:true,progressPercent:35};
+ assert.equal((await read()).libtvProgress,35);
+ remote.taskInfo={taskId:'original',status:2,loading:false,progressPercent:100};
+ const waiting=await read();
+ assert.equal(waiting.status,'downloading');assert.match(waiting.warning,/官网已完成/);
+ assert.equal((await read()).status,'success');
+ assert.equal(downloads,2);
+ assert.ok(updates.includes('success:success'));
+});
+
+test('a lost first read after node creation keeps the receipt for the zero-charge monitor',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-created-proof-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const jobs=createGenerationJobs(dir,{libtvService:{
+  prepare:async(_owner,input)=>{
+   input.onNodeCreated({libtvNodeId:'original',libtvProjectId:'canvas'});
+   throw Error('模拟建点后首次读取断线');
+  },
+  async run(){assert.fail('failed first read cannot start generation');},
+  async query(){return {nodeKey:'original',nodeType:'video',data:{params:{}}};}
+ }});
+ const receipt=await jobs.submit(input);
+ assert.equal(receipt.libtvNodeId,'original');
+ assert.equal(receipt.libtvKnownUnsent,true);
+ assert.equal(receipt.remoteStatus,'awaiting-confirmation');
+ assert.equal((await jobs.refresh({id:receipt.id,accountId:'fixture',manual:true})).libtvIdleVerified,true);
 });

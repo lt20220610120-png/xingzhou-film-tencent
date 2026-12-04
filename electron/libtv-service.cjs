@@ -142,7 +142,12 @@ function spawnCLI(binary,args,{configDir,cwd,cacheDir,authToken,onStderr,signal,
   if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
   child.stdout.on('data',b=>{stdout+=b.toString('utf8');if(stdout.length>32*1024*1024){oversize=true;child.kill();}});
   child.stderr.on('data',b=>{const chunk=b.toString('utf8');errorText=(errorText+chunk).slice(-16000);onStderr?.(chunk);});
-  child.on('error',()=>reject(Error('LibTV 连接器无法启动，请重新安装连接器')));
+  child.on('error',error=>{
+   if(['EAGAIN','EBUSY'].includes(error.code)){
+    return reject(Object.assign(networkFailure('FETCH_FAILED'),{launchNotSent:args.includes('--run')}));
+   }
+   reject(Error('LibTV 连接器无法启动，请重新安装连接器'));
+  });
   child.on('close',code=>{children.delete(child);signal?.removeEventListener('abort',abort);
    if(signal?.aborted)return reject(Error('本地等待已停止，官方任务可能仍在运行；请查询原画布，不要重复生成'));
    if(oversize)return reject(Error('LibTV 原画布节点响应超过读取大小限制'));
@@ -225,7 +230,7 @@ async function processReferencePhase(entries,signal,abort,withReferenceSlot,work
  if(signal.aborted)throw stopped();
 }
 function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,fetchFn=fetch,readReference,network,clock=Date.now,onCredentialError=()=>{},
- loginTimeout=180_000,readAttemptTimeout=READ_ATTEMPT_TIMEOUT,queryAttemptTimeout=60_000,downloadAttemptTimeout=120_000,validateDownloadMedia,retryDelays=PREPARE_RETRY_DELAYS}={}){
+ loginTimeout=180_000,readAttemptTimeout=READ_ATTEMPT_TIMEOUT,queryAttemptTimeout=60_000,downloadAttemptTimeout=120_000,validateDownloadMedia,retryDelays=PREPARE_RETRY_DELAYS,resultRetryDelays=runCLI?retryDelays:[2500,6000,12000,20000,30000]}={}){
  const networkSettingsFile=path.join(root,'network-settings.json');
  let settings={mode:'system',proxyUrl:''};
  try{settings=normalizeLibTVNetworkOptions(JSON.parse(fs.readFileSync(networkSettingsFile,'utf8')));}catch{}
@@ -297,6 +302,12 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    }
   }
  }
+ const commandGate=require('./libtv-command-gate.cjs').createLibTVCommandGate({spacing:runCLI?0:140});
+ const launchKey=(id,task)=>JSON.stringify([id,task.libtvProjectId,task.libtvNodeId]);
+ function gatedCommand(id,args,options){
+  const action=args.includes('--run')?'launch':['upload','download'].includes(args[0])?'transfer':'read';
+  return commandGate.run(action,options.launchKey,options.signal,()=>commandOnce(id,args,options));
+ }
  function refreshMetadata(id,signal,read){
   const scope=session(id);
   if(changingNetwork||scope.pendingLogin||scope.switching)throw Error('LibTV 账号或网络模式正在切换，请稍后重试');
@@ -314,7 +325,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
   const upload=args[0]==='upload';
   request.allowFallback=readOnly||upload||args[0]==='download'||['node','project'].includes(args[0])&&args[1]==='create';
   // Only reads and reference uploads can be replayed after a CLI request.
-  if(!readOnly&&!upload)return commandOnce(id,args,request);
+  if(!readOnly&&!upload)return gatedCommand(id,args,request);
   const readMetadata=['model','account'].includes(args[0]);
   const run=()=>retryCommand(id,args,request,signal,upload);
   return readMetadata?withMetadataSlot(signal,run):run();
@@ -328,7 +339,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    for(let attempt=0;;attempt++){
     const perAttempt=upload?null:AbortSignal.timeout(largeCanvasRead?queryAttemptTimeout:readAttemptTimeout);
     const attemptOptions={...request,signal:operationSignal(budget,perAttempt),attemptDeadline:perAttempt};
-    try{return await commandOnce(id,args,attemptOptions);}
+    try{return await gatedCommand(id,args,attemptOptions);}
     catch(error){
      if(budget.aborted||!canRetry(error))throw error;
      if(attempt===retryDelays.length){
@@ -696,7 +707,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    testConnection:(owner,opts)=>testConnection(session(owner,opts),opts),
    cancelConnectionTest:(owner,opts)=>cancelConnectionTest(owner===undefined?undefined:session(owner,opts)),
    prepare:(owner,input)=>base.prepare(session(owner,input),input),
-   query:wrapTask('query'),download:wrapTask('download'),
+   query:wrapTask('query'),download:wrapTask('download'),acknowledgeLaunch(owner,task){base.acknowledgeLaunch(session(owner,task),task);},
    async run(owner,task,options){
     const scope=session(owner,task),order=Date.parse(task.createdAt)||clock();
     try{
@@ -850,8 +861,11 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
     for(const key of ids)args.push('--left',key);
     const created=await command(id,args,{signal}),nodeId=created.nodeKey||created.newNodeKey;
     if(typeof nodeId!=='string'||!nodeId)throw Error('LibTV 节点创建未确认，未提交生成');
+    const task={...pinned(scope,info),libtvProjectId:projectId,libtvProjectName:project.name,libtvNodeId:nodeId,
+     libtvCanvasUrl:taskUrl({libtvProjectId:projectId}),libtvInitialUrls:libtvResultURLs(created,nodeId),jobId:nodeId};
+    input.onNodeCreated?.(task);
     const baseline=await command(id,['node',nodeId,'-p',projectId],{signal});
-    return {...pinned(scope,info),libtvProjectId:projectId,libtvProjectName:project.name,libtvNodeId:nodeId,libtvCanvasUrl:taskUrl({libtvProjectId:projectId}),libtvInitialUrls:libtvResultURLs(baseline),jobId:nodeId};
+    return {...task,libtvInitialUrls:libtvResultURLs(baseline,nodeId)};
    }catch(error){
     if(deadline.aborted&&!active.aborted)throw Object.assign(Error('LibTV 准备超时，未提交生成。请检查网络和参考素材后重试'),{beforeSubmission:true});
     if(signal.aborted&&!error?.beforeSubmission)throw Object.assign(stopped(),{beforeSubmission:true});
@@ -870,7 +884,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    try{
     if(changingNetwork||s.pendingLogin||s.switching)throw Error('LibTV 账号或网络模式正在切换，请稍后重试');
     await authorizeTask(id,task,signal);
-    return await command(id,['node',task.libtvNodeId,'-p',task.libtvProjectId,'--run'],{signal,beforeRun(){
+    return await command(id,['node',task.libtvNodeId,'-p',task.libtvProjectId,'--run'],{signal,launchKey:launchKey(id,task),beforeRun(){
      beforeRun?.();
      launched=true;
     }});
@@ -880,6 +894,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    }finally{s.runs--;}
   },
   query,
+  acknowledgeLaunch(id,task){commandGate.acknowledge(launchKey(id,task));},
   async download(id,task,destDir,{signal:external}={}){
    const signal=operationSignal(lifetime.signal,external);
    signal.throwIfAborted();
@@ -890,7 +905,8 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
     const info=await authorizeTask(id,task,signal);
     scope.downloadWatermarks??=new Map();
     return await downloadResult({
-     task,destDir,signal,retryDelays,attemptTimeout:downloadAttemptTimeout,validate:validateDownloadMedia,
+     task,destDir,signal,retryDelays:resultRetryDelays,attemptTimeout:downloadAttemptTimeout,validate:validateDownloadMedia,
+     recheck:()=>query(id,task,{signal}),
      preferredWatermark:scope.downloadWatermarks.get(info.identity),
      onWatermarkConfirmed:value=>scope.downloadWatermarks.set(info.identity,value),
      async command(args,options){

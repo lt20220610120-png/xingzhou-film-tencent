@@ -1,3 +1,4 @@
+import {refreshLibTVResults} from './libtvResultRefresh.js';
 import {ustoriMigrationUrl,LEGACY_USTORI_MESSAGE} from '../../core/likeConnector.js';
 import React, { useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { RefreshCw, Download, Copy, Film, Trash2, ChevronDown, ExternalLink, CircleAlert, CloudUpload } from 'lucide-react';
@@ -31,6 +32,14 @@ function storageSize(bytes = 0) {
 export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, onDeleteMany, onClear, compact=tasks.every(t=>t.kind==='video'),square=false,inline=false,headerAction,feedback,onShare,selectedKeys,onSelect,latestId,deleteScope,canStartOriginal=true }) {
   const active=useWorkspaceActive();
   const [preview, setPreview] = useState(null), [error, setError] = useState('');
+  const [checking,setChecking]=useState(false);
+  const checkedOnOpen=useRef(false);
+  useEffect(()=>{
+   if(!active){checkedOnOpen.current=false;return;}
+   if(!tasks.length||checkedOnOpen.current)return;
+   checkedOnOpen.current=true;
+   void refreshLibTVResults(api,tasks,{sleepingOnly:true}).catch(()=>{});
+  },[active,api,tasks]);
   const [cleanup, setCleanup] = useState(null), [busy, setBusy] = useState(false), [notice, setNotice] = useState('');
   const [menuOpen,setMenuOpen]=useState(false),menu=useRef(null),trigger=useRef(null);
   const deleting=useRef(false);
@@ -93,7 +102,7 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
   return <section className={`generation-results generation-results-refined${compact?' generation-results-compact':''}${square?' generation-results-square':''}${inline?' generation-results-storyboard':''}`}>
     <header><div><h3>生成结果 <small>{tasks.length}</small></h3></div>
       <div className="generation-result-actions">
-        <button className="secondary" disabled={busy} onClick={async () => { setError(''); try { await onRefresh(); } catch (cause) { setError(cause.message); } }}><RefreshCw size={15}/>刷新结果</button>
+        <button className="secondary" disabled={busy||checking} aria-busy={checking} onClick={async () => { setError('');setChecking(true);try { await refreshLibTVResults(api,tasks); } catch (cause) { setError(cause.message); } finally { try{await onRefresh();}catch(cause){setError(cause.message);}finally{setChecking(false);} } }}><RefreshCw size={15}/>{checking?'核验中…':'刷新结果'}</button>
         {headerAction}
         {(onClear||onDeleteMany)&&selected.length>0&&<button className="danger" disabled={busy} onClick={()=>askClear(selected,'删除所选生成记录',selected.some(task=>!clearable(task)))}><Trash2 size={15}/>删除所选（{selected.length}）</button>}
         {(onClear||onDeleteMany)&&<button className="danger" disabled={busy||!tasks.length} onClick={()=>askClear(tasks,'删除全部生成记录',true)}><Trash2 size={15}/>删除全部</button>}
@@ -115,11 +124,11 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
       <p className="generation-result-prompt" title={task.importedFilename||task.originalPrompt||task.prompt}>{task.importedFilename||task.originalPrompt||task.prompt}</p>
       {!square&&<><small>{models.find(model => model.id === task.model)?.name || task.model}</small>
       {task.jobId && <small title={task.jobId}>任务 {task.jobId}</small>}
-      {task.checkedAt&&<small>最近检测 {new Date(task.checkedAt).toLocaleTimeString('zh-CN',{hour12:false})}{task.status==='success'?' · 结果已就绪':''}</small>}
+      {Number.isFinite(task.libtvProgress)&&task.remoteStatus==='running'&&<small>{task.libtvProgress}%</small>}{task.checkedAt&&<small>最近检测 {new Date(task.checkedAt).toLocaleTimeString('zh-CN',{hour12:false})}{task.status==='success'?' · 结果已就绪':''}</small>}
       {(task.error || task.warning) && <details className="generation-result-error"><summary>{task.status === 'failed' ? '查看失败原因' : '查看任务提示'}</summary><p>{task.error || task.warning}</p></details>}</>}
       <footer><div className="generation-card-actions">
         {task.likeCanvasUrl&&<button className="secondary" aria-label={ustoriMigrationUrl(task.likeCanvasUrl)?LEGACY_USTORI_MESSAGE:'UStori 原画布'} title={ustoriMigrationUrl(task.likeCanvasUrl)?LEGACY_USTORI_MESSAGE:'UStori 原画布'} onClick={()=>api.openExternal(ustoriMigrationUrl(task.likeCanvasUrl)||task.likeCanvasUrl)}>{square?<ExternalLink size={14}/>:ustoriMigrationUrl(task.likeCanvasUrl)?'迁移至 UStori':'UStori 原画布'}</button>}
-        {canStartOriginal&&task.remoteStatus==='awaiting-confirmation'&&<button className="secondary" disabled={busy} onClick={async()=>{
+        {canStartOriginal&&(task.libtvIdleVerified||task.libtvIdleVerified===undefined&&task.remoteStatus==='awaiting-confirmation')&&<button className="secondary" disabled={busy} onClick={async()=>{
           setBusy(true);setError('');
           try{await api.generationRefresh({id:task.id,startOriginal:true});await onRefresh?.();}
           catch(cause){setError(cause.message);}finally{setBusy(false);}
