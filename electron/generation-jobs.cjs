@@ -100,8 +100,10 @@ function createGenerationJobs(dir,options={}) {
     const exact=libtvNodes(raw,job.libtvNodeId).find(node=>node?.nodeKey===job.libtvNodeId);
     for(const node of libtvNodes(raw,job.libtvNodeId)){
       const info=node?.data?.taskInfo??node?.taskInfo, status=libtvStatus(node);
+      // LibTV reports loading for queued jobs as well as running jobs.
+      if(status==='0')return info?.taskId?'queued':'unknown';
+      if(['queued','pending','waiting'].includes(status))return 'queued';
       if(info?.loading===true||['1','running','processing','in_progress','generating'].includes(status))return 'running';
-      if(['queued','pending','waiting'].includes(status)||status==='0'&&info?.taskId)return 'queued';
       if(info?.taskId||libtvResultURLs(node,job.libtvNodeId).length)return 'unknown';
     }
     // CLI 1.2.0 returns the original node's data verbatim. A real

@@ -10,7 +10,13 @@ import { useWorkspaceActive } from '../components/WorkspacePresence.jsx';
 import './GenerationResults.css';
 
 const names = { submitting: '提交中', submitted: '排队 / 生成中', downloading: '已生成 · 下载中', success: '已成功', failed: '失败', uncertain: '待核对' };
-const resultStatus=task=>task.remoteStatus==='awaiting-confirmation'?'未启动 · 官网待确认':task.remoteStatus==='launching'?'正在核对启动':task.status==='submitted'&&task.remoteStatus==='awaiting-canvas'?'待在 LibTV 生成':names[task.status]||task.status;
+const libtvSubmittedNames={'awaiting-canvas':'待在 LibTV 生成',queued:'官网排队中',running:'官网生成中'};
+const resultStatus=task=>{
+ if(task.remoteStatus==='awaiting-confirmation')return '未启动 · 官网待确认';
+ if(task.remoteStatus==='launching')return '正在核对启动';
+ if(task.provider==='libtv'&&task.status==='submitted'&&libtvSubmittedNames[task.remoteStatus])return libtvSubmittedNames[task.remoteStatus];
+ return names[task.status]||task.status;
+};
 const clearable = task => ['success', 'failed', 'uncertain'].includes(task.status);
 const resultPageSize = 48;
 const cardKey=task=>task.localResult===undefined?task.id:videoResultKey(task);

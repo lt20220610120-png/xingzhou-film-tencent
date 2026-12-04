@@ -72,6 +72,8 @@ export function recordAssetSaveFailure(projectId,assetId,accountId,error) {
 export function assetImageRecoverySummary(pending) {
   if(pending?.lastError)return pending.lastError;
   if(pending?.filePath)return '原图已取回，等待保存到项目。';
+  if(pending?.remoteStatus==='queued')return '原节点已在官网排队。';
+  if(pending?.remoteStatus==='running')return '原节点已在官网生成。';
   if(pending?.taskId)return '已有生成任务，继续查询原任务不会重复提交。';
   const status=pending?.httpStatus?`（HTTP ${pending.httpStatus}）`:'';
   if(pending?.reason==='upstream'||pending?.reason==='expired')return `上游结果地址下载失败${status}，请重试或打开地址核对。`;

@@ -211,7 +211,7 @@ test('queries that cannot exclude a paid submit never restart LibTV',async t=>{
 });
 test('remote queue and canvas-only modes keep tracking without restarting',async t=>{
  const {open,submit,calls,complete}=originalNodeFixture(t,'video',{runErrors:[preDispatch()],lookup:(idle,n)=>n===1
-   ?{...idle,data:{...idle.data,taskInfo:{status:0,taskId:'already-paid'}}}:complete});
+   ?{...idle,data:{...idle.data,taskInfo:{status:0,taskId:'already-paid',loading:true,progressPercent:1}}}:complete});
  const manager=open(),job=await submit(manager);
  await assert.rejects(manager.waitForCompletion(job.id));
  assert.equal(manager.list()[0].remoteStatus,'queued');
