@@ -43,7 +43,7 @@ function createLikeConnector({root,getOwner,safeStorage,port=PORT,now=Date.now,r
  const bindingFor=id=>{const b=state.bindings.find(b=>b.id===id&&b.ownerKey===owner());if(!b)throw fail('当前账号没有这个画布绑定',403);return b;};
  const matchesPage=(p,b,model,writing)=>p.url===b.projectUrl&&p.canvasId===b.canvasId&&p.accountId===b.accountId&&
   p.structure===STRUCTURE&&p.ready&&(!writing||p.canWrite&&(!model||p.models.some(x=>x.id===model)));
- const pageFor=(b,{model,writing=true}={})=>livePages().find(p=>matchesPage(p,b,model,writing));
+ const pageFor=(b,{model,writing=true,paid=false}={})=>livePages().find(p=>matchesPage(p,b,model,writing)&&(!paid||p.protocol===3));
  function requirePage(b,options){
   if(isLegacy(b))throw fail(RETIRED,409);
   const page=pageFor(b,options);
@@ -51,12 +51,13 @@ function createLikeConnector({root,getOwner,safeStorage,port=PORT,now=Date.now,r
   const changed=livePages().find(p=>p.url===b.projectUrl&&p.canvasId===b.canvasId&&p.ready);
   if(changed?.accountId!==undefined&&changed.accountId!==b.accountId)throw fail('UStori 网页账号已变化，请切回原账号。',409);
   if(changed&&options?.writing!==false&&!changed.canWrite)throw fail('目标 UStori 画布只读，未提交生成。',409);
+  if(options?.paid&&livePages().some(p=>matchesPage(p,b,options.model,true)))throw fail('请在浏览器扩展管理页重新加载 UStori 连接扩展，再提交生成。',409);
   if(changed&&options?.model)throw fail('当前 UStori 画布已无所选型号，未提交生成。',409);
   throw fail('请打开已绑定的 UStori 画布并核对网页结构。',409);
  }
  const publicJob=j=>({id:j.id,status:j.status,nodeId:j.nodeId,taskId:j.taskId,url:j.url,message:j.message,canvasUrl:j.projectUrl});
  const jobCurrent=j=>j.ownerKey===owner();
- function queue(command,binding){const page=requirePage(binding,{model:command.model,writing:command.op==='submitVideo'});const id=crypto.randomUUID();let resolve;const promise=new Promise(r=>resolve=r);const request={id,command,binding,pageId:page.id,ownerKey:binding.ownerKey,resolve,promise,createdAt:now(),delivered:false};requests.set(id,request);return request;}
+ function queue(command,binding){const paid=command.op==='submitVideo';const page=requirePage(binding,{model:command.model,writing:paid,paid});const id=crypto.randomUUID();let resolve;const promise=new Promise(r=>resolve=r);const request={id,command,binding,pageId:page.id,ownerKey:binding.ownerKey,resolve,promise,createdAt:now(),delivered:false};requests.set(id,request);return request;}
  function finishRequest(id,result){const r=requests.get(id);if(!r)return;requests.delete(id);if(r.jobId)assets.delete(r.jobId);r.resolve(result);}
  async function wait(request,signal){let timer,abort;const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,uncertain:request.delivered,error:request.delivered?'画布尚未确认，请先到原画布核对；不会自动重复生成':'网页未接收任务，未提交生成'}),waitMs);abort=()=>resolve({ok:false,uncertain:request.delivered,error:'操作已停止，请先核对原画布'});signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();});const result=await Promise.race([request.promise,timeout]);clearTimeout(timer);signal?.removeEventListener('abort',abort);finishRequest(request.id,result);return result;}
  function cleanPages(){for(const[id,p]of pages)if(p.seen<now()-180000)pages.delete(id);for(const[id,b]of assets)if(b.createdAt<now()-1800000)assets.delete(id);}
@@ -66,6 +67,7 @@ function createLikeConnector({root,getOwner,safeStorage,port=PORT,now=Date.now,r
   status(){
    const key=owner();cleanPages();
    return {submissionEnabled:allowVideoSubmission,listening:!!server?.listening,paired:pairedAt>0||state.paired===true,extensionConnected:livePages().length>0,ownerKey:key,
+    extensionNeedsReload:livePages().some(p=>p.protocol===2)&&!livePages().some(p=>p.protocol===3),
     pages:livePages().map(({id,url,canvasId,canvasName,ready,canWrite,models,error})=>({id,url,canvasId,canvasName,ready,canWrite,models,error})),
     bindings:state.bindings.filter(b=>b.ownerKey===key).map(b=>{
      const page=pageFor(b);
@@ -93,7 +95,7 @@ function createLikeConnector({root,getOwner,safeStorage,port=PORT,now=Date.now,r
    if(typeof input.id!=='string'||!input.id)throw fail('缺少本次任务身份');
    const old=state.jobs.find(j=>j.id===input.id);
    if(old){if(!jobCurrent(old)||old.bindingId!==b.id)throw fail('任务不属于当前绑定',403);return publicJob(old);}
-   const page=requirePage(b,{model:input.model});
+   const page=requirePage(b,{model:input.model,paid:true});
    const chosen=page.models.find(row=>row.id===input.model);
    if(input.kind!=='video'||!chosen||!chosen.ratios.includes(input.ratio)||!chosen.durationByResolution[input.resolution]?.includes(input.duration)){
     throw fail('画幅、时长或分辨率不在当前 UStori 网页型号范围内');
@@ -116,7 +118,7 @@ function createLikeConnector({root,getOwner,safeStorage,port=PORT,now=Date.now,r
    if(req.headers.authorization!==`Bearer ${token}`)throw fail('扩展未配对，请在行舟生成配对码',403);owner();
    if(req.method==='POST'&&u.pathname==='/poll'){
     const p=await json(req);
-    if(p.version!==2)throw fail('请在浏览器扩展管理页重新加载 UStori 连接组件。',426);
+    if(![2,3].includes(p.version))throw fail('请在浏览器扩展管理页重新加载 UStori 连接组件。',426);
     if(!Array.isArray(p.pages)||p.pages.length>30)throw fail('网页状态无效');
     cleanPages();
     const seenIds=new Set(p.pages.map(page=>page?.id));
@@ -131,14 +133,15 @@ function createLikeConnector({root,getOwner,safeStorage,port=PORT,now=Date.now,r
      }
      const ready=row.ready===true&&row.structure===STRUCTURE&&validIdentity(row.accountId)&&shortId(row.canvasId);
      pages.set(row.id,{id:row.id,url,canvasId:ready?row.canvasId:undefined,canvasName:String(row.canvasName||'').slice(0,100),
-      accountId:ready?row.accountId:undefined,structure:row.structure,ready,canWrite:ready&&row.canWrite===true,
+      accountId:ready?row.accountId:undefined,structure:row.structure,protocol:p.version,ready,canWrite:ready&&row.canWrite===true,
       models:ready?models(row.models):[],error:ready?'':STRUCTURE_CHANGED,seen:now()});
     }
     const commands=[],busyPages=new Set([...requests.values()].filter(r=>r.delivered).map(r=>r.pageId));
     for(const r of requests.values()){
      if(r.delivered||r.ownerKey!==owner()||!seenIds.has(r.pageId)||busyPages.has(r.pageId)||r.signal?.aborted||r.createdAt+waitMs<=now())continue;
      const page=pages.get(r.pageId);
-     if(!page||!matchesPage(page,r.binding,r.command.model,r.command.op==='submitVideo'))continue;
+     const paid=r.command.op==='submitVideo';
+     if(!page||paid&&page.protocol!==3||!matchesPage(page,r.binding,r.command.model,paid))continue;
      busyPages.add(r.pageId);r.delivered=true;
      if(r.jobId){const j=state.jobs.find(j=>j.id===r.jobId);j.status='uncertain';persist();}
      const {projectUrl,canvasId,accountId}=r.binding;
@@ -152,7 +155,7 @@ function createLikeConnector({root,getOwner,safeStorage,port=PORT,now=Date.now,r
     if(!r||!r.delivered||r.command.op!=='submitVideo'||r.command.jobId!==p.jobId||r.signal?.aborted||
        r.ownerKey!==owner()||r.createdAt+waitMs<=now()||!shortId(p.nodeId))throw fail('本次提交授权已结束，请核对原画布',409);
     const page=pages.get(r.pageId);
-    if(!page||!matchesPage(page,r.binding,r.command.model,true))throw fail('UStori 项目、画布或网页账号已变化，未提交生成',409);
+    if(!page||page.protocol!==3||!matchesPage(page,r.binding,r.command.model,true))throw fail('UStori 项目、画布或网页账号已变化，未提交生成',409);
     const job=state.jobs.find(j=>j.id===p.jobId);
     if(u.pathname==='/node'){
      if(job.nodeId&&job.nodeId!==p.nodeId)throw fail('原节点已变化，未提交生成',409);

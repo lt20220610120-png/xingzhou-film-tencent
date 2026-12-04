@@ -61,6 +61,20 @@ function createGenerationJobs(dir,options={}) {
     return job;
   };
   const inFlight = new Map();
+  const likeSubmitting = new Set();
+  function currentLikeService(){
+    return typeof options.likeService==='function'?options.likeService():options.likeService;
+  }
+  async function finishLikeResult(service,job,result,signal,persist=save){
+    const url=result.url||result.videoUrl;
+    if(url&&!isStoryboardVideoJob(job)){
+      const linked=linkResult(job,[url],persist);
+      if(linked)return linked;
+    }
+    const pending=persist({...job,status:'downloading',url:url||job.url,error:'',warning:''});
+    const media=await service.download({...pending,signal},dir);
+    return persist({...pending,...media,storage:'local',status:'success'});
+  }
   const libtvRunning=new Map(),libtvRetrieving=new Map(),libtvTerminal=new Map();
   const libtvPreparing=new Map();
   const libtv=()=>typeof options.libtvService==='function'?options.libtvService():options.libtvService;
@@ -376,11 +390,28 @@ function createGenerationJobs(dir,options={}) {
       let persistedEndpoint=endpoint;if(input.kind==='video'){const address=new URL(endpoint);address.search='';address.hash='';persistedEndpoint=address.href.replace(/\/$/,'');}
       const job = { ...snapshot, ...((input.kind==='video'||fnko.isFnkoEndpoint(endpoint))?{endpoint:persistedEndpoint}:{}), id: crypto.randomUUID(), createdAt:new Date().toISOString(), status:'submitting' };
       if(input.provider==='likeai'){
-        const service=typeof options.likeService==='function'?options.likeService():options.likeService;
-        if(!service)throw Error('Like连接组件尚未就绪');save(job);
-        try{const result=await (async()=>{if(options.beforeDispatch)await dispatchGuard();return service.submit({...input,id:job.id});})();let saved=save({...job,likeJobId:job.id,likeCanvasUrl:result.canvasUrl,jobId:result.taskId||result.id,nodeId:result.nodeId,status:result.status==='failed'?'failed':result.status==='uncertain'?'uncertain':'submitted',warning:result.message||'',nextPollAt:Date.now()+15000});
-          if(result.status==='success'){const linked=linkResult(saved,[result.url||result.videoUrl].filter(Boolean));if(linked)return linked;saved=save({...saved,status:'downloading'});try{return save({...saved,...await service.download({...saved,signal},dir),status:'success',warning:''});}catch(e){return save({...saved,warning:e.message});}}return saved;
-        }catch(e){save({...job,likeJobId:job.id,likeCanvasUrl:e.likeCanvasUrl,status:e.beforeSubmission?'failed':'uncertain',submissionAttempted:!e.beforeSubmission,error:e.message});throw e;}
+        const service=currentLikeService();
+        if(!service)throw Error('UStori 连接组件尚未就绪');
+        if(job.shotId&&read().some(row=>row.provider==='likeai'&&!row.archived&&
+          !['success','failed'].includes(row.status)&&row.referenceAccountId===job.referenceAccountId&&
+          row.projectId===job.projectId&&row.storyboardVersionId===job.storyboardVersionId&&row.shotId===job.shotId)){
+          throw Error('此分镜已有 UStori 原任务待完成，请等待原结果。');
+        }
+        let saved=save({...job,likeJobId:job.id,nextPollAt:Date.now()+15000});
+        likeSubmitting.add(job.id);
+        try{
+          await dispatchGuard();
+          const result=await service.submit({...input,id:job.id});
+          saved=save({...saved,likeCanvasUrl:result.canvasUrl,jobId:result.taskId,nodeId:result.nodeId,
+            status:result.status==='failed'?'failed':result.status==='uncertain'?'uncertain':'submitted',warning:result.message||''});
+          if(result.status!=='success')return saved;
+          try{return await finishLikeResult(service,saved,result,signal,next=>{saved=save(next);return saved;});}
+          catch(e){return save({...saved,warning:e.message});}
+        }catch(e){
+          save({...saved,likeCanvasUrl:e.likeCanvasUrl||saved.likeCanvasUrl,status:e.beforeSubmission?'failed':'uncertain',
+            submissionAttempted:!e.beforeSubmission,error:e.message});
+          throw e;
+        }finally{likeSubmitting.delete(job.id);}
       }
       if(input.provider==='libtv'){
         const service=libtv();
@@ -476,10 +507,16 @@ function createGenerationJobs(dir,options={}) {
         if(job.status==='success'&&job.storage==='link'&&job.url)return job;
         if(!['success','failed'].includes(job.status))job={...job,checkedAt:new Date().toISOString(),pollCount:(job.pollCount||0)+1,nextPollAt:Date.now()+(job.workflowRunId?5000:30000)};
         if(job.provider==='likeai'){
-          if(['success','failed'].includes(job.status))return job;
-          const service=typeof options.likeService==='function'?options.likeService():options.likeService;if(!service)return saveRefresh({...job,warning:'Like连接组件尚未就绪'});
-          try{const result=await service.query({...job,signal});if(result.status==='failed')return saveRefresh({...job,status:'failed',error:result.message||'Like网站原任务失败'});if(result.status!=='success')return saveRefresh({...job,status:result.status==='uncertain'?'uncertain':'submitted',warning:result.message||'',nodeId:result.nodeId||job.nodeId,jobId:result.taskId||job.jobId,nextPollAt:Date.now()+15000});
-            const linked=linkRefresh(job,[result.url||result.videoUrl].filter(Boolean));if(linked)return linked;job=saveRefresh({...job,status:'downloading'});return saveRefresh({...job,...await service.download({...job,signal},dir),status:'success',warning:'',error:''});
+          if(likeSubmitting.has(id)||['success','failed'].includes(job.status))return job;
+          const service=currentLikeService();
+          if(!service)return saveRefresh({...job,warning:'UStori 连接组件尚未就绪'});
+          try{
+            const result=await service.query({...job,signal});
+            job={...job,likeCanvasUrl:result.canvasUrl||job.likeCanvasUrl,nodeId:result.nodeId||job.nodeId,jobId:result.taskId||job.jobId};
+            if(result.status==='failed')return saveRefresh({...job,status:'failed',error:result.message||'UStori 原任务失败'});
+            if(result.status!=='success')return saveRefresh({...job,status:result.status==='uncertain'?'uncertain':'submitted',
+              warning:result.message||'',error:'',nextPollAt:Date.now()+15000});
+            return await finishLikeResult(service,job,result,signal,next=>{job=saveRefresh(next);return job;});
           }catch(e){return saveRefresh({...job,warning:e.message});}
         }
         if(job.provider==='libtv')return checkLibTV(accountId,id,{signal,startOriginal,manual});

@@ -1,5 +1,12 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {createGenerationMonitor}=require('./generation-monitor.cjs');
+test('UStori resumes original storyboard result lookup after losing the remote receipt',async()=>{
+ const calls=[],task={id:'shot-job',kind:'video',provider:'likeai',status:'uncertain',likeJobId:'shot-job',referenceAccountId:'owner'};
+ const monitor=createGenerationMonitor({authorize:async()=>({id:'owner'}),jobs:()=>({list:()=>[task],refresh:async options=>calls.push(options.id)}),
+  getProfiles:()=>assert.fail('UStori looks up the original task without loading other profiles')});
+ await monitor.pump();
+ assert.deepEqual(calls,['shot-job']);
+});
 test('invalidating the monitor aborts an in-flight provider read without publishing stale updates',async()=>{
  let signal,started;const entered=new Promise(resolve=>started=resolve),updates=[];
  const task={id:'a',kind:'video',status:'submitted',jobId:'remote-a',profileId:'v',endpoint:'https://provider.invalid',referenceAccountId:'owner'};

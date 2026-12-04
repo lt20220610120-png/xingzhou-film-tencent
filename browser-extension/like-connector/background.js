@@ -25,7 +25,7 @@ async function evaluate(tab,document,action,command,detail){
  const [result]=await chrome.scripting.executeScript({target:{tabId:tab,...(document?{documentIds:[document]}:{frameIds:[0]})},
   world:'MAIN',func:ustoriWorkbench,args:[action,command??null,detail??null]});
  if(!result?.documentId||(document&&result.documentId!==document)||!result.result?.ok)
-  throw Error('UStori 网页结构或参数可能已调整，未提交生成，请核对。');
+  throw Error(result?.result?.error||'UStori 网页未通过'+({validate:'账号与型号',assetChunk:'素材读取',upload:'素材上传',prepareNode:'原节点保存',validateNode:'原节点与报价',click:'提交',recover:'原任务读取'}[action]||'画布')+'校验。');
  return {value:result.result.value,document:result.documentId};
 }
 async function inspect(tab){
@@ -64,13 +64,12 @@ async function dispatch(page,packet,token){
  activeTabs.add(page.tab);
  let nodeId,authorized=false;
  try{
-  if(command.op==='taskStatus'){
-   await report({ok:true,result:resultPacket(await act('recover'))});
-   return;
-  }
   const latch='ustori-paid:'+command.jobId;
-  if((await chrome.storage.local.get(latch))[latch]){
-   await report({ok:true,result:resultPacket(await act('recover'))});
+  const receipt=(await chrome.storage.local.get(latch))[latch];
+  if(command.op==='taskStatus'||receipt){
+   await report({ok:true,result:resultPacket(await act('recover',{
+    nodeId:command.nodeId||receipt?.nodeId,providerTaskId:command.providerTaskId||receipt?.providerTaskId,
+   }))});
    return;
   }
   await act('validate');
@@ -84,9 +83,14 @@ async function dispatch(page,packet,token){
   authorized=true;
   await chrome.storage.local.set({[latch]:true});
   const click=await act('click',{nodeId});
-  if(!click.sent)throw Error('UStori 未确认启动原节点');
-  const result=await act('recover',{nodeId,providerTaskId:click.providerTaskId});
-  await report({ok:true,result:resultPacket(result)});
+  if(!click.sent){
+   await report({ok:false,uncertain:false,error:'UStori 未发出生成请求，请核对原节点的参数或官网报价。'});
+   return;
+  }
+  // Save the receipt immediately; snapshot/task queries happen independently.
+  if(click.providerTaskId)await chrome.storage.local.set({[latch]:{nodeId,providerTaskId:click.providerTaskId}}).catch(()=>{});
+  await report({ok:true,result:click.providerTaskId?
+   {status:'submitted',nodeId,taskId:click.providerTaskId}:{status:'uncertain',nodeId}});
  }catch(error){
   await report({ok:false,uncertain:authorized||command.op==='taskStatus',error:String(error.message).slice(0,250)}).catch(()=>{});
  }finally{activeTabs.delete(page.tab);}
@@ -99,7 +103,7 @@ async function poll(){
   if(!token)return;
   const tabs=await chrome.tabs.query({url:SITE+'/*'});
   const pages=(await Promise.all(tabs.filter(tab=>officialPage(tab.url)).slice(0,30).map(inspect))).filter(Boolean);
-  const response=await call('/poll',{version:2,pages},token);
+  const response=await call('/poll',{version:3,pages},token);
   await chrome.storage.local.set({lastConnected:Date.now(),lastError:''});
   for(const command of response.commands||[]){
    const page=pages.find(p=>p.id===command.pageId);

@@ -17,7 +17,7 @@ const page={id:'7:first-document',url:project,canvasId:'test-canvas',canvasName:
 const binding={id:'bound',ownerKey:'fixture',name:'UStori · 隔离画布',projectUrl:project,canvasId:page.canvasId,models,connected:true};
 const qa=window.ustoriFixture={project,original,opened:[],binds:[],paidCalls:0,bound:false};
 const api=window.xingzhou={
- async likeStatus(){return {paired:true,extensionConnected:true,submissionEnabled:false,pages:[page],
+ async likeStatus(){return {paired:true,extensionConnected:true,extensionNeedsReload:true,pages:[page],
    bindings:[{id:'legacy',name:'旧绑定',projectUrl:original,legacy:true},...(qa.bound?[binding]:[])]};},
  async likeOpenProject({url}){qa.opened.push(url);},
  async likeBind(payload){qa.binds.push(payload);qa.bound=true;return binding;},

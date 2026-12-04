@@ -3,7 +3,7 @@ const {createLikeConnector,STRUCTURE}=require('./like-connector.cjs');
 const MODEL='mock-seedance';
 const model={id:MODEL,name:'Seedance 2.5',aspectRatios:['9:16'],resolutions:['480p'],durationByResolution:{'480p':Array.from({length:27},(_,i)=>4+i)},maxReferences:{image:4,audio:4,video:4,total:12}};
 const project='https://www.ustori.com/projects/'+'a'.repeat(24),canvas='b'.repeat(24);
-async function setup(t,{waitMs=1200,allowVideoSubmission=true}={}){const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-like-connector-'));let current='alice';const options={root,getOwner:()=>current,allowedRoots:()=>[root],port:0,waitMs,allowVideoSubmission};const service=createLikeConnector(options),port=await service.start();t.after(async()=>{await service.stop();fs.rmSync(root,{recursive:true,force:true});});const base='http://127.0.0.1:'+port;const code=service.pairing();let token;async function call(url,body,auth=true,headers={}){const r=await fetch(base+url,{method:body===undefined?'GET':'POST',headers:{...(auth?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json',...headers},body:body===undefined?undefined:JSON.stringify(url==='/poll'?{version:2,...body}:body)});return {status:r.status,body:await r.json()};}token=(await call('/pair',{code:code.code},false)).body.token;const page={id:'7:document-a',url:project,canvasId:canvas,accountId:'1'.repeat(64),structure:STRUCTURE,canvasName:'当前画布',ready:true,canWrite:true,models:[model]};await call('/poll',{pages:[page]});return {root,service,options,page,call,owner:value=>current=value};}
+async function setup(t,{waitMs=1200,allowVideoSubmission=true}={}){const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-like-connector-'));let current='alice';const options={root,getOwner:()=>current,allowedRoots:()=>[root],port:0,waitMs,allowVideoSubmission};const service=createLikeConnector(options),port=await service.start();t.after(async()=>{await service.stop();fs.rmSync(root,{recursive:true,force:true});});const base='http://127.0.0.1:'+port;const code=service.pairing();let token;async function call(url,body,auth=true,headers={}){const r=await fetch(base+url,{method:body===undefined?'GET':'POST',headers:{...(auth?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json',...headers},body:body===undefined?undefined:JSON.stringify(url==='/poll'?{version:3,...body}:body)});return {status:r.status,body:await r.json()};}token=(await call('/pair',{code:code.code},false)).body.token;const page={id:'7:document-a',url:project,canvasId:canvas,accountId:'1'.repeat(64),structure:STRUCTURE,canvasName:'当前画布',ready:true,canWrite:true,models:[model]};await call('/poll',{pages:[page]});return {root,service,options,page,call,owner:value=>current=value};}
 const input=b=>({id:'job-1',kind:'video',model:MODEL,likeBindingId:b.id,likeOwnerKey:b.ownerKey,prompt:'人物参考@image1',ratio:'9:16',duration:30,resolution:'480p',references:[]});
 test('pairing requires code and localhost/extension provenance, isolated persisted bindings survive restart',async t=>{const f=await setup(t);assert.equal((await f.call('/poll',{pages:[]},false)).status,403);assert.equal((await f.call('/poll',{pages:[]},true,{Origin:'https://evil.invalid'})).status,403);assert.equal((await f.call('/pair',{code:'wrong'},false)).status,403);const b=f.service.bind({projectUrl:project,canvasId:canvas,pageId:f.page.id});assert.equal(f.service.status().bindings.length,1);f.owner('bob');assert.equal(f.service.status().bindings.length,0);assert.throws(()=>f.service.bind({projectUrl:'https://evil.invalid/projects/'+'a'.repeat(24),canvasId:canvas}));f.owner('alice');const restored=createLikeConnector(f.options);assert.equal(restored.status().bindings[0].id,b.id);await restored.stop();});
 test('generation command dispatches exactly once and does not replay after restart or duplicate caller',async t=>{const f=await setup(t),b=f.service.bind({projectUrl:project,canvasId:canvas,pageId:f.page.id});const run=f.service.submit(input(b));const poll=await f.call('/poll',{pages:[f.page]});assert.equal(poll.body.commands.length,1);assert.equal((await f.call('/poll',{pages:[f.page]})).body.commands.length,0);const command=poll.body.commands[0];await f.call('/reply',{id:command.id,ok:true,result:{status:'submitted',nodeId:'node',taskId:'remote-task'}});const result=await run;assert.equal(result.taskId,'remote-task');assert.equal((await f.service.submit(input(b))).taskId,'remote-task');const restored=createLikeConnector(f.options);assert.equal((await restored.submit(input(b))).taskId,'remote-task');await restored.stop();assert.ok(!fs.readFileSync(path.join(f.root,'connections.json'),'utf8').includes('人物参考'));});
@@ -63,4 +63,36 @@ test('candidate can pair and bind without granting generation or creating a task
  await assert.rejects(f.service.submit(input(b)),error=>error.beforeSubmission===true&&/官网/.test(error.message));
  assert.deepEqual((await f.call('/poll',{pages:[f.page]})).body.commands,[]);
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root,'connections.json'),'utf8')).jobs,[]);
+});
+
+test('an older paired extension may observe the canvas but cannot receive a new paid task',async t=>{
+ const f=await setup(t),b=f.service.bind({projectUrl:project,canvasId:canvas,pageId:f.page.id});
+ await f.call('/poll',{version:2,pages:[f.page]});
+ assert.equal(f.service.status().bindings[0].connected,true);
+ await assert.rejects(f.service.submit(input(b)),/重新加载/);
+ assert.deepEqual((await f.call('/poll',{version:2,pages:[f.page]})).body.commands,[]);
+});
+
+test('an accepted UStori storyboard task downloads back into the original version without resubmitting',async t=>{
+ const f=await setup(t);
+ let submitted=0,downloads=0;
+ const service={
+  async submit(){submitted++;return{status:'submitted',taskId:'remote',nodeId:'original'};},
+  async query(){return{status:'success',url:'https://cdn.example/clip.mp4'};},
+  async download(job,directory){downloads++;assert.equal(job.storyboardVersionId,'variation');
+   const filePath=path.join(directory,'clip.mp4');fs.mkdirSync(directory,{recursive:true});fs.writeFileSync(filePath,'clip');return{filePath};}
+ };
+ const jobs=require('./generation-jobs.cjs').createGenerationJobs(path.join(f.root,'generation'),{likeService:service});
+ const shot={...input({id:'binding',ownerKey:'owner'}),provider:'likeai',endpoint:'https://www.ustori.com',
+  referenceAccountId:'owner',projectId:'project',storyboardVersionId:'variation',shotId:'internal-shot',shotLabel:'1-1-2',resultDomain:'storyboard'};
+ const started=await jobs.submit(shot);
+ await assert.rejects(jobs.submit(shot),/原任务/);
+ const completed=await jobs.refresh({id:started.id});
+ assert.equal(completed.status,'success');
+ assert.equal(completed.shotId,shot.shotId);
+ assert.equal(completed.storyboardVersionId,shot.storyboardVersionId);
+ assert.equal(completed.referenceAccountId,shot.referenceAccountId);
+ assert.equal(completed.storage,'local');
+ assert.equal(submitted,1);
+ assert.equal(downloads,1);
 });

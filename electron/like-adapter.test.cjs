@@ -9,7 +9,8 @@ const {webcrypto}=require('node:crypto');
 const source=fs.readFileSync(path.join(__dirname,'../browser-extension/like-connector/main.js'),'utf8')
  .replace('import(SITE+source)','fixtureImport(source)');
 const origin='https://www.ustori.com',projectId='a'.repeat(24),canvasId='fixture-canvas';
-function fixture(){
+const workbenchPath='/api/projects/'+projectId+'/workbench';
+function fixture({nativeSave=false,saveLag=0}={}){
  const ref=value=>({__v_isRef:true,value});
  const projectUrl=origin+'/projects/'+projectId;
  const selected=ref(''),nodes=ref([]),edges=ref([]),account=ref({id:'fixture-account'}),readonly=ref(false);
@@ -26,28 +27,47 @@ function fixture(){
  let invalidWire=false;
  const graph={nodes,edges,selectedNodeId:selected};
  const contexts={app:{projectId:ref(projectId),isReadonly:readonly},graph,models:{videoModels:rows},
-  'shared-node-content':{async persistGraph(){saved=structuredClone({nodes:nodes.value,edges:edges.value});}},
+  'shared-node-content':{persistGraph(){
+   const snapshot=structuredClone({nodes:nodes.value,edges:edges.value});
+   if(!saveLag)saved=snapshot;
+   else for(let tick=0;tick<saveLag;tick++)snapshots.push(tick===saveLag-1?snapshot:null);
+  }},
   'canvas-menus':{handleAddNodeFromPane(){nodes.value.push({id:'original-node',type:'video',data:{}});}},
   generation:{async generateNodeContent(){
    const node=nodes.value.find(x=>x.id===selected.value);
-   return window.fetch('/api/likecanvas/video/generate?project_id='+projectId,{method:'POST',
+   if(nativeSave)await window.fetch(workbenchPath+'/snapshot',{method:'POST',
+    body:JSON.stringify({snapshot_id:canvasId,create_new:false,content:{nodes:nodes.value,edges:edges.value}})});
+   return window.fetch(workbenchPath+'/video/generate',{method:'POST',
     body:JSON.stringify({node_id:invalidWire?'unrelated-node':node.id,snapshot_id:canvasId,use_api_name:node.data.model,
-     node_name:node.data.title,is_edit:false,params:node.data.params})});
+     is_edit:false,params:node.data.params})});
   }}};
  const wb={type:{__name:'Workbench'},get props(){return {currentUserId:account.value.id};},
   provides:Object.fromEntries(Object.entries(contexts).map(([name,value])=>[Symbol('workbench-'+name+'-context'),value])),
   subTree:{children:[toolbar]}};
+ const snapshots=[];
  const modules={
   '/static/main-BbiT6Ux-.js':{a:()=>({user:account,userProfileLoadCompleted:ref(true),async fetchUser(){}}),W(){}},
-  '/static/likecanvas-CqOnRegi.js':{w:{getSnapshot:async()=>Response.json({success:true,data:{_id:canvasId,content:saved}}),
-   getTask:async()=>Response.json({success:true,data:{status:'completed',result:{videos:['https://cdn.example/result.mp4']}}})}},
+  '/static/likecanvas-CqOnRegi.js':{w:{authHeaders:()=>({Authorization:'fixture browser session'}),
+   getSnapshot:async()=>Response.json({success:false,error:'snapshot_not_found'},{status:404})}},
   '/static/videoModelDefaults-CRu_bqDq.js':{m:row=>row,v:(params,key)=>params[key]}
  };
- const window={async fetch(url,init){requests.push([url,JSON.parse(init.body)]);return Response.json({success:true,data:{task_id:'original-task'}});}};
+ const window={async fetch(url,init){
+  if(url===workbenchPath+'/snapshot/'+canvasId){
+   assert.equal(init.headers.Authorization,'fixture browser session');
+   saved=snapshots.shift()||saved;
+   return Response.json({success:true,data:{_id:canvasId,content:saved}});
+  }
+  if(url===workbenchPath+'/video/task/original-task'){
+   assert.equal(init.headers.Authorization,'fixture browser session');
+   return Response.json({success:true,data:{status:'completed',result:{videos:['https://cdn.example/result.mp4']}}});
+  }
+  requests.push([url,JSON.parse(init.body)]);return Response.json({success:true,data:{task_id:'original-task'}});
+ }};
  window.top=window;
  const run=vm.runInNewContext(source+';ustoriWorkbench',{window,location,document:{
   querySelector:()=>({__vue_app__:{_container:{_vnode:{component:wb}}}}),querySelectorAll:()=>[script]},
-  fixtureImport:async name=>modules[name],crypto:webcrypto,TextEncoder,Uint8Array,URL,AbortSignal,Response,setTimeout});
+  fixtureImport:async name=>modules[name],crypto:webcrypto,TextEncoder,Uint8Array,URL,AbortSignal,Response,
+  setTimeout:saveLag?fn=>setTimeout(fn,1):setTimeout});
  const command=async()=>{
   const result=await run('inspect');
   return {projectId,projectUrl,canvasId,accountId:result.value.accountId,modelId:'flash',seconds:13,resolution:'720p',
@@ -66,6 +86,16 @@ test('UStori verifies the dedicated canvas selector and exposes independent per-
  assert.equal(result.models.find(model=>model.id==='std').allowedSeconds.at(-1),30);
  f.rows.value=f.rows.value.slice(0,1);
  assert.equal((await f.run('inspect')).value.models.length,1);
+});
+test('UStori waits for the deferred server save and permits its native pre-submit snapshot write',async()=>{
+ const f=fixture({nativeSave:true,saveLag:18}),command=await f.command();
+ const prepared=await f.run('prepareNode',command,[]);
+ assert.equal(prepared.value,'original-node');
+ const click=await f.run('click',command,{nodeId:prepared.value});
+ assert.equal(click.value.providerTaskId,'original-task');
+ assert.equal(f.requests.length,2);
+ assert.equal(f.requests[1][0],workbenchPath+'/video/generate');
+ assert.equal(f.requests[1][1].operation_id,undefined);
 });
 test('UStori refuses expired account, other canvas, readonly, list page, and changed frontend revision',async()=>{
  const f=fixture(),command=await f.command(),validate=()=>f.run('validate',command);

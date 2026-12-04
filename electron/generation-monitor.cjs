@@ -14,6 +14,7 @@ function createGenerationMonitor({jobs,getProfiles,authorize,currentOwner,concur
   const due=tasks.filter(j=>{
    if(['success','failed'].includes(j.status)||j.referenceAccountId!==String(owner.id)||active.has(j.id)||(cooldown.get(j.id)||0)>now())return false;
    if(j.provider==='libtv')return !j.archived&&!!j.libtvNodeId&&!!j.libtvProjectId&&libtvPollAt(j,now())<=now();
+   if(j.provider==='likeai')return j.kind==='video'&&!!(j.likeJobId||j.jobId)&&(j.nextPollAt||0)<=now();
    return j.kind==='video'&&j.remoteStatus!=='awaiting-confirmation'&&(j.jobId||j.status==='downloading'&&(j.url||j.urls?.length))&&(j.nextPollAt||0)<=now();
   }).sort((a,b)=>(a.libtvLastQueryAt||Date.parse(a.checkedAt)||0)-(b.libtvLastQueryAt||Date.parse(b.checkedAt)||0));
   const downloading=new Set(tasks.filter(job=>job.provider==='libtv'&&job.status==='downloading').map(job=>job.id));

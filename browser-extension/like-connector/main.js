@@ -8,7 +8,7 @@ async function ustoriWorkbench(action,command,detail) {
   const sleep=(ms)=>new Promise(resolve=>setTimeout(resolve,ms));
   const visiblePage=()=>`${location.origin}${location.pathname}`;
   const project=()=>/^\/projects\/([a-f0-9]{24})\/?$/.exec(location.pathname)?.[1];
-  const stop=()=>{throw new Error('UStori 账号、画布或模型证据不足');};
+  const stop=(message)=>{throw Object.assign(new Error('UStori 工作台校验失败'),{ustoriMessage:message});};
   const empty=(value)=>value==null || value==='';
   const readyNumber=(value)=>Number.isSafeInteger(value) && value>=0;
   const id=(value)=>typeof value==='string' && /^[\w.-]{1,128}$/.test(value);
@@ -114,7 +114,7 @@ async function ustoriWorkbench(action,command,detail) {
     const [accountModule,clientModule,modelModule]=await Promise.all(Object.values(assets).map(source=>import(SITE+source)));
     if (typeof accountModule.a!=='function' || typeof accountModule.W!=='function' || typeof modelModule.m!=='function' || !clientModule.w) stop();
     const auth=accountModule.a(), client=clientModule.w;
-    if (typeof auth.fetchUser!=='function' || typeof client.getSnapshot!=='function' || typeof client.getTask!=='function') stop();
+    if (typeof auth.fetchUser!=='function' || typeof client.authHeaders!=='function') stop();
     if (command && ['validate','validateNode','click','recover'].includes(action)) await auth.fetchUser();
     function activeIdentity() {
       accountModule.W();
@@ -135,6 +135,12 @@ async function ustoriWorkbench(action,command,detail) {
     function check(writing) {
       if (Date.now()>=command.deadline || activeIdentity()!==user || accountId!==command.accountId || expectedCanvas!==command.canvasId
         || projectId!==command.projectId || command.projectUrl!==`${SITE}/projects/${projectId}` || writing && (!canWrite || unref(app.isReadonly)!==false)) stop();
+    }
+    const workbenchPath=`/api/projects/${projectId}/workbench`;
+    function readWorkbench(suffix){
+      check(false);
+      return window.fetch(workbenchPath+suffix,{headers:client.authHeaders(),cache:'no-store',redirect:'error',
+        signal:AbortSignal.timeout(Math.max(1,Math.min(10000,command.deadline-Date.now())))});
     }
     function checkModel() {
       const row=(unref(catalog.videoModels)??[]).find(model=>model.value===command.modelId);
@@ -160,6 +166,13 @@ async function ustoriWorkbench(action,command,detail) {
     const nodes=()=>unref(graph.nodes)??[];
     const markerTitle=`行舟影视 ${command.marker}`;
     const marked=(node)=>node?.type==='video' && (node.data?.filmUstoriAttempt===command.marker || node.data?.title===markerTitle);
+    const originalPrompt=()=>command.prompt.replace(/\r\n?/g,'\n');
+    function matchesPreparedNode(node,edges,sourceIds) {
+      return marked(node) && node.data.model===command.modelId &&
+        Number(node.data.params?.duration)===command.seconds && node.data.params?.resolution===command.resolution &&
+        node.data.params?.aspect_ratio===command.aspectRatio && node.data.prompt?.replace(/\r\n?/g,'\n')===originalPrompt() &&
+        sameSources(edges,node.id,sourceIds);
+    }
     const active=(nodeId)=>{
       const markedNodes=nodes().filter(marked);
       if (markedNodes.length!==1 || (nodeId && markedNodes[0].id!==nodeId)) stop();
@@ -167,11 +180,12 @@ async function ustoriWorkbench(action,command,detail) {
     };
     async function snapshot() {
       check(false);
-      const response=await client.getSnapshot(projectId,expectedCanvas);
+      const response=await readWorkbench('/snapshot/'+encodeURIComponent(expectedCanvas));
       const body=await response.json();
       check(false);
       const content=body?.data?.content;
-      if (!response.ok || body.success!==true || body.data._id!==expectedCanvas || !Array.isArray(content?.nodes) || !Array.isArray(content?.edges)) stop();
+      if (!response.ok || body.success!==true || body.data._id!==expectedCanvas || !Array.isArray(content?.nodes) || !Array.isArray(content?.edges))
+        stop('UStori 未返回已绑定画布的保存记录。');
       return content;
     }
 
@@ -186,7 +200,8 @@ async function ustoriWorkbench(action,command,detail) {
       if (command.providerTaskId && observedTask!==command.providerTaskId) stop();
       if (data?.videoUrl) return ok({status:'succeeded',nodeId,providerTaskId:observedTask,resultUrl:data.videoUrl});
       if (!observedTask) return ok({status:'reconciliation-required',nodeId});
-      const response=await client.getTask(projectId,'video',observedTask);
+      if(!id(observedTask))stop();
+      const response=await readWorkbench('/video/task/'+encodeURIComponent(observedTask));
       const body=await response.json();
       check(false);
       if (!response.ok || body?.success!==true) return ok({status:'reconciliation-required',nodeId,providerTaskId:observedTask});
@@ -255,7 +270,7 @@ async function ustoriWorkbench(action,command,detail) {
       const title=markerTitle;
       Object.assign(node.data,{title,filmUstoriAttempt:command.marker,model:command.modelId,
         videoCategory:detail.length?'image_ref':'t2v',params:{duration:command.seconds,resolution:command.resolution,aspect_ratio:command.aspectRatio}});
-      const prompt=command.prompt.replace(/\r\n?/g,'\n');
+      const prompt=originalPrompt();
       const aliases=new Map(), indexes={image:0,video:0,audio:0};
       if (detail.length!==command.references.length || detail.length && typeof references?.attachCanvasNodeToSelected!=='function') stop();
       for (const [index,sourceId] of detail.entries()) {
@@ -276,22 +291,22 @@ async function ustoriWorkbench(action,command,detail) {
       node.data.mentionDocument={mentionSchemaVersion:2,text:prompt,mentions};
       node.data.filmUstoriSourceNodes=detail;
       graph.selectedNodeId.value=node.id;
-      await shared.persistGraph();
-      for (let i=0;i<14;i++) {
+      shared.persistGraph();
+      // The native save is debounced and can queue behind earlier asset saves.
+      const saveDeadline=Math.min(command.deadline,Date.now()+30000);
+      for (let attempt=0;attempt<75 && Date.now()<saveDeadline;attempt++) {
         const saved=await snapshot();
-        const persisted=saved.nodes.find(row=>row.id===node.id && marked(row));
-        if (persisted?.data?.model===command.modelId && persisted.data.params?.duration===command.seconds && persisted.data.prompt===prompt
-          && sameSources(saved.edges,node.id,detail)) return ok(node.id);
+        const persisted=saved.nodes.find(row=>row.id===node.id);
+        if(matchesPreparedNode(persisted,saved.edges,detail))return ok(node.id);
         await sleep(400);
       }
-      stop();
+      stop('UStori 尚未确认原节点和参考素材已保存，未提交生成。');
     }
     if (action==='validateNode' || action==='click') {
       const node=active(detail.nodeId);
+      const sourceIds=[...(node.data.filmUstoriSourceNodes||[])];
       if (node.data.taskId || node.data.videoUrl || node.data.isSubmitting || node.data.submissionState
-        || node.data.model!==command.modelId || node.data.params?.duration!==command.seconds || node.data.params?.resolution!==command.resolution
-        || node.data.params?.aspect_ratio!==command.aspectRatio || graph.selectedNodeId.value!==node.id
-        || !sameSources(unref(graph.edges),node.id,node.data.filmUstoriSourceNodes)) stop();
+        || graph.selectedNodeId.value!==node.id || !matchesPreparedNode(node,unref(graph.edges),sourceIds)) stop();
       if (action==='validateNode') {
         for (let i=0;i<24 && unref(generation.hubQuotePending);i++) {await sleep(250);check(true);}
         if (unref(generation.hubQuotePending) || !empty(unref(generation.hubInputError))) stop();
@@ -300,32 +315,36 @@ async function ustoriWorkbench(action,command,detail) {
       check(true);
       if (unref(generation.hubQuotePending) || !empty(unref(generation.hubInputError))) stop();
       const originalFetch=window.fetch;
-      const endpoint='/api/likecanvas/video/generate';
+      const endpoint=workbenchPath+'/video/generate';
       let sent=false,acceptance=Promise.resolve('');
       function guardedFetch(input,init) {
         const uri=new URL(typeof input==='string'?input:input?.url ?? input?.href,location.href);
-        if(uri.pathname!==endpoint){
-          const method=String(init?.method||input?.method||'GET').toUpperCase();
-          if(!['GET','HEAD','OPTIONS'].includes(method))stop();
+        const method=String(init?.method||input?.method||'GET').toUpperCase();
+        if(['GET','HEAD','OPTIONS'].includes(method)){
           return originalFetch.call(this,input,init);
         }
-        if(uri.origin!==SITE)stop();
-        if (typeof init?.body!=='string' || init.method!=='POST') stop();
-        const wire=JSON.parse(init.body);
-        if (wire?.node_id!==node.id || !id(wire.snapshot_id) || !id(wire.use_api_name)) stop();
+        if(uri.origin!==SITE || method!=='POST' || uri.search || typeof init?.body!=='string')stop();
         check(true);
+        const wire=JSON.parse(init.body);
+        // The native generator commits the current snapshot before it sends the paid request.
+        if(uri.pathname===workbenchPath+'/snapshot'){
+          const snapshotNode=Array.isArray(wire?.content?.nodes) && wire.content.nodes.find(row=>row.id===node.id);
+          if(wire?.snapshot_id!==expectedCanvas || wire.create_new!==false ||
+            !matchesPreparedNode(snapshotNode,wire.content.edges,sourceIds))stop();
+          return originalFetch.call(this,input,init);
+        }
+        if(uri.pathname!==endpoint || wire?.node_id!==node.id)stop();
         const mode=command.references.length?'reference':'t2v';
         const options=modelModule.m(selectedModel,{videoCategory:node.data.videoCategory,params:node.data.params},mode)?.args;
-        if (sent || active(node.id)!==node || graph.selectedNodeId.value!==node.id || uri.searchParams.get('project_id')!==projectId
-          || !sameSources(unref(graph.edges),node.id,node.data.filmUstoriSourceNodes)
-          || wire.snapshot_id!==expectedCanvas || wire.use_api_name!==command.modelId || wire.node_name!==markerTitle || wire.is_edit!==false || typeof modelModule.v!=='function'
+        if (sent || graph.selectedNodeId.value!==node.id || !matchesPreparedNode(active(node.id),unref(graph.edges),sourceIds)
+          || wire.snapshot_id!==expectedCanvas || wire.use_api_name!==command.modelId || wire.is_edit!==false || typeof modelModule.v!=='function'
           || Number(modelModule.v(wire.params,'duration',options?.duration))!==command.seconds
           || modelModule.v(wire.params,'resolution',options?.resolution)!==command.resolution
           || modelModule.v(wire.params,'aspect_ratio',options?.aspect_ratio)!==command.aspectRatio) stop();
         sent=true;
         const timeout=AbortSignal.timeout(Math.max(1,command.deadline-Date.now()));
         const signal=init.signal?AbortSignal.any([init.signal,timeout]):timeout;
-        const pending=originalFetch.call(this,input,{...init,signal,body:JSON.stringify({...wire,operation_id:command.marker.slice(-32)})});
+        const pending=originalFetch.call(this,input,{...init,signal});
         acceptance=pending.then(response=>response.clone().json()).then(body=>body?.success===true && id(body.data?.task_id)?body.data.task_id:'',()=> '');
         return pending;
       }
@@ -333,13 +352,17 @@ async function ustoriWorkbench(action,command,detail) {
       try {
         await generation.generateNodeContent('video');
         return ok({sent,providerTaskId:await acceptance});
+      } catch {
+        if(sent)return ok({sent,providerTaskId:await acceptance});
+        return {ok:false};
       } finally {
         if (window.fetch===guardedFetch) window.fetch=originalFetch;
       }
     }
     return {ok:false};
-  } catch {
-    return action==='inspect'?ok({url:visiblePage(),ready:false,error:'UStori 网页结构或参数可能已调整，未提交生成，请核对。'}):{ok:false};
+  } catch(error) {
+    return action==='inspect'?ok({url:visiblePage(),ready:false,error:'UStori 网页结构或参数可能已调整，未提交生成，请核对。'}):
+      {ok:false,error:error.ustoriMessage};
   }
 
   function sameSources(edges,nodeId,expected) {

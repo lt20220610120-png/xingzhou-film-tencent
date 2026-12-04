@@ -27,7 +27,7 @@ export function LikeConnection({setState,onClose,api=window.xingzhou}){
  const useBinding=b=>{setState(current=>saveLikeProfile(current,b));setNotice('已保存画布与网页可用型号。');};
  return <div className="like-connection libtv-connection">
   <div className="libtv-connection-status" role="status"><strong>{busy?busy+'…':status}</strong>
-   {info?.submissionEnabled===false&&<small>候选版可核验连接和型号，视频生成等待官网验证。</small>}
+   {info?.extensionNeedsReload&&<small>请重新加载浏览器扩展以启用视频生成。</small>}
    {[...new Set(info?.pages?.map(p=>p.error).filter(Boolean))].map(message=><small key={message}>{message}</small>)}
   </div>
   <section className="like-connection-step"><h3>浏览器扩展</h3>

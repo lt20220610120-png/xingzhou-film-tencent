@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "行舟影视 · UStori画布连接",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "连接本机行舟影视与已登录的 UStori 画布。",
   "minimum_chrome_version": "120",
   "permissions": [

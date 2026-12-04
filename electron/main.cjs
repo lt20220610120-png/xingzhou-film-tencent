@@ -106,7 +106,7 @@ const getLibTV=()=>libtvService||(libtvService=require('./libtv-service.cjs').cr
 // Seal any connector lease left by an interrupted desktop session before any account panel is opened.
 app.whenReady().then(()=>{try{getLibTV();}catch{appendStartupLog('LibTV 凭据恢复未完成，请重新打开连接设置');}});
 let likeConnector;
-const getLike=()=>likeConnector||(likeConnector=require('./like-connector.cjs').createLikeConnector({root:path.join(app.getPath('userData'),'like-connector'),safeStorage,getOwner:()=>readCloudSession()?.account?.id,allowedRoots:()=>[getDataDir()]}));
+const getLike=()=>likeConnector||(likeConnector=require('./like-connector.cjs').createLikeConnector({root:path.join(app.getPath('userData'),'like-connector'),safeStorage,getOwner:()=>readCloudSession()?.account?.id,allowedRoots:()=>[getDataDir()],allowVideoSubmission:true}));
 for(const[channel,action]of Object.entries({'like-status':s=>s.status(),'like-pairing':s=>s.pairing(),'like-bind':(s,p)=>s.bind(p)}))ipcMain.handle(channel,async(_,p)=>{const service=getLike();await service.start();return action(service,p||{});});
 ipcMain.handle('like-open-project',async(_,p)=>{const {likeProjectUrl}=await import('../core/likeConnector.js');await shell.openExternal(likeProjectUrl(p.url));return true;});
 ipcMain.handle('like-extension-folder',async()=>{const folder=require('./like-extension.cjs').syncLikeExtension(app.getPath('userData'));await shell.openPath(folder);return {folder};});

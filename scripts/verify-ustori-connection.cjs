@@ -37,7 +37,7 @@ app.whenReady().then(async()=>{
   for(const width of [1280,1600,1920]){
    win.setContentSize(width,900);
    await win.loadURL(local+fixture);
-   await wait(()=>document.body.innerText.includes('Seedance 2.5 flash')&&document.body.innerText.includes('等待官网验证'));
+   await wait(()=>document.body.innerText.includes('Seedance 2.5 flash')&&document.body.innerText.includes('重新加载浏览器扩展'));
    assert.equal(await run(()=>document.querySelector('.like-connection').scrollWidth<=document.querySelector('.like-connection').clientWidth+1),true);
    await type('https://www.ustori.com/all-projects?kind=drama');
    await wait(()=>document.body.innerText.includes('当前在 UStori 项目列表页'));
@@ -60,7 +60,7 @@ app.whenReady().then(async()=>{
    assert.ok(selection.names.some(name=>name.endsWith('Seedance 2.5 flash')));
    assert.deepEqual(selection.seconds,Array.from({length:27},(_,i)=>i+4));
    assert.equal(await run(()=>window.ustoriFixture.paidCalls),0);
-   console.log('PASS UStori candidate layout, URL routing, migration, model catalog',width);
+   console.log('PASS UStori connection layout, extension upgrade, binding, and model catalog',width);
   }
  }catch(error){exit=1;console.error(error);}
  finally{
