@@ -1,32 +1,350 @@
-(()=>{if(window.__xzLikePersistentConnector)return;window.__xzLikePersistentConnector=true;
-const val=x=>x&&x.__v_isRef?x.value:x;let workbench;const sleep=ms=>new Promise(r=>setTimeout(r,ms));const assets=new Map();let activeCommand=null;
-function ctx(name){const seen=new Set();let current;function walk(v){if(!v||seen.has(v))return;seen.add(v);if(v.component){if(v.component.type?.__name==='Workbench'&&!v.component.isUnmounted)current=v.component;walk(v.component.subTree);}if(Array.isArray(v.children))v.children.forEach(walk);}walk(document.querySelector('#app')?.__vue_app__?._container?._vnode);if(!current)throw Error('请打开Like项目的工作台画布');workbench=current;const p=current.provides,result=p[Reflect.ownKeys(p).find(k=>String(k)===`Symbol(workbench-${name}-context)`)];if(!result)throw Error('网站画布结构已变化，请更新连接组件');return result;}
-function selectedCanvas(){
- ctx('app');const selects=[],seen=new Set();
- // Node editors also mount ElSelect instances, often before the canvas toolbar.
- // Identify Like's actual canvas control, never its position in the component tree.
- const marked=p=>p?.ref_key==='canvasSelectRef'||String(p?.class||'').split(/\s+/).includes('wb-snapshot-select');
- function walk(v){if(!v||seen.has(v))return;seen.add(v);if(v.component){const c=v.component;if(!c.isUnmounted&&(c.type?.name||c.type?.__name)==='ElSelect'&&(marked(v.props)||marked(c.vnode?.props)||marked(c.attrs)))selects.push(c);walk(c.subTree);}if(Array.isArray(v.children))v.children.forEach(walk);}
- walk(workbench.subTree);const choices=selects.map(c=>({id:String(val(c.props?.modelValue)||''),name:String(val(c.setupState?.selectedLabel)||val(c.ctx?.selectedLabel)||'当前画布')})).filter(c=>c.id);
- if(!choices.length)throw Error('未识别到当前画布，请刷新Like页面后重试');
- if(new Set(choices.map(c=>c.id)).size!==1)throw Error('画布正在切换，请等待加载完成后重试');
- return choices[0];
+// Chrome serializes this function into the selected top-level document. It has no window messaging API.
+async function ustoriWorkbench(action,command,detail) {
+  const SITE='https://www.ustori.com';
+  const assets={main:'/static/main-BbiT6Ux-.js',client:'/static/likecanvas-CqOnRegi.js',models:'/static/videoModelDefaults-CRu_bqDq.js'};
+  const kinds=['image','video','audio'];
+  const unref=(value)=>value?.__v_isRef?value.value:value;
+  const ok=(value)=>({ok:true,value});
+  const sleep=(ms)=>new Promise(resolve=>setTimeout(resolve,ms));
+  const visiblePage=()=>`${location.origin}${location.pathname}`;
+  const project=()=>/^\/projects\/([a-f0-9]{24})\/?$/.exec(location.pathname)?.[1];
+  const stop=()=>{throw new Error('UStori 账号、画布或模型证据不足');};
+  const empty=(value)=>value==null || value==='';
+  const readyNumber=(value)=>Number.isSafeInteger(value) && value>=0;
+  const id=(value)=>typeof value==='string' && /^[\w.-]{1,128}$/.test(value);
+  const watched=new Set();
+  const workbenches=[];
+
+  function walk(vnode,visit) {
+    if (!vnode || typeof vnode!=='object' || watched.has(vnode)) return;
+    watched.add(vnode);
+    if (vnode.component && !vnode.component.isUnmounted) {
+      visit(vnode.component,vnode);
+      walk(vnode.component.subTree,visit);
+    }
+    if (vnode.suspense?.activeBranch) walk(vnode.suspense.activeBranch,visit);
+    if (Array.isArray(vnode.children)) vnode.children.forEach(child=>walk(child,visit));
+  }
+
+  function choices(rule,kind) {
+    if (Array.isArray(rule?.options)) {
+      const values=rule.options.map(entry=>entry && typeof entry==='object'?entry.value:entry);
+      return [...new Set(values.map(value=>kind==='seconds' && typeof value==='string' && /^\d+$/.test(value)?Number(value):value))];
+    }
+    if (kind==='seconds' && rule?.type==='number' && readyNumber(rule.min) && readyNumber(rule.max) && rule.max>=rule.min && rule.max<=300
+      && readyNumber(rule.step) && rule.step>0) {
+      return Array.from({length:Math.floor((rule.max-rule.min)/rule.step)+1},(_,index)=>rule.min+index*rule.step);
+    }
+    return [];
+  }
+
+  function intersect(lists) {
+    return lists[0]?.filter(value=>lists.every(list=>list.includes(value))) ?? [];
+  }
+
+  function modelOptions(model,modelContext,resolve) {
+    const label=String(modelContext.getVideoModelBaseLabel?.(model) ?? model.label ?? '').trim();
+    if (!/^seedance\s+2\.5(?:\s+flash)?$/i.test(label) || !id(model.value) || !model.t2v || !model.reference) return null;
+    function mode(mode,params={}) {
+      if (!model.api_controls?.[model[mode]]) return null;
+      return resolve(model,{videoCategory:mode==='reference'?'image_ref':'t2v',params},mode);
+    }
+    const text=mode('t2v'),reference=mode('reference');
+    if (!text?.args || !reference?.args || reference.hubProfile?.defaultConflict) return null;
+    const raws=reference.hubProfile?.references;
+    if (!raws) return null;
+    const maxReferences={};
+    for (const kind of kinds) {
+      const declared=raws[`${kind}s`] ?? raws[kind];
+      if (declared?.supported===false) maxReferences[kind]=0;
+      else if (declared?.supported===true && readyNumber(declared.max)) maxReferences[kind]=declared.max;
+      else return null;
+    }
+    if (readyNumber(raws.total?.max)) maxReferences.total=raws.total.max;
+    else if (readyNumber(raws.max_total)) maxReferences.total=raws.max_total;
+    const resolutions=intersect([text,reference].map(row=>choices(row.args.resolution))).filter(value=>typeof value==='string' && /^\d{2,4}p$/.test(value));
+    const aspectRatios=intersect([text,reference].map(row=>choices(row.args.aspect_ratio))).filter(value=>typeof value==='string' && /^\d{1,3}:\d{1,3}$/.test(value));
+    if (!resolutions.length || !aspectRatios.length) return null;
+    const durationByResolution={};
+    for (const resolution of resolutions) {
+      const supported=aspectRatios.flatMap(aspect_ratio=>['t2v','reference'].map(name=>{
+        const adjusted=mode(name,{resolution,aspect_ratio});
+        if (!choices(adjusted?.args.resolution).includes(resolution) || !choices(adjusted?.args.aspect_ratio).includes(aspect_ratio)) return [];
+        return choices(adjusted?.args.duration,'seconds');
+      }));
+      const legal=intersect(supported).filter(value=>Number.isInteger(value) && value>=1 && value<=300).sort((a,b)=>a-b);
+      if (legal.length) durationByResolution[resolution]=legal;
+    }
+    const supportedResolutions=Object.keys(durationByResolution);
+    const allowedSeconds=[...new Set(Object.values(durationByResolution).flat())].sort((a,b)=>a-b);
+    if (!supportedResolutions.length || !allowedSeconds.length) return null;
+    return {id:model.value,name:/flash$/i.test(label)?'Seedance 2.5 flash':'Seedance 2.5',allowedSeconds,aspectRatios,resolutions:supportedResolutions,durationByResolution,maxReferences};
+  }
+
+  try {
+    if (location.origin!==SITE || window.top!==window) return {ok:false};
+    const projectId=project();
+    if (!projectId) return action==='inspect'?ok({url:visiblePage(),ready:false,error:'当前在 UStori 项目列表页，请先进入具体项目并打开目标画布。'}):{ok:false};
+    const vue=document.querySelector('#app')?.__vue_app__;
+    walk(vue?._container?._vnode ?? vue?._instance?.vnode,(component)=>{
+      if (component.type?.__name==='Workbench') workbenches.push(component);
+    });
+    if (workbenches.length!==1) stop();
+    const workbench=workbenches[0];
+    const contexts={};
+    for (const key of Reflect.ownKeys(workbench.provides??{})) {
+      const name=/^Symbol\(workbench-([a-z-]+)-context\)$/.exec(String(key))?.[1];
+      if (name) contexts[name]=workbench.provides[key];
+    }
+    const {app,graph,models:catalog,generation,references,overlays,'canvas-menus':menus,'shared-node-content':shared}=contexts;
+    if (!app || !graph || !catalog || !generation || unref(app.projectId)!==projectId) stop();
+    const selects=[];
+    watched.clear();
+    walk(workbench.subTree,(component,vnode)=>{
+      if (![component.type?.name,component.type?.__name].includes('ElSelect')) return;
+      const classes=[vnode.props?.class,component.vnode?.props?.class,component.attrs?.class].flatMap(value=>String(value??'').split(/\s+/));
+      if (classes.includes('wb-snapshot-select')) selects.push(component);
+    });
+    if (selects.length!==1 || !id(unref(selects[0].props?.modelValue)) || unref(selects[0].props?.disabled)===true) stop();
+    const select=selects[0];
+    const expectedCanvas=unref(select.props.modelValue);
+    const canvasName=String(unref(select.setupState?.selectedLabel) || '').slice(0,120);
+    // Pin the observed public frontend revision. A future bundle can change model fields or paid request dispatch.
+    if (![...document.querySelectorAll('script[type="module"][src]')].some(script=>script.src===SITE+assets.main)) stop();
+    const [accountModule,clientModule,modelModule]=await Promise.all(Object.values(assets).map(source=>import(SITE+source)));
+    if (typeof accountModule.a!=='function' || typeof accountModule.W!=='function' || typeof modelModule.m!=='function' || !clientModule.w) stop();
+    const auth=accountModule.a(), client=clientModule.w;
+    if (typeof auth.fetchUser!=='function' || typeof client.getSnapshot!=='function' || typeof client.getTask!=='function') stop();
+    if (command && ['validate','validateNode','click','recover'].includes(action)) await auth.fetchUser();
+    function activeIdentity() {
+      accountModule.W();
+      const raw=unref(auth.user)?.id;
+      if (unref(auth.userProfileLoadCompleted)!==true || !id(String(raw??'')) || String(workbench.props?.currentUserId??'')!==String(raw)
+        || workbench.isUnmounted || select.isUnmounted || unref(select.props.modelValue)!==expectedCanvas || unref(app.projectId)!==projectId || project()!==projectId) stop();
+      return String(raw);
+    }
+    const user=activeIdentity();
+    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`xingzhou-film-ustori:${user}`));
+    const accountId=[...new Uint8Array(hash)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+    if (activeIdentity()!==user) stop();
+    const rawModels=unref(catalog.videoModels);
+    const available=action==='inspect' && Array.isArray(rawModels)?rawModels.map(row=>modelOptions(row,catalog,modelModule.m)).filter(Boolean):[];
+    const canWrite=unref(app.isReadonly)===false && typeof generation.generateNodeContent==='function' &&
+      typeof shared?.persistGraph==='function' && typeof menus?.handleAddNodeFromPane==='function';
+    if (action==='inspect') return ok({url:visiblePage(),projectId,canvasId:expectedCanvas,canvasName,accountId,ready:true,canWrite,models:available,structure:assets.main});
+    function check(writing) {
+      if (Date.now()>=command.deadline || activeIdentity()!==user || accountId!==command.accountId || expectedCanvas!==command.canvasId
+        || projectId!==command.projectId || command.projectUrl!==`${SITE}/projects/${projectId}` || writing && (!canWrite || unref(app.isReadonly)!==false)) stop();
+    }
+    function checkModel() {
+      const row=(unref(catalog.videoModels)??[]).find(model=>model.value===command.modelId);
+      const model=row && modelOptions(row,catalog,modelModule.m);
+      const refs=command.references;
+      if (!model || !model.durationByResolution[command.resolution]?.includes(command.seconds) || !model.aspectRatios.includes(command.aspectRatio)
+        || !Array.isArray(refs) || !kinds.every(kind=>refs.filter(ref=>ref.kind===kind).length<=model.maxReferences[kind])
+        || (model.maxReferences.total!=null && refs.length>model.maxReferences.total)) stop();
+      if (refs.length) {
+        const params={duration:command.seconds,resolution:command.resolution,aspect_ratio:command.aspectRatio};
+        const effective=modelModule.m(row,{videoCategory:'image_ref',params},'reference');
+        const declarations=effective?.hubProfile?.references;
+        if (!declarations || effective.hubProfile.defaultConflict) stop();
+        for (const kind of kinds) {
+          const count=refs.filter(ref=>ref.kind===kind).length;
+          const declared=declarations[`${kind}s`] ?? declarations[kind];
+          if (count && (declared?.supported!==true || !readyNumber(declared.max) || count>declared.max || count<(declared.min??0))) stop();
+          if (declared?.required && !count) stop();
+        }
+      }
+      return row;
+    }
+    const nodes=()=>unref(graph.nodes)??[];
+    const markerTitle=`行舟影视 ${command.marker}`;
+    const marked=(node)=>node?.type==='video' && (node.data?.filmUstoriAttempt===command.marker || node.data?.title===markerTitle);
+    const active=(nodeId)=>{
+      const markedNodes=nodes().filter(marked);
+      if (markedNodes.length!==1 || (nodeId && markedNodes[0].id!==nodeId)) stop();
+      return markedNodes[0];
+    };
+    async function snapshot() {
+      check(false);
+      const response=await client.getSnapshot(projectId,expectedCanvas);
+      const body=await response.json();
+      check(false);
+      const content=body?.data?.content;
+      if (!response.ok || body.success!==true || body.data._id!==expectedCanvas || !Array.isArray(content?.nodes) || !Array.isArray(content?.edges)) stop();
+      return content;
+    }
+
+    if (action==='recover') {
+      check(false);
+      const recoverId=detail?.nodeId ?? command.nodeId;
+      const persisted=(await snapshot()).nodes.filter(marked);
+      if (persisted.length!==1 || recoverId && persisted[0].id!==recoverId) return ok({status:'reconciliation-required',nodeId:recoverId});
+      const {id:nodeId,data}=persisted[0];
+      const local=nodes().find(node=>node.id===nodeId && marked(node));
+      const observedTask=String(data?.taskId || local?.data?.taskId || detail?.providerTaskId || command.providerTaskId || '');
+      if (command.providerTaskId && observedTask!==command.providerTaskId) stop();
+      if (data?.videoUrl) return ok({status:'succeeded',nodeId,providerTaskId:observedTask,resultUrl:data.videoUrl});
+      if (!observedTask) return ok({status:'reconciliation-required',nodeId});
+      const response=await client.getTask(projectId,'video',observedTask);
+      const body=await response.json();
+      check(false);
+      if (!response.ok || body?.success!==true) return ok({status:'reconciliation-required',nodeId,providerTaskId:observedTask});
+      const row=body.data??{};
+      const status=String(row.status??'').toLowerCase();
+      if (status==='completed' && Array.isArray(row.result?.videos) && typeof row.result.videos[0]==='string')
+        return ok({status:'succeeded',nodeId,providerTaskId:observedTask,resultUrl:row.result.videos[0]});
+      if (status==='failed') return ok({status:'failed',nodeId,providerTaskId:observedTask});
+      return ok({status:['queued','running'].includes(status)?status:'reconciliation-required',nodeId,providerTaskId:observedTask});
+    }
+    check(true);
+    const selectedModel=checkModel();
+    if (action==='validate') {
+      const limits=Object.fromEntries(kinds.map(kind=>[kind,command.references.filter(ref=>ref.kind===kind).length]));
+      for (const match of command.prompt.matchAll(/@(image|video|audio)(\d+)\b/g)) if (Number(match[2])<1 || Number(match[2])>limits[match[1]]) stop();
+      return ok(true);
+    }
+    const cacheKey=Symbol.for(`xingzhou-film-ustori:${command.commandId}`);
+    if (action==='assetChunk') {
+      const {reference,offset,total,mime,data}=detail;
+      if (!readyNumber(offset) || !readyNumber(total) || total<1 || total>100*1024*1024 || !mime.startsWith(`${reference.kind}/`)) stop();
+      const cache=globalThis[cacheKey]??=new Map();
+      if (!cache.has(reference.index)) {
+        cache.set(reference.index,{chunks:[],offset:0,total,mime});
+        setTimeout(()=>{delete globalThis[cacheKey];},Math.max(0,command.deadline-Date.now())+5000);
+      }
+      const file=cache.get(reference.index);
+      if (file.total!==total || file.mime!==mime || offset>file.offset) stop();
+      if (offset===file.offset) {
+        const bytes=Uint8Array.from(atob(data),char=>char.charCodeAt(0));
+        if (!bytes.length || file.offset+bytes.length>total) stop();
+        file.chunks.push(bytes);file.offset+=bytes.length;
+      }
+      return ok({offset:file.offset});
+    }
+    if (action==='upload') {
+      const file=globalThis[cacheKey]?.get(detail.index);
+      if (!file || file.offset!==file.total || typeof overlays?.onCanvasUploadChange!=='function') stop();
+      const old=new Set(nodes().map(node=>node.id));
+      const extension=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm',
+        'video/quicktime':'mov','audio/aac':'aac','audio/wav':'wav','audio/x-wav':'wav','audio/mpeg':'mp3','audio/mp4':'m4a','audio/ogg':'ogg','audio/flac':'flac'})[file.mime];
+      const filename=extension&&!/\.[a-z\d]{2,5}$/i.test(detail.name)?`${detail.name}.${extension}`:detail.name;
+      const asset=new File(file.chunks,filename,{type:file.mime});
+      globalThis[cacheKey].delete(detail.index);
+      await overlays.onCanvasUploadChange({target:{files:[asset],value:''}});
+      for (let i=0;i<100;i++) {
+        check(true);
+        const candidates=nodes().filter(node=>!old.has(node.id) && node.type===detail.kind);
+        if (candidates.length>1) stop();
+        const source=candidates[0];
+        if (source?.data?.[`${detail.kind}Url`]) return ok(source.id);
+        if (source?.data?.status==='failed') stop();
+        await sleep(250);
+      }
+      stop();
+    }
+    if (action==='prepareNode') {
+      if (nodes().some(marked)) stop();
+      const old=new Set(nodes().map(node=>node.id));
+      menus.closeAddNodeMenu?.();
+      menus.handleAddNodeFromPane('video');
+      check(true);
+      const added=nodes().filter(node=>!old.has(node.id) && node.type==='video');
+      if (added.length!==1) stop();
+      const node=added[0];
+      const title=markerTitle;
+      Object.assign(node.data,{title,filmUstoriAttempt:command.marker,model:command.modelId,
+        videoCategory:detail.length?'image_ref':'t2v',params:{duration:command.seconds,resolution:command.resolution,aspect_ratio:command.aspectRatio}});
+      const prompt=command.prompt.replace(/\r\n?/g,'\n');
+      const aliases=new Map(), indexes={image:0,video:0,audio:0};
+      if (detail.length!==command.references.length || detail.length && typeof references?.attachCanvasNodeToSelected!=='function') stop();
+      for (const [index,sourceId] of detail.entries()) {
+        const kind=command.references[index].kind;
+        const source=nodes().find(row=>row.id===sourceId && row.type===kind && row.data?.[`${kind}Url`]);
+        if (!source) stop();
+        const alias=`@${kind}${++indexes[kind]}`;
+        source.data.title=alias.slice(1);
+        graph.selectedNodeId.value=node.id;
+        references.attachCanvasNodeToSelected(source);
+        aliases.set(alias,source.id);
+      }
+      const mentions=[...prompt.matchAll(/@(image|video|audio)\d+\b/g)].map(match=>({
+        mentionId:`mention-v2-${crypto.randomUUID().replaceAll('-','')}`,kind:'node',targetId:aliases.get(match[0]),
+        labelSnapshot:match[0],start:match.index,end:match.index+match[0].length,referenceIdentity:`node:${aliases.get(match[0])}`,bindingOrigin:'existing',
+      }));
+      node.data.prompt=prompt;
+      node.data.mentionDocument={mentionSchemaVersion:2,text:prompt,mentions};
+      node.data.filmUstoriSourceNodes=detail;
+      graph.selectedNodeId.value=node.id;
+      await shared.persistGraph();
+      for (let i=0;i<14;i++) {
+        const saved=await snapshot();
+        const persisted=saved.nodes.find(row=>row.id===node.id && marked(row));
+        if (persisted?.data?.model===command.modelId && persisted.data.params?.duration===command.seconds && persisted.data.prompt===prompt
+          && sameSources(saved.edges,node.id,detail)) return ok(node.id);
+        await sleep(400);
+      }
+      stop();
+    }
+    if (action==='validateNode' || action==='click') {
+      const node=active(detail.nodeId);
+      if (node.data.taskId || node.data.videoUrl || node.data.isSubmitting || node.data.submissionState
+        || node.data.model!==command.modelId || node.data.params?.duration!==command.seconds || node.data.params?.resolution!==command.resolution
+        || node.data.params?.aspect_ratio!==command.aspectRatio || graph.selectedNodeId.value!==node.id
+        || !sameSources(unref(graph.edges),node.id,node.data.filmUstoriSourceNodes)) stop();
+      if (action==='validateNode') {
+        for (let i=0;i<24 && unref(generation.hubQuotePending);i++) {await sleep(250);check(true);}
+        if (unref(generation.hubQuotePending) || !empty(unref(generation.hubInputError))) stop();
+        return ok(true);
+      }
+      check(true);
+      if (unref(generation.hubQuotePending) || !empty(unref(generation.hubInputError))) stop();
+      const originalFetch=window.fetch;
+      const endpoint='/api/likecanvas/video/generate';
+      let sent=false,acceptance=Promise.resolve('');
+      function guardedFetch(input,init) {
+        const uri=new URL(typeof input==='string'?input:input?.url ?? input?.href,location.href);
+        if(uri.pathname!==endpoint){
+          const method=String(init?.method||input?.method||'GET').toUpperCase();
+          if(!['GET','HEAD','OPTIONS'].includes(method))stop();
+          return originalFetch.call(this,input,init);
+        }
+        if(uri.origin!==SITE)stop();
+        if (typeof init?.body!=='string' || init.method!=='POST') stop();
+        const wire=JSON.parse(init.body);
+        if (wire?.node_id!==node.id || !id(wire.snapshot_id) || !id(wire.use_api_name)) stop();
+        check(true);
+        const mode=command.references.length?'reference':'t2v';
+        const options=modelModule.m(selectedModel,{videoCategory:node.data.videoCategory,params:node.data.params},mode)?.args;
+        if (sent || active(node.id)!==node || graph.selectedNodeId.value!==node.id || uri.searchParams.get('project_id')!==projectId
+          || !sameSources(unref(graph.edges),node.id,node.data.filmUstoriSourceNodes)
+          || wire.snapshot_id!==expectedCanvas || wire.use_api_name!==command.modelId || wire.node_name!==markerTitle || wire.is_edit!==false || typeof modelModule.v!=='function'
+          || Number(modelModule.v(wire.params,'duration',options?.duration))!==command.seconds
+          || modelModule.v(wire.params,'resolution',options?.resolution)!==command.resolution
+          || modelModule.v(wire.params,'aspect_ratio',options?.aspect_ratio)!==command.aspectRatio) stop();
+        sent=true;
+        const timeout=AbortSignal.timeout(Math.max(1,command.deadline-Date.now()));
+        const signal=init.signal?AbortSignal.any([init.signal,timeout]):timeout;
+        const pending=originalFetch.call(this,input,{...init,signal,body:JSON.stringify({...wire,operation_id:command.marker.slice(-32)})});
+        acceptance=pending.then(response=>response.clone().json()).then(body=>body?.success===true && id(body.data?.task_id)?body.data.task_id:'',()=> '');
+        return pending;
+      }
+      window.fetch=guardedFetch;
+      try {
+        await generation.generateNodeContent('video');
+        return ok({sent,providerTaskId:await acceptance});
+      } finally {
+        if (window.fetch===guardedFetch) window.fetch=originalFetch;
+      }
+    }
+    return {ok:false};
+  } catch {
+    return action==='inspect'?ok({url:visiblePage(),ready:false,error:'UStori 网页结构或参数可能已调整，未提交生成，请核对。'}):{ok:false};
+  }
+
+  function sameSources(edges,nodeId,expected) {
+    if (!Array.isArray(edges) || !Array.isArray(expected) || expected.length!==command.references.length) return false;
+    const connected=new Set(edges.filter(edge=>edge.target===nodeId).map(edge=>edge.source));
+    return connected.size===expected.length && expected.every(source=>connected.has(source));
+  }
 }
-function inspect(){const app=ctx('app'),canvas=selectedCanvas();if(!/^\/projects\/[a-f0-9]{24}$/.test(location.pathname)||val(app.projectId)!==location.pathname.split('/').at(-1))throw Error('项目尚未就绪');return {url:location.origin+location.pathname,canvasId:canvas.id,canvasName:canvas.name,ready:true,canWrite:!val(app.isReadonly),models:(val(ctx('models').videoModels)||[]).map(m=>m.value).filter(Boolean)};}
-function check(c){if(c.deadline&&Date.now()>=c.deadline)throw Error('任务准备已超时，请核对原画布，不会继续生成');const info=inspect();if(info.url!==c.projectUrl)throw Error('当前Like项目与绑定不同，请打开已绑定项目后重试');if(info.canvasId!==c.canvasId)throw Error('当前Like画布与绑定不同，请切回已绑定画布，或在行舟的Like连接中重新保存当前画布');if(!info.canWrite)throw Error('当前Like画布没有编辑权限，已停止提交');return info;}
-const nodes=()=>val(ctx('graph').nodes)||[];
-function outcome(n){const d=n?.data||{};if(!n)return {status:'uncertain',message:'未找到原节点，请在原画布核对，不会重新生成'};if(d.videoUrl)return {status:'success',url:d.videoUrl,nodeId:String(n.id),taskId:String(d.taskId||'')};if(['failed','error','cancelled','canceled'].includes(d.status))return {status:'failed',nodeId:String(n.id),taskId:String(d.taskId||''),message:String(d.errorDetail||d.error||'网站任务失败').slice(0,500)};return {status:d.taskId?'submitted':'uncertain',nodeId:String(n.id),taskId:String(d.taskId||''),message:d.taskId?'网站原任务处理中':'节点已保留但提交尚未确认，请在原画布核对'};}
-async function asset(c,ref){const chunks=[];let offset=0,total=1,mime='';while(offset<total){const id=crypto.randomUUID();const part=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{assets.delete(id);reject(Error('读取选中素材超时，未重新提交生成'));},65000);assets.set(id,{resolve,reject,timer});window.postMessage({source:'xz-like-main',type:'asset',id,commandId:c.id,jobId:c.jobId,index:ref.index,offset},location.origin);});if(!part.ok)throw Error(part.error||'读取参考素材失败');total=part.total;mime=part.mime;if(!Number.isSafeInteger(total)||total<1||total>100*1024*1024)throw Error('参考素材大小无效');const binary=atob(part.data),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));if(!bytes.length)throw Error('素材读取中断');chunks.push(bytes);offset+=bytes.length;}return new File(chunks,ref.name||ref.kind,{type:mime});}
-async function makeVideo(c){const g=ctx('graph'),old=new Set(nodes().map(n=>n.id));ctx('canvas-menus').handleAddNodeFromPane('video');let n;for(let i=0;i<30;i++){n=nodes().find(n=>!old.has(n.id)&&n.type==='video');if(n)break;await sleep(100);}if(!n)throw Error('未能创建视频节点');n.data.title='行舟视频 '+c.jobId.slice(0,8);n.data.xingzhouJobId=c.jobId;n.data.model=c.model;n.data.params={...c.params};n.data.videoCategory='image_ref';g.selectedNodeId.value=n.id;await ctx('shared-node-content').persistGraph();return n;}
-async function submit(c){check(c);if(c.model!=='doubao_seedance_2_5'||!inspect().models.includes(c.model))throw Error('当前画布没有Seedance 2.5型号');const previous=nodes().find(n=>n.data?.xingzhouJobId===c.jobId&&n.type==='video');if(previous)return outcome(previous);
-const counts={image:0,audio:0,video:0};for(const ref of c.references||[]){if(!Object.hasOwn(counts,ref.kind))throw Error('参考类型无效');counts[ref.kind]++;}for(const match of String(c.prompt).matchAll(/@(image|audio|video)(\d+)\b/g))if(Number(match[2])<1||Number(match[2])>counts[match[1]])throw Error('提示词中的'+match[0]+'没有对应素材，尚未生成');
-const mapping=new Map(),indexes={image:0,audio:0,video:0};for(const ref of c.references){check(c);const index=++indexes[ref.kind],alias='@'+ref.kind+index,file=await asset(c,ref);const old=new Set(nodes().map(n=>n.id));await ctx('overlays').onCanvasUploadChange({target:{files:[file],value:''}});let source;for(let elapsed=0;elapsed<60000;elapsed+=250){check(c);source=nodes().find(n=>!old.has(n.id)&&n.type===ref.kind);if(source?.data?.[ref.kind+'Url'])break;if(source&&['failed','error'].includes(source.data.status))throw Error('网站上传'+alias+'失败，尚未生成视频');await sleep(250);}if(!source?.data?.[ref.kind+'Url'])throw Error('网站上传'+alias+'未完成，已保留成功素材，尚未生成视频');source.data.title=ref.kind+index;source.data.xingzhouJobId=c.jobId;mapping.set(alias,source);}
-check(c);const n=await makeVideo(c),g=ctx('graph');for(const ref of mapping.values()){g.selectedNodeId.value=n.id;ctx('references').attachCanvasNodeToSelected(ref);}const prompt=String(c.prompt).replace(/\r\n?/g,'\n'),mentions=[];for(const match of prompt.matchAll(/@(image|audio|video)(\d+)\b/g)){const source=mapping.get(match[0]);mentions.push({mentionId:'mention-v2-'+crypto.randomUUID().replaceAll('-',''),kind:'node',targetId:String(source.id),labelSnapshot:match[0],start:match.index,end:match.index+match[0].length,referenceIdentity:'node:'+source.id,bindingOrigin:'existing'});}n.data.prompt=prompt;n.data.mentionDocument={mentionSchemaVersion:2,text:prompt,mentions};n.data.xingzhouSubmissionAttempted=true;g.selectedNodeId.value=n.id;await ctx('shared-node-content').persistGraph();await sleep(400);check(c);
-// Exactly one call for this durable job marker. Recovery uses taskStatus only.
-const approvalId=crypto.randomUUID();const approval=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{assets.delete(approvalId);reject(Error('本机提交授权已失效，请核对原画布'));},10000);assets.set(approvalId,{resolve,reject,timer});window.postMessage({source:'xz-like-main',type:'authorize',id:approvalId,commandId:c.id,jobId:c.jobId},location.origin);});if(!approval.ok)throw Error(approval.error||'本机已取消本次提交');check(c);
-const target=nodes().find(node=>node.id===n.id&&node.type==='video'&&node.data?.xingzhouJobId===c.jobId);
-if(!target)throw Error('原任务节点已移除或发生变化，请核对原画布');
-ctx('graph').selectedNodeId.value=target.id;
-const generation=ctx('generation').generateNodeContent('video');if(generation?.catch)generation.catch(()=>{});for(let elapsed=0;elapsed<90000;elapsed+=500){await sleep(500);check(c);const current=nodes().find(x=>x.id===n.id);const result=outcome(current);if(result.status==='success'||result.status==='failed'||result.taskId)return result;}return outcome(nodes().find(x=>x.id===n.id));}
-window.addEventListener('message',async event=>{if(event.source!==window||event.origin!==location.origin||event.data?.source!=='xz-like-isolated')return;const m=event.data;if(m.type==='asset-reply'){const p=assets.get(m.id);if(p){clearTimeout(p.timer);assets.delete(m.id);p.resolve(m.result);}return;}try{let result;if(m.type==='inspect')result=inspect();else if(m.type==='command'){const c=m.data;check(c);if(c.op==='taskStatus')result=outcome(nodes().find(n=>n.id===c.nodeId||n.type==='video'&&n.data?.xingzhouJobId===c.jobId));else if(c.op==='submitVideo'){if(activeCommand)throw Error('本画布有另一条行舟任务正在准备，请稍后再提交');activeCommand=c.id;try{result=await submit(c);}finally{activeCommand=null;}}else throw Error('不支持的画布操作');}else return;window.postMessage({source:'xz-like-main',type:'response',id:m.id,ok:true,result},location.origin);}catch(e){window.postMessage({source:'xz-like-main',type:'response',id:m.id,ok:false,error:String(e.message||e).slice(0,500)},location.origin);}});
-})();

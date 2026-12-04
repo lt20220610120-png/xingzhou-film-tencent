@@ -1,3 +1,4 @@
+import {isRetiredLikeProfile,LEGACY_USTORI_MESSAGE} from './likeConnector.js';
 import {normalizeCapabilities} from './modelCapabilities.js';
 // ============================================================
 // canvasStore.js — 画布领域逻辑（纯函数）
@@ -115,7 +116,7 @@ export const generationMediaProfiles = (state, kind) => {
   const profiles = (state.mediaProfiles || []).filter((profile) => profile.kind === kind && !profile.legacyTaskOnly).map((profile) =>
     isFeituoEndpoint(profile.endpoint) && credential
       ? { ...profile, apiKey: profile.apiKey||credential.apiKey }
-      : profile);
+      : isRetiredLikeProfile(profile)?{...profile,name:profile.name+' · '+LEGACY_USTORI_MESSAGE}:profile);
   const fallback = feituoModels.find((model) => model.kind === kind);
   if (credential && fallback && !profiles.some((profile) => isFeituoEndpoint(profile.endpoint))) {
     profiles.push({ ...credential, kind, endpoint: FEITUO_ENDPOINT, name: `飞拓${MEDIA_KINDS[kind]}`, model: fallback.id });

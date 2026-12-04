@@ -1,3 +1,4 @@
+import {isRetiredLikeProfile,LEGACY_USTORI_MESSAGE} from '../../core/likeConnector.js';
 import HoverInfo from './HoverInfo.jsx';
 import {promptDisplayParts,recommendedPromptDuration} from '../../core/promptDisplay.js';
 import DurationEstimateBadge from './DurationEstimateBadge.jsx';
@@ -158,8 +159,8 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
   const fnko=profile?.provider==='fnko'||/^https:\/\/fanke2026\.xyz(?:\/|$)/.test(profile?.endpoint||'');
   const autodl=!!profile&&effectiveVideoProtocol(profile)==='autodl';
   const available=profile?profileModels(profile,kind):[{id:'',name:'请先配置 API'}];
-  const missingModel=selection.enabled&&Boolean(value.model||profile?.model)&&!available.some(m=>m.id===(value.model||profile?.model));
-  const configuredModel=(missingModel?null:available.find(m=>m.id===value.model) || available.find(m=>m.id===profile?.model) || available[0])||{id:'',name:'请选择可用的 LibTV 型号'};
+  const missingModel=(selection.enabled||profile?.provider==='likeai')&&Boolean(value.model||profile?.model)&&!available.some(m=>m.id===(value.model||profile?.model));
+  const configuredModel=(missingModel?null:available.find(m=>m.id===value.model) || available.find(m=>m.id===profile?.model) || available[0])||{id:'',name:'请选择当前连接可用的型号'};
  const libtv=profile?.provider==='libtv',ownerKey=profile?.libtvOwnerKey;
  const schema=useLibTVRead(api,'schema',[accountId,ownerKey,scope.libtvSlotId,scope.libtvIdentity,kind,configuredModel.id],
   refresh=>api.libtvModelSchema({...scope,model:configuredModel.id,kind,...(refresh?{refresh:true}:{})}),Boolean(libtv&&configuredModel.id&&api.libtvModelSchema));
@@ -255,6 +256,8 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
     });
    }
       if(durationSelection.issue)throw Error(durationSelection.issue);
+      if(isRetiredLikeProfile(profile))throw Error(LEGACY_USTORI_MESSAGE);
+      if(profile?.provider==='likeai'&&missingModel)throw Error('当前 UStori 画布已无所选型号，请刷新连接后重新选择。');
       if(!libtv&&profile?.provider!=='likeai'&&profile?.provider!=='codexLocalImage'&&!profile?.apiKey&&!(kind==='video'&&profile?.videoProtocol==='custom'&&profile?.videoAdapter?.authMode==='none'))throw new Error('请先在 API 接口设置中填写 API Key');
       const input=normalizeGenerationReferences(kind==='video'?matchBasicReferences(value,candidates,autoOptions):value);
       validateCompiledBinding(input,[...new Set([...allowedKinds,'audio'])]);

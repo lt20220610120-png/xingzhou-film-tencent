@@ -1,37 +1,135 @@
-const BASE='http://127.0.0.1:18764';let busy=false;
-const claimKey=id=>'like-command:'+id;
-const projectPage=/^https:\/\/likeai\.pro\/projects\/[a-f0-9]{24}$/;
-chrome.storage.local.setAccessLevel?.({accessLevel:'TRUSTED_CONTEXTS'});
-async function call(path,body,token){const r=await fetch(BASE+path,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});const value=await r.json();if(!r.ok)throw Error(value.error||'本机连接失败');return value;}
-async function paired(){return (await chrome.storage.local.get('token')).token;}
-async function claimFor(message,sender){
- if(sender.id!==chrome.runtime.id||!sender.tab||!projectPage.test(sender.url||'')||typeof message.commandId!=='string'||message.commandId.length>100)throw Error('本次任务没有授权');
- const key=claimKey(message.commandId),claim=(await chrome.storage.session.get(key))[key];
- if(!claim||claim.tabId!==sender.tab.id||new URL(claim.url).pathname!==new URL(sender.url).pathname||message.jobId!==claim.jobId||claim.deadline<=Date.now())throw Error('本次任务没有授权');
- return claim;
+importScripts('main.js');
+
+const BASE='http://127.0.0.1:18764';
+const SITE='https://www.ustori.com';
+const activeTabs=new Set();
+let polling=false;
+
+void chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
+
+function officialPage(value){
+ try{
+  const url=new URL(value);
+  return url.origin===SITE&&(/^\/projects\/[a-f0-9]{24}\/?$/.test(url.pathname)||/^\/all-projects\/?$/.test(url.pathname));
+ }catch{return false;}
 }
-async function poll(){if(busy)return;busy=true;try{const token=await paired();if(!token)return;const tabs=await chrome.tabs.query({url:'https://likeai.pro/projects/*'}),pages=[];
- for(const tab of tabs)try{const page=await chrome.tabs.sendMessage(tab.id,{kind:'inspect'});if(page)pages.push({...page,url:page.url||tab.url,tabId:tab.id});}catch{}
- const response=await call('/poll',{pages},token);await chrome.storage.local.set({lastConnected:Date.now(),lastError:''});
- const expired=Object.entries(await chrome.storage.session.get(null)).filter(([key,claim])=>key.startsWith('like-command:')&&claim.deadline<=Date.now()).map(([key])=>key);
- if(expired.length)await chrome.storage.session.remove(expired);
- for(const command of response.commands||[]){const page=pages.find(p=>p.id===command.pageId);if(!page)continue;const claimed=(await chrome.storage.local.get('claimed')).claimed||{};const duplicate=command.op==='submitVideo'&&claimed[command.jobId];if(command.op==='submitVideo'){claimed[command.jobId]=Date.now();const entries=Object.entries(claimed).sort((a,b)=>b[1]-a[1]).slice(0,2000);await chrome.storage.local.set({claimed:Object.fromEntries(entries)});}const actual=duplicate?{...command,op:'taskStatus'}:command;
- const key=claimKey(command.id);
- await chrome.storage.session.set({[key]:{jobId:command.jobId,op:actual.op,count:actual.references?.length||0,tabId:page.tabId,url:page.url,deadline:command.deadline}});
- try{const receipt=await chrome.tabs.sendMessage(page.tabId,{kind:'command',command:actual});if(!receipt?.received)throw Error('网页未确认接收任务');}
- catch{try{await call('/reply',{id:command.id,ok:false,uncertain:true,error:'网页连接中断，请先核对原画布；不会自动重新生成'},token);}finally{await chrome.storage.session.remove(key);}}
- }
-}catch(e){await chrome.storage.local.set({lastError:String(e.message||e).slice(0,200)});}finally{busy=false;}}
-chrome.alarms.create('like-reconnect',{periodInMinutes:0.5});chrome.alarms.onAlarm.addListener(()=>poll());chrome.runtime.onStartup.addListener(()=>poll());chrome.runtime.onInstalled.addListener(()=>poll());
+async function call(path,body,token){
+ const response=await fetch(BASE+path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',
+  ...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+ const result=await response.json();
+ if(!response.ok)throw Error(result.error||'UStori 本机连接失败');
+ return result;
+}
+const paired=async()=>(await chrome.storage.local.get('token')).token;
+async function evaluate(tab,document,action,command,detail){
+ const [result]=await chrome.scripting.executeScript({target:{tabId:tab,...(document?{documentIds:[document]}:{frameIds:[0]})},
+  world:'MAIN',func:ustoriWorkbench,args:[action,command??null,detail??null]});
+ if(!result?.documentId||(document&&result.documentId!==document)||!result.result?.ok)
+  throw Error('UStori 网页结构或参数可能已调整，未提交生成，请核对。');
+ return {value:result.result.value,document:result.documentId};
+}
+async function inspect(tab){
+ try{
+  const {value,document}=await evaluate(tab.id,null,'inspect');
+  return {...value,id:tab.id+':'+document,tab:tab.id,document};
+ }catch{return null;}
+}
+async function upload(page,c,ref,token){
+ let offset=0;
+ do{
+  const params=new URLSearchParams({id:c.id,jobId:c.jobId,index:ref.index,offset});
+  const response=await fetch(BASE+'/asset?'+params,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(25000)});
+  if(!response.ok)throw Error('当前参考素材读取授权已失效');
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  let binary='';
+  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  const total=Number(response.headers.get('X-Total-Length'));
+  const {value}=await evaluate(page.tab,page.document,'assetChunk',c,{reference:ref,offset,total,data:btoa(binary),mime:response.headers.get('Content-Type')});
+  if(value.offset<=offset||value.offset>total)throw Error('参考素材读取中断');
+  offset=value.offset;
+  if(offset===total)break;
+ }while(Date.now()<c.deadline);
+ return (await evaluate(page.tab,page.document,'upload',c,ref)).value;
+}
+function resultPacket(result){
+ const status={succeeded:'success',queued:'submitted','reconciliation-required':'uncertain'}[result.status]||result.status;
+ return {status,nodeId:result.nodeId,taskId:result.providerTaskId,url:result.resultUrl};
+}
+async function dispatch(page,packet,token){
+ if(activeTabs.has(page.tab))return;
+ const command={...packet,commandId:packet.id,marker:packet.jobId,modelId:packet.model,seconds:packet.params?.duration,
+  resolution:packet.params?.resolution,aspectRatio:packet.params?.aspect_ratio,providerTaskId:packet.taskId};
+ const report=(value)=>call('/reply',{id:command.id,...value},token);
+ const act=(action,detail)=>evaluate(page.tab,page.document,action,command,detail).then(next=>next.value);
+ activeTabs.add(page.tab);
+ let nodeId,authorized=false;
+ try{
+  if(command.op==='taskStatus'){
+   await report({ok:true,result:resultPacket(await act('recover'))});
+   return;
+  }
+  const latch='ustori-paid:'+command.jobId;
+  if((await chrome.storage.local.get(latch))[latch]){
+   await report({ok:true,result:resultPacket(await act('recover'))});
+   return;
+  }
+  await act('validate');
+  const attached=[];
+  for(const ref of command.references)attached.push(await upload(page,command,ref,token));
+  nodeId=await act('prepareNode',attached);
+  await call('/node',{id:command.id,jobId:command.jobId,nodeId},token);
+  await act('validateNode',{nodeId});
+  const approval=await call('/authorize',{id:command.id,jobId:command.jobId,nodeId},token);
+  if(!approval.ok)throw Error('UStori 本次未获提交授权');
+  authorized=true;
+  await chrome.storage.local.set({[latch]:true});
+  const click=await act('click',{nodeId});
+  if(!click.sent)throw Error('UStori 未确认启动原节点');
+  const result=await act('recover',{nodeId,providerTaskId:click.providerTaskId});
+  await report({ok:true,result:resultPacket(result)});
+ }catch(error){
+  await report({ok:false,uncertain:authorized||command.op==='taskStatus',error:String(error.message).slice(0,250)}).catch(()=>{});
+ }finally{activeTabs.delete(page.tab);}
+}
+async function poll(){
+ if(polling)return;
+ polling=true;
+ try{
+  const token=await paired();
+  if(!token)return;
+  const tabs=await chrome.tabs.query({url:SITE+'/*'});
+  const pages=(await Promise.all(tabs.filter(tab=>officialPage(tab.url)).slice(0,30).map(inspect))).filter(Boolean);
+  const response=await call('/poll',{version:2,pages},token);
+  await chrome.storage.local.set({lastConnected:Date.now(),lastError:''});
+  for(const command of response.commands||[]){
+   const page=pages.find(p=>p.id===command.pageId);
+   if(page)void dispatch(page,command,token);
+  }
+ }catch(error){await chrome.storage.local.set({lastError:String(error.message).slice(0,200)});}
+ finally{polling=false;}
+}
+chrome.alarms.create('ustori-reconnect',{periodInMinutes:0.5});
+chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='ustori-reconnect')void poll();});
+chrome.tabs.onUpdated.addListener((_id,change)=>{if(change.url||change.status==='complete')void poll();});
+chrome.tabs.onRemoved.addListener(()=>void poll());
+chrome.runtime.onStartup.addListener(()=>void poll());
+chrome.runtime.onInstalled.addListener(()=>void poll());
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+ if(sender.id!==chrome.runtime.id)return;
+ if(message.kind==='wake'&&sender.tab&&sender.frameId===0&&officialPage(sender.url)){void poll();return;}
+ if(sender.url!==chrome.runtime.getURL('popup.html'))return;
  (async()=>{
-  const internal=sender.id===chrome.runtime.id&&sender.url===chrome.runtime.getURL('popup.html');
-  if(message.kind==='pair'&&internal){const result=await call('/pair',{code:String(message.code||'').trim()});const old=await paired();await chrome.storage.local.set({token:result.token,...(old===result.token?{}:{claimed:{}}),lastError:''});void poll();return {ok:true};}
-  if(message.kind==='status'&&internal){const s=await chrome.storage.local.get(['token','lastConnected','lastError']);return {paired:!!s.token,lastConnected:s.lastConnected,error:s.lastError};}
-  if(message.kind==='wake'&&sender.tab&&projectPage.test(sender.url||'')){void poll();return {ok:true};}
-  if(message.kind==='command-result'){await claimFor(message,sender);const reply=message.reply||{};const result=await call('/reply',{id:message.commandId,ok:reply.ok===true,result:reply.result,error:reply.error,uncertain:reply.uncertain},await paired());await chrome.storage.session.remove(claimKey(message.commandId));return result;}
-  if(message.kind==='authorize'){const claim=await claimFor(message,sender);if(claim.op!=='submitVideo')throw Error('本次生成没有授权');return await call('/authorize',{id:message.commandId,jobId:message.jobId},await paired());}
-  if(message.kind==='asset'){const claim=await claimFor(message,sender);if(claim.op!=='submitVideo'||!Number.isInteger(message.index)||message.index<0||message.index>=claim.count)throw Error('没有这项选中素材的读取授权');const offset=Number(message.offset);if(!Number.isSafeInteger(offset)||offset<0)throw Error('素材读取位置无效');const token=await paired(),r=await fetch(BASE+'/asset?jobId='+encodeURIComponent(claim.jobId)+'&index='+message.index+'&offset='+offset,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(25000)});if(!r.ok)throw Error('本次选中素材读取失败');const bytes=new Uint8Array(await r.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));return {data:btoa(binary),total:Number(r.headers.get('X-Total-Length')),mime:r.headers.get('Content-Type')};}
+  if(message.kind==='pair'){
+   const result=await call('/pair',{code:String(message.code||'').trim()});
+   await chrome.storage.local.set({token:result.token,lastError:''});
+   void poll();
+   return {ok:true};
+  }
+  if(message.kind==='status'){
+   const state=await chrome.storage.local.get(['token','lastConnected','lastError']);
+   return {paired:!!state.token,lastConnected:state.lastConnected,error:state.lastError};
+  }
   throw Error('不支持的连接操作');
- })().then(v=>respond({ok:true,...v})).catch(e=>respond({ok:false,error:String(e.message||e)}));return true;
+ })().then(respond,error=>respond({ok:false,error:String(error.message)}));
+ return true;
 });

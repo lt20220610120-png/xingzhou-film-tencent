@@ -1,3 +1,4 @@
+import {isRetiredLikeProfile,LEGACY_USTORI_MESSAGE} from './likeConnector.js';
 import {storyboardShots} from './storyboardPublication.js';
 import {inferDirectorEpisodeNumber} from './scriptImport.js';
 import {storyboardPromptValue,canRefreshStoryboardBinding} from './promptAssetUsage.js';
@@ -38,6 +39,7 @@ export function storyboardBatchItems({project,scope,episodeId,sceneId,settings={
 }
 export async function storyboardGenerationModel({state,value,getLibTVModel}){
  const profiles=generationMediaProfiles(state,'video'),profile=value.profileId?profiles.find(p=>p.id===value.profileId):activeMediaProfile(state,'video');if(!profile)throw Error('请配置生成接口');
+ if(isRetiredLikeProfile(profile))throw Error(LEGACY_USTORI_MESSAGE);
  const available=profileModels(profile,'video'),libtv=profile.provider==='libtv';
  let model;
  if(libtv){
@@ -45,6 +47,9 @@ export async function storyboardGenerationModel({state,value,getLibTVModel}){
   if(!id||!getLibTVModel)throw Error('请重新选择当前 LibTV 账号可用的模型');
   model=await getLibTVModel(id);
   if(model?.id!==id)throw Error('当前 LibTV 账号无此模型，请重新选择');
+ }else if(profile.provider==='likeai'){
+  model=available.find(row=>row.id===(value.model||profile.model));
+  if(!model)throw Error('当前 UStori 画布已无所选型号，请刷新连接后重新选择。');
  }else model=available.find(m=>m.id===value.model)||available.find(m=>m.id===profile.model)||available[0];
  if(!model?.id)throw Error('请选择生成模型');
  const caps={...videoModelCapabilities(model.id,{}),...model},resolutions=caps.resolutions?.length?caps.resolutions:['固定'];

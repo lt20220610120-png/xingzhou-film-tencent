@@ -33,6 +33,20 @@ function catalogMatches(raw){
  }
  return [...models.values()];
 }
+// The pinned CLI 1.2.0 returns these built-in catalogs with exit code 0
+// when its online config is unavailable. Fingerprint full IDs and names
+// so a smaller, genuinely changed online catalog can still be accepted.
+const builtinCatalogDigests={
+ image:'5671fd739671f807658bb2b1177c30c989b38910eabc63ec1fb3d861d7213d43',
+ video:'b65f396547d4ff82bf4aef103bcafdd8f868edf55bc1f72b763079efbce97dd1',
+};
+function verifyOnlineCatalog(raw,kind){
+ const rows=catalogMatches(raw);
+ const entries=rows.map(({modelKey,modelName})=>[modelKey,modelName]).sort();
+ if(builtinCatalogDigests[kind]===digest(JSON.stringify(entries))){
+  throw Object.assign(networkFailure('FETCH_FAILED'),{catalogFallback:true});
+ }
+}
 const networkStage=(args)=>{
  if(args[0]==='upload')return '上传参考素材';
  if(args[0]==='download')return '下载生成结果';
@@ -339,7 +353,8 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
   const {signal,retryRoute}=options;
   if(signal.aborted)throw stopped();
   const s=session(id),upload=args[0]==='upload';
-  let route,leased=false,channel;
+  const readsCatalog=args[0]==='model'&&args[1]==='search';
+  let route,leased=false,channel,catalogCache;
   try{
     const exe=options.executable||await binary(signal);
     if(!runCLI&&!transport)transport=createTransport();
@@ -347,6 +362,10 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
     route=await channel?.environment({upload,signal,retryRoute,allowFallback:options.allowFallback});
    if(signal.aborted)throw stopped();
    const cwd=path.join(s.dir,'work');fs.mkdirSync(cwd,{recursive:true});
+   // A new process still reuses its disk catalog for five minutes. Give each
+   // directory read (including retries) a separate temporary cache.
+   if(readsCatalog)catalogCache=await fs.promises.mkdtemp(path.join(s.dir,'catalog-read-'));
+   const cacheDir=catalogCache||path.join(s.dir,'cache',vault.rowFor(s)?.identity||'authorization');
    // Keep credentials sealed while proxy and TLS probes are pending.
    const authToken=args[0]==='download'?vault.downloadToken(s):null;
    const configDir=authToken?path.join(s.dir,'token-read'):s.dir;
@@ -356,9 +375,12 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    }
     if(signal.aborted)throw stopped();
     options.beforeRun?.();
-   const result=await (runCLI?untilAbort(runCLI(args,{...options,configDir,cwd,authToken}),signal):spawnCLI(exe,args,{...options,configDir,cwd,authToken,cacheDir:path.join(s.dir,'cache',vault.rowFor(s)?.identity||'authorization'),children,networkEnv:route?.env}));
+   const result=await (runCLI?untilAbort(runCLI(args,{...options,configDir,cwd,authToken,cacheDir}),signal):spawnCLI(exe,args,{...options,configDir,cwd,authToken,cacheDir,children,networkEnv:route?.env}));
    if(signal.aborted)throw stopped();
-   return args[0]==='download'?{ok:true}:parseCLIJSON(result);
+   if(args[0]==='download')return {ok:true};
+   const parsed=parseCLIJSON(result);
+   if(readsCatalog)verifyOnlineCatalog(parsed,args[3]);
+   return parsed;
   }catch(reason){
    if(signal.aborted&&!options.attemptDeadline?.aborted)throw args.includes('--run')?Error('LibTV 本地等待已停止，请查询原画布，不要重复生成'):stopped();
    const error=options.attemptDeadline?.aborted
@@ -368,13 +390,14 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    if(error?.code==='LIBTV_AUTH'){clearMetadata(s);s.verifiedNames?.clear();}
    if(error?.code==='LIBTV_NETWORK'){
     if(!upload||canRetry(error))channel?.invalidate?.(error.routeHint);
-    error.message=reason?.membershipCheck?reason.message:networkStage(args)+'时失败：'+error.message;
+    error.message=reason?.catalogFallback?'LibTV 官网模型目录暂未返回，连接器只返回了内置备用目录。':reason?.membershipCheck?reason.message:networkStage(args)+'时失败：'+error.message;
    }
    throw error;
   }finally{
     if(route?.routeReport)options.onRoute?.(route.routeReport());
    route?.dispose?.();
    if(leased&&!--s.leases){try{seal(s);}catch(error){credentialFailure(error);}finally{s.resolveIdle();s.resolveIdle=null;}}
+   if(catalogCache)await fs.promises.rm(catalogCache,{recursive:true,force:true}).catch(()=>{});
   }
  }
  const hasCredential=s=>fs.existsSync(path.join(s.dir,'credentials.enc'))||fs.existsSync(path.join(s.dir,'credentials.json'));

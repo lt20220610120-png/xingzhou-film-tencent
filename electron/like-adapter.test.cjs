@@ -1,44 +1,104 @@
-const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../browser-extension/like-connector/main.js'),'utf8');
-function fixture(onAuthorize){
- const canvas='b'.repeat(24),project='https://likeai.pro/projects/'+'a'.repeat(24),ref=value=>({__v_isRef:true,value});
- const select=(value,marked=false)=>({component:{type:{name:'ElSelect'},props:{modelValue:value},vnode:{props:{class:marked?'wb-snapshot-select':'node-model-select'}},setupState:{selectedLabel:ref(marked?'目标画布':'模型')}}});
- const toolbar=select(canvas,true),graph={nodes:ref([]),selectedNodeId:ref('')};
- const contexts={app:{projectId:ref('a'.repeat(24)),isReadonly:ref(false)},models:{videoModels:ref([{value:'doubao_seedance_2_5'}])},graph};
- const wb={type:{__name:'Workbench'},provides:Object.fromEntries(Object.entries(contexts).map(([k,v])=>[Symbol('workbench-'+k+'-context'),v])),subTree:{children:[toolbar]}};
- const listeners=[],pending=new Map();let seq=0;
- const window={addEventListener:(_type,fn)=>listeners.push(fn),postMessage:m=>{if(m.type==='response')pending.get(m.id)?.(m);if(m.type==='authorize'){onAuthorize?.(graph);listeners[0]({source:window,origin:'https://likeai.pro',data:{source:'xz-like-isolated',type:'asset-reply',id:m.id,result:{ok:true}}});}}};
- vm.runInNewContext(source,{window,document:{querySelector:()=>({__vue_app__:{_container:{_vnode:{component:wb}}}})},location:{origin:'https://likeai.pro',pathname:'/projects/'+'a'.repeat(24)},crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,File,atob});
- const ask=(type,data)=>new Promise(resolve=>{const id=String(++seq);pending.set(id,resolve);listeners[0]({source:window,origin:'https://likeai.pro',data:{source:'xz-like-isolated',type,data,id}});});
- return {canvas,project,toolbar,wb,contexts,graph,select,ask};
-}
-test('Like canvas identity survives node selection and newly mounted model/parameter selectors',async()=>{
- const f=fixture();assert.equal((await f.ask('inspect')).result.canvasId,f.canvas);
- f.wb.subTree.children.unshift(f.select('doubao_seedance_2_5'),f.select('480p'));
- assert.equal((await f.ask('inspect')).result.canvasId,f.canvas);
- const result=await f.ask('command',{id:'query',op:'taskStatus',projectUrl:f.project,canvasId:f.canvas,jobId:'missing'});
- assert.equal(result.ok,true);assert.equal(result.result.status,'uncertain');
-});
-test('Like adapter rejects missing/ambiguous canvas and actual canvas/project/permission changes',async()=>{
- const f=fixture(),command={id:'query',op:'taskStatus',projectUrl:f.project,canvasId:f.canvas,jobId:'missing'};
- f.wb.subTree.children=[f.select('doubao_seedance_2_5')];assert.equal((await f.ask('inspect')).ok,false);
- f.wb.subTree.children=[f.toolbar,f.select('c'.repeat(24),true)];assert.equal((await f.ask('inspect')).ok,false);
- f.wb.subTree.children=[f.toolbar];f.toolbar.component.props.modelValue='c'.repeat(24);assert.equal((await f.ask('command',command)).ok,false);
- f.toolbar.component.props.modelValue=f.canvas;f.contexts.app.isReadonly.value=true;assert.equal((await f.ask('command',command)).ok,false);
- f.contexts.app.isReadonly.value=false;assert.equal((await f.ask('command',{...command,projectUrl:f.project.replace(/a/g,'d')})).ok,false);
-});
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const path=require('node:path');
+const {webcrypto}=require('node:crypto');
 
-test('a selection change during approval cannot generate on an unrelated Like node',async()=>{
- const f=fixture(graph=>{graph.selectedNodeId.value='other';});
- const video={id:'new',type:'video',data:{}},other={id:'other',type:'video',data:{}};
- f.graph.nodes.value.push(other);
- const generated=[];
- for(const [name,context] of Object.entries({
-  'canvas-menus':{handleAddNodeFromPane:()=>f.graph.nodes.value.push(video)},
-  'shared-node-content':{persistGraph:async()=>{}},
-  generation:{generateNodeContent:()=>{generated.push(f.graph.selectedNodeId.value);video.data.taskId='paid';}}
- }))f.wb.provides[Symbol('workbench-'+name+'-context')]=context;
- const reply=await f.ask('command',{id:'command',jobId:'durable-id',op:'submitVideo',projectUrl:f.project,canvasId:f.canvas,model:'doubao_seedance_2_5',prompt:'fixture',params:{},references:[]});
- assert.equal(reply.ok,true);
- assert.deepEqual(generated,['new']);
+// In the fixture browser, only the three pinned public modules are supplied.
+const source=fs.readFileSync(path.join(__dirname,'../browser-extension/like-connector/main.js'),'utf8')
+ .replace('import(SITE+source)','fixtureImport(source)');
+const origin='https://www.ustori.com',projectId='a'.repeat(24),canvasId='fixture-canvas';
+function fixture(){
+ const ref=value=>({__v_isRef:true,value});
+ const projectUrl=origin+'/projects/'+projectId;
+ const selected=ref(''),nodes=ref([]),edges=ref([]),account=ref({id:'fixture-account'}),readonly=ref(false);
+ const model=(value,label,max)=>({value,label,t2v:'text',reference:'ref',api_controls:{text:true,ref:true},
+  args:{aspect_ratio:{options:['16:9']},resolution:{options:['720p']},duration:{type:'number',min:4,max,step:1}},
+  hubProfile:{references:{images:{supported:true,max:4},audios:{supported:false},videos:{supported:false}}}});
+ const rows=ref([model('std','Seedance 2.5',30),model('flash','Seedance 2.5 flash',27)]);
+ const select={type:{name:'ElSelect'},props:{modelValue:canvasId},setupState:{selectedLabel:'隔离测试画布'}};
+ const toolbar={props:{class:'wb-snapshot-select'},component:select};
+ const location={origin,pathname:'/projects/'+projectId,href:projectUrl};
+ const script={src:origin+'/static/main-BbiT6Ux-.js'};
+ const requests=[];
+ let saved={nodes:[],edges:[]};
+ let invalidWire=false;
+ const graph={nodes,edges,selectedNodeId:selected};
+ const contexts={app:{projectId:ref(projectId),isReadonly:readonly},graph,models:{videoModels:rows},
+  'shared-node-content':{async persistGraph(){saved=structuredClone({nodes:nodes.value,edges:edges.value});}},
+  'canvas-menus':{handleAddNodeFromPane(){nodes.value.push({id:'original-node',type:'video',data:{}});}},
+  generation:{async generateNodeContent(){
+   const node=nodes.value.find(x=>x.id===selected.value);
+   return window.fetch('/api/likecanvas/video/generate?project_id='+projectId,{method:'POST',
+    body:JSON.stringify({node_id:invalidWire?'unrelated-node':node.id,snapshot_id:canvasId,use_api_name:node.data.model,
+     node_name:node.data.title,is_edit:false,params:node.data.params})});
+  }}};
+ const wb={type:{__name:'Workbench'},get props(){return {currentUserId:account.value.id};},
+  provides:Object.fromEntries(Object.entries(contexts).map(([name,value])=>[Symbol('workbench-'+name+'-context'),value])),
+  subTree:{children:[toolbar]}};
+ const modules={
+  '/static/main-BbiT6Ux-.js':{a:()=>({user:account,userProfileLoadCompleted:ref(true),async fetchUser(){}}),W(){}},
+  '/static/likecanvas-CqOnRegi.js':{w:{getSnapshot:async()=>Response.json({success:true,data:{_id:canvasId,content:saved}}),
+   getTask:async()=>Response.json({success:true,data:{status:'completed',result:{videos:['https://cdn.example/result.mp4']}}})}},
+  '/static/videoModelDefaults-CRu_bqDq.js':{m:row=>row,v:(params,key)=>params[key]}
+ };
+ const window={async fetch(url,init){requests.push([url,JSON.parse(init.body)]);return Response.json({success:true,data:{task_id:'original-task'}});}};
+ window.top=window;
+ const run=vm.runInNewContext(source+';ustoriWorkbench',{window,location,document:{
+  querySelector:()=>({__vue_app__:{_container:{_vnode:{component:wb}}}}),querySelectorAll:()=>[script]},
+  fixtureImport:async name=>modules[name],crypto:webcrypto,TextEncoder,Uint8Array,URL,AbortSignal,Response,setTimeout});
+ const command=async()=>{
+  const result=await run('inspect');
+  return {projectId,projectUrl,canvasId,accountId:result.value.accountId,modelId:'flash',seconds:13,resolution:'720p',
+   aspectRatio:'16:9',references:[],marker:'durable-fixture-marker',commandId:'fake-command',deadline:Date.now()+5000,prompt:'Fixture'};
+ };
+ return {wb,toolbar,select,run,command,requests,script,account,readonly,location,rows,saved:()=>saved,badWire:()=>{invalidWire=true;}};
+}
+test('UStori verifies the dedicated canvas selector and exposes independent per-second model options',async()=>{
+ const f=fixture();
+ f.wb.subTree.children.unshift({component:{type:{name:'ElSelect'},props:{modelValue:'unrelated'}}});
+ const result=(await f.run('inspect')).value;
+ assert.equal(result.canvasId,canvasId);
+ assert.equal(result.models.length,2);
+ assert.ok(result.models.every(model=>model.durationByResolution['720p'].includes(7)&&model.durationByResolution['720p'].includes(13)));
+ assert.equal(result.models.find(model=>model.id==='flash').allowedSeconds.at(-1),27);
+ assert.equal(result.models.find(model=>model.id==='std').allowedSeconds.at(-1),30);
+ f.rows.value=f.rows.value.slice(0,1);
+ assert.equal((await f.run('inspect')).value.models.length,1);
+});
+test('UStori refuses expired account, other canvas, readonly, list page, and changed frontend revision',async()=>{
+ const f=fixture(),command=await f.command(),validate=()=>f.run('validate',command);
+ assert.equal((await validate()).ok,true);
+ f.readonly.value=true;assert.equal((await validate()).ok,false);f.readonly.value=false;
+ f.select.props.modelValue='new-canvas';assert.equal((await validate()).ok,false);f.select.props.modelValue=canvasId;
+ f.account.value.id='other-account';assert.equal((await validate()).ok,false);
+ f.script.src=origin+'/static/updated.js';assert.equal((await f.run('inspect')).value.ready,false);
+ f.location.pathname='/all-projects';
+ assert.match((await f.run('inspect')).value.error,/列表/);
+ assert.equal(f.requests.length,0);
+});
+test('UStori checks the actual outgoing node and parameters and only recovers an original node',async()=>{
+ const f=fixture(),command=await f.command();
+ const prepared=await f.run('prepareNode',command,[]);
+ assert.equal(prepared.value,'original-node');
+ const detail={nodeId:prepared.value};
+ assert.equal((await f.run('validateNode',command,detail)).ok,true);
+ const click=await f.run('click',command,detail);
+ assert.equal(click.value.providerTaskId,'original-task');
+ assert.equal(f.requests.length,1);
+ assert.equal(f.requests[0][1].params.duration,13);
+ const wrong=await f.run('recover',{...command,nodeId:'unrelated-node'});
+ assert.equal(wrong.value.status,'reconciliation-required');
+ const result=await f.run('recover',{...command,nodeId:detail.nodeId,providerTaskId:'original-task'});
+ assert.equal(result.value.status,'succeeded');
+ assert.equal(f.requests.length,1);
+});
+test('UStori blocks mutated wire packets before dispatch',async()=>{
+ const f=fixture(),command=await f.command();
+ const prepared=await f.run('prepareNode',command,[]);
+ assert.equal(prepared.ok,true);
+ f.badWire();
+ assert.equal((await f.run('click',command,{nodeId:prepared.value})).ok,false);
+ assert.equal(f.requests.length,0);
 });

@@ -99,7 +99,17 @@ app.whenReady().then(async()=>{
   await wait(()=>libTVFixture.cancellations===2);
   await button('打开连接设置');
   await wait(()=>document.querySelector('select[aria-label="LibTV 网络模式"]')?.value==='custom');
-  for(const width of [760,1280,1920]){
+  const imageCount=()=>run(()=>document.querySelector('[aria-label="LibTV 默认图片型号"]')?.options.length);
+  await button('刷新连接与模型');
+  await wait(()=>document.querySelector('[aria-label="LibTV 默认图片型号"]')?.options.length===2);
+  await run(()=>{libTVFixture.catalogError=true;});
+  await button('刷新连接与模型');
+  await wait(()=>[...document.querySelectorAll('[role=alert]')].some(el=>el.textContent.includes('内置备用目录')));
+  assert.equal(await imageCount(),2);
+  await run(()=>{libTVFixture.catalogError=false;libTVFixture.catalogSize=3;});
+  await button('刷新连接与模型');
+  await wait(()=>document.querySelector('[aria-label="LibTV 默认图片型号"]')?.options.length===3);
+  for(const width of [760,1280,1600,1920]){
    win.setContentSize(width,660);
    await pause(60);
    assert.equal(await run(()=>getComputedStyle(document.querySelector('select[aria-label="LibTV 网络模式"]')).appearance),'base-select');
@@ -108,7 +118,7 @@ app.whenReady().then(async()=>{
     return rect.left>=0&&rect.right<=innerWidth&&dialog.scrollWidth<=dialog.clientWidth+1;
    }));
   }
-  console.log(JSON.stringify({widths:[760,1280,1920],mode:true,invalidProxyRejected:true,successAndFailure:true,sanitizedCopy:true,abortAndDismiss:true}));
+  console.log(JSON.stringify({widths:[760,1280,1600,1920],mode:true,invalidProxyRejected:true,successAndFailure:true,catalogPreservedOnFallback:true,sanitizedCopy:true,abortAndDismiss:true}));
  }catch(error){console.error(error);exit=1;}
  finally{
   win?.destroy();

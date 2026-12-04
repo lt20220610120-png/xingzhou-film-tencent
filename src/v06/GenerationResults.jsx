@@ -1,3 +1,4 @@
+import {ustoriMigrationUrl,LEGACY_USTORI_MESSAGE} from '../../core/likeConnector.js';
 import React, { useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { RefreshCw, Download, Copy, Film, Trash2, ChevronDown, ExternalLink, CircleAlert, CloudUpload } from 'lucide-react';
 import {videoResultKey} from '../../core/projectVideoPool.js';
@@ -117,7 +118,7 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
       {task.checkedAt&&<small>最近检测 {new Date(task.checkedAt).toLocaleTimeString('zh-CN',{hour12:false})}{task.status==='success'?' · 结果已就绪':''}</small>}
       {(task.error || task.warning) && <details className="generation-result-error"><summary>{task.status === 'failed' ? '查看失败原因' : '查看任务提示'}</summary><p>{task.error || task.warning}</p></details>}</>}
       <footer><div className="generation-card-actions">
-        {task.likeCanvasUrl&&<button className="secondary" aria-label="Like 原画布" title="Like 原画布" onClick={()=>api.openExternal(task.likeCanvasUrl)}>{square?<ExternalLink size={14}/>:'Like 原画布'}</button>}
+        {task.likeCanvasUrl&&<button className="secondary" aria-label={ustoriMigrationUrl(task.likeCanvasUrl)?LEGACY_USTORI_MESSAGE:'UStori 原画布'} title={ustoriMigrationUrl(task.likeCanvasUrl)?LEGACY_USTORI_MESSAGE:'UStori 原画布'} onClick={()=>api.openExternal(ustoriMigrationUrl(task.likeCanvasUrl)||task.likeCanvasUrl)}>{square?<ExternalLink size={14}/>:ustoriMigrationUrl(task.likeCanvasUrl)?'迁移至 UStori':'UStori 原画布'}</button>}
         {canStartOriginal&&task.remoteStatus==='awaiting-confirmation'&&<button className="secondary" disabled={busy} onClick={async()=>{
           setBusy(true);setError('');
           try{await api.generationRefresh({id:task.id,startOriginal:true});await onRefresh?.();}

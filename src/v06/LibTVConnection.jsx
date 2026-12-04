@@ -128,7 +128,7 @@ export function LibTVConnection({state,setState,onClose,api=window.xingzhou}) {
   const info=knownStatus||await api.libtvStatus(id?{libtvSlotId:id}:{});
   if(!live.current||epoch!==revision.current)return;
   const nextSlot=info.slots?.find(s=>s.libtvSlotId===(id||info.defaultSlotId)),target=nextSlot?libtvScope(nextSlot):{};
-  setStatus(info);setAccountCheck(null);setRemark(nextSlot?.remark||'');
+  setStatus(info);setDirectory(current=>current?.identity&&current.identity!==info.identity?null:current);setAccountCheck(null);setRemark(nextSlot?.remark||'');
   if(info.loginError)setError(libTVError(info.loginError));
   if(!info.loggedIn||info.pendingLogin){setDirectory(null);setAccounts([]);return;}
   const spaces=await api.libtvAccounts(target);

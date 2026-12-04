@@ -81,3 +81,30 @@ test('a persistent safe CLI read failure retries twice with refreshed routing th
  assert.deepEqual(invalidations,[hint,hint,hint]);
  assert.deepEqual(reports,[undefined,hint,hint]);
 });
+
+const cli120ImageFallback=[
+ ['mj-niji7','Midjourney Niji 7'],['mj-v7','Midjourney V7'],['nebula-core','全能图片模型'],
+ ['nebula-ultra','全能图片模型V2'],['orbit-2-image','艾克斯图片模型'],['qwen','Qwen Image'],
+ ['qwen-edit','Qwen Image Edit'],['seedream-4','即梦4.0'],['seedream-4.5','即梦4.5'],['z-image','Z Image'],
+].map(([modelKey,modelName])=>({modelKey,modelName}));
+
+test('an official CLI fallback is retried in a fresh cache instead of replacing the online catalog',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-catalog-')),caches=[];
+ let imageAttempts=0,onlyFallback=false;
+ const service=createLibTVService({root,safeStorage,ensureBinary:async()=>'/fixture',retryDelays:[0],runCLI:async(args,options)=>{
+  if(args[0]==='account')return {user:{uuid:'fixture'},activeAccount:{accountId:42}};
+  assert.deepEqual(args.slice(0,3),['model','search','--type']);
+  caches.push(options.cacheDir);
+  if(args.at(-1)==='image'&&(onlyFallback||++imageAttempts===1))return{matches:[...cli120ImageFallback].reverse()};
+  return {matches:[{modelKey:'fresh-'+args.at(-1),modelName:'已验证官网模型'}]};
+ }});
+ t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ const fresh=await service.models('alice');
+ assert.equal(fresh.imageModels[0].id,'fresh-image');
+ assert.equal(fresh.videoModels[0].id,'fresh-video');
+ assert.equal(imageAttempts,2);
+ assert.equal(new Set(caches).size,3);
+ assert.ok(caches.every(cache=>typeof cache==='string'&&path.relative(root,cache).startsWith('accounts')&&!fs.existsSync(cache)));
+ onlyFallback=true;
+ await assert.rejects(service.models('alice'),/内置备用目录/);
+});

@@ -33,6 +33,7 @@ exports.verify = async (exe,version,dependencies={}) => {
     assert.ok(asar.extractFile(archive,relative).length>0,`Packaged project module is empty: ${name}`);
   }
   const extension=JSON.parse(asar.extractFile(archive,path.join('browser-extension','like-connector','manifest.json')));assert.equal(extension.manifest_version,3);for(const name of ['background.js','content.js','main.js','popup.html','popup.js'])assert(asar.extractFile(archive,path.join('browser-extension','like-connector',name)).length>0);assert(!extension.permissions.some(p=>['cookies','history','webRequest','nativeMessaging'].includes(p)));
+  if(extension.version==='1.1.0')assert.deepEqual(extension.host_permissions.sort(),['http://127.0.0.1:18764/*','https://www.ustori.com/*']);
   assert.ok(!entries.some(name=>/(?:^|[\\/])(?:xingzhou-data\.json|director-projects\.json|local-provider-migration\.json|protected-skill-vault-2850)(?:$|[\\/])/.test(name)),'Private workspace data must not ship');
   const vault=path.resolve(__dirname,'../output/protected-skill-vault-2850');
   if(fs.existsSync(vault)){
