@@ -1,4 +1,5 @@
-import {normalizeFoundationImageTags} from './foundationImageTags.js';
+import {cleanStoryboardImageTags,normalizeFoundationImageTags} from './foundationImageTags.js';
+import {sceneQualifierLength} from './promptFoundation.js';
 import {inlineVoiceAliases} from './inlineVoiceAliases.js';
 import {adoptedAssetImage} from './adoptedAssetImage.js';
 import {assetHasAdoptedImage} from './assetReferencePolicy.js';
@@ -7,7 +8,6 @@ import {referenceForAssetCard} from './assetImageSlot.js';
 
 const ALIAS=/@(image|audio|video|asset-image)\d+(?!\d)/g;
 const FIELD_CATEGORY={人物:'character',场景:'scene',道具:'prop',音色:'audio'};
-const TIME_OR_POSITION=/^(?:凌晨|清晨|黎明|早晨|上午|中午|午后|下午|黄昏|傍晚|白天|晚上|深夜|午夜|日|夜|晨|内|外)$/;
 const normalizeName=text=>String(text||'').normalize('NFKC').toLowerCase().replace(/q版的/g,'q版').replace(/的/g,'').replace(/[\s【】\[\]（）()·•]/g,'');
 export const generationReferenceKey=ref=>`${ref.kind}:${ref.id||ref.filePath||ref.url||ref.name}`;
 
@@ -29,10 +29,7 @@ function basicSubjects(prompt) {
    const segment=block.slice(segmentStart,end);
    let offset=segment.search(/[^\s•·]/);
    if(offset<0)return;
-   if(field[1]==='场景') {
-    let rest=segment.slice(offset),skip;
-    while((skip=/^([^，,、\s]+)[，,、\s]+/.exec(rest))&&TIME_OR_POSITION.test(skip[1])){offset+=skip[0].length;rest=segment.slice(offset);}
-   }
+   if(field[1]==='场景')offset+=sceneQualifierLength(segment.slice(offset));
    const head=segment.slice(offset).split(/[，,（(。.!！：:@]/)[0].trim();
    if(!head||/^(?:无|没有|暂无|无其他|限制|说明)/.test(head))return;
    const headStart=start+segmentStart+offset;
@@ -139,7 +136,7 @@ export function matchBasicReferences(value,candidates=value.references||[],{allo
  const excluded=new Set(value.autoReferenceExclusions||[]);
  const subjectNames=subjects.map(s=>[s.field,normalizeName(s.name)]);
  const signature=(refs,version)=>fingerprint([subjectNames,pool.map(r=>[generationReferenceKey(r),r.name,r.filename,r.category,r.assetAdopted]),refs.map(generationReferenceKey),[...excluded].sort(),allowedKinds],version);
- if(value.autoReferenceSignature===signature(references))return value;
+ if(value.autoReferenceSignature===signature(references))return cleanStoryboardImageTags(value,{onPromptEdit});
  // Repair cached empty placeholders once on upgrade, without recreating tags
  // the user deliberately erased or changing their existing manual references.
  if([signature(references,'basic-v1'),signature(references,'basic-v2')].includes(value.autoReferenceSignature)&&!subjects.some(subject=>/^[ \t]*[（(]参考[ \t]*@[ \t]*[）)]/.test(originalPrompt.slice(subject.end))))return {...value,autoReferenceSignature:signature(references)};

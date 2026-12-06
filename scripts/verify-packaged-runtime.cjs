@@ -13,6 +13,7 @@ exports.verify = async (exe,version,dependencies={}) => {
     assert.equal(bundled.dependencies[name],manifest.version,`Direct runtime dependency missing: ${name}`);
   }
   const entries=asar.listPackage(archive);
+  console.log({archiveModuleGraph: require('./verify-asar-module-graph.cjs').verifyArchiveModuleGraph(archive)});
   const durationSkill=JSON.parse(asar.extractFile(archive,path.join('core','videoDurationEstimatorSkillV3.json')));
   const durationHashes={
     'SKILL.md':'618717807aeba8f2661aa9c8aa050df5e57c3b355b72641c5d0c09e2beade2bf',
@@ -66,6 +67,10 @@ exports.verify = async (exe,version,dependencies={}) => {
   assert.equal(code,0,JSON.stringify(report));
   assert.equal(report.success,true,JSON.stringify(report));
   assert.equal(report.version,version);
+  const storyboardProviders=['custom','libtv','likeai'];
+  assert.deepEqual(report.storyboardPreflight,{
+    single:storyboardProviders,batch:storyboardProviders,staleVisibleImagesRejected:3,paidRequests:0,
+  },'Packaged storyboard submission preflight did not pass for every provider and entry point');
   console.log(JSON.stringify({packagedRuntime:'PASS',...report}));
   if(path.dirname(fs.realpathSync(testRoot))===temp) {
     await fs.promises.rm(testRoot,{recursive:true,force:true,maxRetries:8,retryDelay:250});

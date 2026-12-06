@@ -50,6 +50,7 @@ app.whenReady().then(async()=>{
    await wait(()=>document.querySelector('textarea[aria-label="提示词"]')?.value.includes('手改花纹'));
    await pause(420);
    assert.match(await text(),/红盖头一方（参考@image1），手改花纹。/);
+   assert.match(await text(),/白日，外，石仙村贺家院门口（参考@image7），手改木门。/);
    assert.doesNotMatch(await text(),/梁彩萍|花纹。（参考/);
    assert.equal(await audioCount(),3);
    assert.equal(await run(()=>referenceFixture.writes.length),0);
@@ -58,11 +59,18 @@ app.whenReady().then(async()=>{
    await wait(()=>document.querySelector('textarea[aria-label="提示词"]')?.value.includes('手搭在桌沿上'));
    assert.match(await text(),/梁彩萍（参考@image1），手搭在桌沿上。；/);
    assert.match(await text(),/红盖头一方（参考@image2），绣并蒂莲。/);
+   assert.match(await text(),/白日，外，石仙村贺家院门口（参考@image8），木门半开。/);
    assert.equal(await run(()=>{referenceFixture.flush();return JSON.parse(localStorage.getItem(referenceFixture.draftKey)).value.prompt.includes('手改花纹。（参考@image1）');}),true);
    assert.equal(await run(()=>referenceFixture.writes.length),0);
 
    await run(()=>referenceFixture.open('archive',false));
    await wait(()=>document.querySelector('textarea[aria-label="提示词"]')?.value.includes('绣旧花纹'));
+   assert.match(await text(),/白日，外，石仙村贺家院门口（参考@image8），木门半开。/);
+   assert.equal(await run(()=>referenceFixture.writes.length),0);
+
+   await run(()=>referenceFixture.open('fresh'));
+   await wait(()=>document.querySelector('textarea[aria-label="提示词"]')?.value.includes('湿石板反光'));
+   assert.equal(await text(),'【基础设定】\n场景：拂晓，室外，白日镇（参考@image1），湿石板反光。');
    assert.equal(await run(()=>referenceFixture.writes.length),0);
 
    await run(()=>referenceFixture.open('main'));
@@ -94,16 +102,17 @@ app.whenReady().then(async()=>{
    assert.equal(await audioCount(),2,'重新勾选只新增一个音色引用');
    await click('保存分镜');
    assert.equal(await run(()=>referenceFixture.writes.length),1);
+   assert.match(await run(()=>referenceFixture.writes[0].updates.content),/白日，外，石仙村贺家院门口（参考@image7），手改木门。/);
    await run(()=>referenceFixture.open('main'));
    await wait(()=>document.querySelector('textarea[aria-label="提示词"]')?.value.includes('手改花纹'));
    assert.doesNotMatch(await text(),/花纹。（参考/);
    await click('重新载入本条关联素材');
-   await wait(()=>[...document.querySelectorAll('.reference-alias')].filter(el=>el.textContent.trim().startsWith('@image')).length===2);
+   await wait(()=>[...document.querySelectorAll('.reference-alias')].filter(el=>el.textContent.trim().startsWith('@image')).length===8);
    assert.match(await text(),/手改花纹。/);
    assert.doesNotMatch(await text(),/花纹。（参考/);
    assert.equal(await run(()=>referenceFixture.writes.length),1,'重新载入只更新草稿');
    assert.equal(await run(()=>referenceFixture.generations),0);
-   console.log(width+' px: 分镜草稿、只读旧版、音频单行及实际播放通过');
+   console.log(width+' px: 场景引用落位、手改草稿、只读旧版、音频单行及实际播放通过');
    win.destroy();win=null;
   }
  }catch(error){code=1;console.error(error);}

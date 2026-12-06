@@ -195,6 +195,7 @@ def main():
     mode.add_argument('--allow-rollback',action='store_true',help='明确允许三个更新渠道回到该已验证版本')
     parser.add_argument('--prepare-upload',action='store_true',help='只建 GitHub 草稿，供校验后的上传流程使用')
     parser.add_argument('--use-staged-mirror',action='store_true',help='使用服务器上已校验的同版本安装包')
+    parser.add_argument('--verify-upgrade-from',type=Path,help='公开前使用指定旧版安装包验证本次签名清单、续传和安装交接')
     args=parser.parse_args()
     version=args.version
     version_tuple(version)
@@ -208,6 +209,10 @@ def main():
     with source.open('rb') as stream:
         digest=hashlib.file_digest(stream,'sha256').hexdigest()
     size=source.stat().st_size
+    # A direct publish or resumed upload can select an installer from an earlier build.
+    # Verify the selected NSIS payload before changing any public channel.
+    if version_tuple(version) >= version_tuple('2.8.234'):
+        subprocess.run(['node',str(ROOT/'scripts/verify-installer.cjs'),str(source),version],check=True)
     request=github_request()
     order={'resume':args.resume,'rollback':args.allow_rollback}
     try:
@@ -215,6 +220,14 @@ def main():
         verify_manifests(channels)
         check_release_order(version,digest,size,channels,**order)
         check_latest_public_release(request,version,**order)
+        manifest=signed_manifest(version,name,notes,digest,size,[item for item in channels.values() if item['version']==version])
+        content=(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n').encode('utf-8')
+        if args.verify_upgrade_from:
+            with tempfile.TemporaryDirectory(prefix='xz-upgrade-candidate-') as temp:
+                candidate=Path(temp)/'latest.json'
+                candidate.write_bytes(content)
+                subprocess.run(['node',str(ROOT/'scripts/verify-public-release.cjs'),str(source),
+                                str(args.verify_upgrade_from.resolve(strict=True)),str(candidate)],check=True)
         release=stage_release(request,version,notes)
         release_id=release['id']
         if args.prepare_upload:
@@ -231,9 +244,6 @@ def main():
                 saved=json.loads(result) if status==200 else {}
                 if saved.get('draft',True) or saved.get('prerelease',True):
                     raise
-        # Reuse the exact signed bytes on explicitly resumed partial publication.
-        manifest=signed_manifest(version,name,notes,digest,size,[item for item in channels.values() if item['version']==version])
-        content=(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n').encode('utf-8')
         local_manifest=directory/'latest.json'
         local_manifest.write_bytes(content)
         mirror=[sys.executable,str(ROOT/'scripts/publish-update-mirror.py'),str(source),str(local_manifest)]

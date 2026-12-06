@@ -26,8 +26,12 @@ async function verifyPublic(file, scratch) {
   const curl = args => execFileSync(process.platform === 'win32' ? 'curl.exe' : 'curl',
     ['--fail','--silent','--show-error','--max-time','30',...args], {windowsHide:true});
   const channels = [`${mirror}/latest.json`,...[releaseRepo,sourceRepo].map(repo=>`https://raw.githubusercontent.com/${repo}/main/latest.json`)];
+  let signedBytes;
   for (const channel of channels) {
-    const manifest = validateManifest(JSON.parse(curl([`${channel}?verify=${Date.now()}`]).toString('utf8')));
+    const body = curl([`${channel}?verify=${Date.now()}`]);
+    if (signedBytes) assert.deepEqual(body, signedBytes, '更新渠道签名清单字节不一致');
+    signedBytes = body;
+    const manifest = validateManifest(JSON.parse(body.toString('utf8')));
     assert.deepEqual({version:manifest.version, digest:manifest.sha256, size:manifest.size, url:manifest.installerUrl}, {version,digest,size,url}, channel);
   }
   const release = JSON.parse(execFileSync('gh',['api',`repos/${releaseRepo}/releases/tags/v${version}`],{windowsHide:true,encoding:'utf8'}));
@@ -46,7 +50,7 @@ async function verifyPublic(file, scratch) {
   console.log(JSON.stringify({version,size,sha256:digest,releaseId:release.id,signedManifests:channels.length,mirrorRange:206}));
 }
 
-async function verifyOldUpdater(archive, file, profile) {
+async function verifyOldUpdater(archive, file, profile, candidateManifest) {
   const {app,BrowserWindow,ipcMain,net} = require('electron');
   const load = name => require(path.join(archive,'electron',name+'.cjs'));
   const {version:installed} = require(path.join(archive,'package.json'));
@@ -70,7 +74,10 @@ async function verifyOldUpdater(archive, file, profile) {
   registerUpdateHandlers({ipcMain,getVersion:()=>installed,
     checkManifest:async()=>{
       checks++;
-      const result = await fetchUpdateManifest(TRUSTED_MANIFEST_URL,{fetchFn,officialMirrors:[`${mirror}/latest.json`]});
+      const readManifest = candidateManifest
+        ? async () => new Response(fs.readFileSync(candidateManifest))
+        : fetchFn;
+      const result = await fetchUpdateManifest(TRUSTED_MANIFEST_URL,{fetchFn:readManifest,officialMirrors:[`${mirror}/latest.json`]});
       assert.equal(result.manifest.version,expected);
       return result;
     },
@@ -88,7 +95,16 @@ async function verifyOldUpdater(archive, file, profile) {
       return downloadInstaller({...manifest,url:manifest.installerUrl,destinationDir,onProgress,attempts:1,idleMs:20000,
         fetchImpl:async(_url,options)=>{
           assert.equal(options.headers.Range,`bytes=${offset}-`);
-          const response = await fetchFn(`${mirror}/${path.basename(file)}`,options);
+          let response;
+          if (candidateManifest) {
+            const tail = Buffer.alloc(manifest.size - offset);
+            const fd = fs.openSync(file, 'r');
+            try { assert.equal(fs.readSync(fd, tail, 0, tail.length, offset), tail.length); }
+            finally { fs.closeSync(fd); }
+            response = new Response(tail, {status:206,headers:{'content-range':`bytes ${offset}-${manifest.size-1}/${manifest.size}`}});
+          } else {
+            response = await fetchFn(`${mirror}/${path.basename(file)}`,options);
+          }
           assert.equal(response.status,206);
           ranged = true;
           return response;
@@ -122,22 +138,20 @@ async function verifyOldUpdater(archive, file, profile) {
 }
 
 async function main() {
-  const [file,previous] = process.argv.slice(2).map(name=>path.resolve(name));
+  const [file,previous,candidateManifest] = process.argv.slice(2).map(name=>path.resolve(name));
   if (!file) throw Error('用法 node scripts/verify-public-release.cjs <当版安装包> [上版安装包]');
   const temp = fs.realpathSync(os.tmpdir());
   const scratch = fs.mkdtempSync(path.join(temp,'xz-public-release-'));
   try {
-    await verifyPublic(file,scratch);
+    if (!candidateManifest) await verifyPublic(file,scratch);
     if (!previous) return;
     installerVersion(previous);
-    const defaultSevenZip = process.env.ProgramFiles && path.join(process.env.ProgramFiles,'7-Zip','7z.exe');
-    const sevenZip = process.env.XINGZHOU_7ZIP || (defaultSevenZip && fs.existsSync(defaultSevenZip) ? defaultSevenZip : '7z');
-    const extract = args => execFileSync(sevenZip,args,{windowsHide:true,timeout:90000});
-    extract(['e','-y',`-o${scratch}`,previous,'$PLUGINSDIR/app-64.7z']);
-    extract(['x','-y',`-o${scratch}`,path.join(scratch,'app-64.7z'),'resources/app.asar']);
+    require('./verify-installer.cjs').extractInstaller(previous,scratch,['resources/app.asar']);
     const profile = path.join(scratch,'profile');
     fs.mkdirSync(profile);
-    execFileSync(require('electron'),[__filename,path.join(scratch,'resources/app.asar'),file,profile],{windowsHide:true,stdio:'inherit',timeout:90000});
+    const args = [__filename,path.join(scratch,'resources/app.asar'),file,profile];
+    if (candidateManifest) args.push(candidateManifest);
+    execFileSync(require('electron'),args,{windowsHide:true,stdio:'inherit',timeout:90000});
   } finally {
     if (path.dirname(fs.realpathSync(scratch))===temp) await fs.promises.rm(scratch,{recursive:true,force:true,maxRetries:8,retryDelay:200});
   }

@@ -821,24 +821,7 @@ ipcMain.handle('generation-clear',async(_,p={})=>{
 });
 ipcMain.handle('generation-list',(_,p={})=>accountGenerationJobs(p.includeArchived===true,p.domain).filter(job=>p.domain!=='storyboard'||!p.projectId||job.projectId===p.projectId));
 const libtvProgressOperations=require('./libtv-preparation-progress.cjs').createLibTVProgressOperations();
-async function submitGeneration(event,p,progress){
- if(p.storyboardEdit&&!p.storyboardBatchRunId&&storyboardBatchHost?.hasPending(p.projectId,p.shotId))throw Error('此分镜已在批量队列中');
- const {workflowBindingProof,adminWorkflow,workflowRunId,libtvOperationId,storyboardVersionId,...request}=p;
- p=request.storyboardEdit===true?{...request,storyboardVersionId}:request;
- let input,accountId;try{
- if(p.storyboardEdit){
-  const {validateStoryboardSubmission}=await import('../core/storyboardPublication.js');
-  const compiled=await validateStoryboardSubmission({getProject:payload=>collabService.getProject(payload),value:p,accountId:String(readCloudSession()?.account?.id||''),resolveDurationPolicy:async(value,saved)=>{
-   const {storyboardGenerationModel}=await import('../core/storyboardBatch.js');
-   const {model,resolution,durationPolicy}=await storyboardGenerationModel({state:await providerSettings(),value:{...value,resolution:value.resolution??saved.resolution},getLibTVModel:async model=>{
-    accountId=await libtvAccountId(value.projectId);
-    return getLibTV().schema(accountId,model,'video',event.securitySignal,p);
-   }});
-   if(model.id!==value.model||value.resolution&&resolution!==value.resolution)throw Error('当前模型或分辨率已变化，请刷新核对时长');
-   return durationPolicy;
-  }});
-  p={...p,references:compiled.references,storyboardVersionId:compiled.storyboardVersionId};
- }else if(p.referenceBindingMode){
+async function prepareLinkedGeneration(p){
   if(p.referenceBindingMode==='storyboard')throw Error('分镜提交缺少项目身份');
   await authorizePromptBindingAdmin();
   if(!promptArtEnabled())throw Error('当前版本未启用提示词联动美术');
@@ -852,26 +835,30 @@ async function submitGeneration(event,p,progress){
    compiled=validateImportedSubmission(promptArtStore().load({accountId,projectId:p.bindingProjectId}),bindingValue,accountId);
 
   }else compiled=await validateLinkedSubmission({api:{promptArtLoad:loadPromptBinding,collabGetProject:payload=>collabService.getProject(payload),collabListAssets:payload=>collabService.listAssets(payload),artReviewLoadLocal:payload=>artReviewStore().load(payload)},book:{accountId:p.bindingAccountId,linkedProjectId:p.bindingProjectId,bindingVersionId:p.bindingVersionId},entry:{sourcePromptId:p.bindingSourcePromptId},value:bindingValue,accountId,localSources:await readJsonAsync(directorProjectsFile(),[])||[]});
-  p={...p,prompt:compiled.prompt,references:compiled.references};
- }
- if(event.securitySignal?.aborted)throw Error('登录状态已变化，未提交生成');
- const {selectAudioReferences,assertMinimumReferenceImages}=await import('../core/audioReferenceSelection.js');
- input=await renewImageReferences(p.kind==='video'&&!p.storyboardEdit?selectAudioReferences(p,p.modelCapabilities||{}):p);if(p.provider==='libtv')accountId??=await libtvAccountId(p.projectId);
- if(input.kind==='video'){
-  input=selectAudioReferences(input,input.modelCapabilities||{});
-  assertMinimumReferenceImages(input.references||[],input.modelCapabilities||{});
-  if(p.storyboardEdit&&input.provider!=='libtv'&&p.references?.some(ref=>ref.assetImageSlot)){
-   const {referencePolicy}=await import('../core/promptBook.js');
-   const {videoModelCapabilities,isFeituoEndpoint}=await import('../core/canvasStore.js');
-   const limits=referencePolicy(isFeituoEndpoint(input.endpoint),{...videoModelCapabilities(input.model,{}),...input.modelCapabilities});
-   for(const [kind,key,label] of [['image','maxImages','图片'],['audio','maxAudios','音频'],['video','maxVideos','视频']]){
-    if(limits[key]!=null&&input.references.filter(ref=>ref.kind===kind).length>limits[key])throw Error(`当前模型的${label}参考超出上限`);
-   }
-  }
- }
- if(p.bindingOrigin==='imported')await require('./imported-binding-media.cjs').verifiedImportedImages(input.references,mediaDir());
- if(event.securitySignal?.aborted)throw Error('登录状态已变化，未提交生成');
- }catch(error){throw Object.assign(Error('前置引用核验失败，尚未提交生成：'+error.message),{beforeSubmission:true,status:error.status,code:error.code});}
+  return {...p,prompt:compiled.prompt,references:compiled.references};
+}
+async function submitGeneration(event,p,progress){
+ if(p.storyboardEdit&&!p.storyboardBatchRunId&&storyboardBatchHost?.hasPending(p.projectId,p.shotId))throw Error('此分镜已在批量队列中');
+ const {workflowBindingProof,adminWorkflow,workflowRunId,libtvOperationId,storyboardVersionId,...request}=p;
+ p=request.storyboardEdit===true?{...request,storyboardVersionId}:request;
+ let accountId;
+ const input=await require('./generation-submission-preflight.cjs').prepareGenerationSubmission(p,{
+  getProject:payload=>collabService.getProject(payload),getAccountId:()=>String(readCloudSession()?.account?.id||''),
+  resolveDurationPolicy:async(value,saved)=>{
+   const {storyboardGenerationModel}=await import('../core/storyboardBatch.js');
+   const {model,resolution,durationPolicy}=await storyboardGenerationModel({state:await providerSettings(),value:{...value,resolution:value.resolution??saved.resolution},getLibTVModel:async model=>{
+    accountId=await libtvAccountId(value.projectId);
+    return getLibTV().schema(accountId,model,'video',event.securitySignal,p);
+   }});
+   if(model.id!==value.model||value.resolution&&resolution!==value.resolution)throw Error('当前模型或分辨率已变化，请刷新核对时长');
+   return durationPolicy;
+  },
+  validatePromptBinding:prepareLinkedGeneration,
+  renewImageReferences,
+  ensureLibTVAccount:async()=>{accountId??=await libtvAccountId(p.projectId);},
+  verifyImportedImages:refs=>require('./imported-binding-media.cjs').verifiedImportedImages(refs,mediaDir()),
+  signal:event.securitySignal,
+ });
  return jobs().submit({...input,resultDomain:p.storyboardEdit===true?'storyboard':'generation',referenceAccountId:String(readCloudSession()?.account?.id||''),accountId,signal:event.securitySignal,onLibTVProgress:progress?.report,onLibTVCommitted:progress?.commit});
 }
 ipcMain.handle('generation-submit',async(event,p)=>{

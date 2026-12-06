@@ -16,6 +16,14 @@ export function isCharacterAttributeFragment(value){
 }
 const sceneAttribute=/^(?:墙面|墙壁|地面|天花板|顶部|走廊顶部|走廊尽头|两人所在|灯光|光线|环境|背景|室内陈设|门窗|房门|窗外|摆放|悬挂|整体色调)/;
 const sceneContinuation=text=>sceneAttribute.test(text)||/(?:门框|墙面|墙壁|地板|沙发|茶几|书架|窗帘|地毯|防盗门|向.*延伸|通向|通往|摆放|悬挂|斑驳|铺着|亮着|可开合)/.test(text);
+// Only standalone leading qualifiers count. A legacy image tag can sit
+// between a qualifier and its delimiter. Keep offsets in the original text.
+const sceneQualifier=/^(?:日间|夜间|白天|白日|夜晚|晚上|凌晨|清晨|黎明|早晨|上午|中午|正午|午后|下午|傍晚|黄昏|深夜|午夜|拂晓|破晓|入夜|内景|外景|室内|室外|日内|日外|夜内|夜外|日|夜|晨|内|外)(?:[ \t]*[（(][ \t]*参考[ \t]*(?:(?:@(?:image|图片|图)[1-9]\d*[ \t]*)+|@[ \t]*)[）)])*(?:[，,、 \t]+|(?=[。.!！]|$))/;
+export function sceneQualifierLength(text) {
+ let offset=0,match;
+ while((match=sceneQualifier.exec(text.slice(offset))))offset+=match[0].length;
+ return offset;
+}
 export function readPromptFoundationFields(prompt=''){
  const source=readPromptFoundationBlock(prompt);
  if(!source)return [];
@@ -36,11 +44,11 @@ export function readPromptFoundation(prompt='',{withSpans=false}={}){
    // After a location declaration, unmarked clauses describe that location.
    // Another reference placeholder or explicit time/interior heading declares
    // a second location. Doors, furniture and wall detail are never new rooms.
-   if(category==='scene'&&sceneFound&&sceneContinuation(text)&&!/(?:参考|内景为|外景为)|^(?:日|夜|白天|夜晚|日间|夜间|内|外)[，,]/.test(text))continue;
+   if(category==='scene'&&sceneFound&&sceneContinuation(text)&&!/(?:参考|内景为|外景为)/.test(text)&&!sceneQualifierLength(text))continue;
    let names=[];
    if(category==='scene'){
     names=[...text.matchAll(/(?:内景|外景)为([^，,；;\n]+)/g)].map(m=>name(m[1]));
-    if(!names.length){const chunks=text.replace(/[（(][^）)]*[）)]/g,'').split(/[，,]/).map(name);names=chunks.filter(s=>! /^(?:日|夜|日间|夜间|白天|晚上|内|外|内景|外景)$/.test(s)).slice(0,1);}
+    if(!names.length){const subject=text.slice(sceneQualifierLength(text)).replace(/[（(][^）)]*[）)]/g,'');names=subject.split(/[，,]/).map(name).filter(Boolean).slice(0,1);}
    }else {
     // Parentheses can contain commas (e.g. 手机（林秋雨持有，屏幕亮）).
     // Remove complete parenthetical notes before splitting entity names.

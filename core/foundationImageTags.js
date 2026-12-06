@@ -1,8 +1,7 @@
-import {readPromptFoundationFields} from './promptFoundation.js';
+import {readPromptFoundationFields,sceneQualifierLength} from './promptFoundation.js';
 
 const imageTag = /[（(][ \t]*参考[ \t]*((?:@(?:image|图片|图)[1-9]\d*[ \t]*)+)[）)]/g;
 const imageAlias = /@(?:image|图片|图)([1-9]\d*)/g;
-const timeOrPosition = /^(?:日|夜|日间|夜间|白天|夜晚|晚上|凌晨|清晨|黎明|上午|中午|午后|下午|傍晚|黄昏|午夜|内|外|内景|外景)[，,、 \t]+[ \t]*/;
 const stem = name => String(name || '').trim().replace(/^[【\[]|[】\]]$/g,'');
 const namesFor = ref => [ref?.name,ref?.displayName,...(ref?.nameAliases||[])].flatMap(name=>{
  const text=stem(name);
@@ -15,7 +14,9 @@ function visualSegments(prompt) {
   const parts=[...field.text.matchAll(/(?:[（(][^）)]*[）)]|[^；;\r\n])+?(?=[；;\r\n]|$)/g)];
   return parts.map(part=>{
    const start=field.start+part.index,text=part[0];
-   return {category:field.category,start,end:start+text.length,text};
+   const indent=text.match(/^\s*/)[0].length;
+   const prefixEnd=field.category==='scene'?indent+sceneQualifierLength(text.slice(indent)):0;
+   return {category:field.category,start,end:start+text.length,text,prefixEnd};
   });
  });
 }
@@ -24,8 +25,7 @@ function subjectHeads(segment) {
  const chars=segment.text.replace(imageTag,tag=>' '.repeat(tag.length));
  let offset=chars.match(/^\s*/)[0].length;
  if(segment.category==='scene') {
-  let qualifier;
-  while((qualifier=timeOrPosition.exec(chars.slice(offset))))offset+=qualifier[0].length;
+  offset=Math.max(offset,segment.prefixEnd);
   offset+=chars.slice(offset).match(/^(?:内景|外景)为/)?.[0].length||0;
  }
  const head=chars.slice(offset).split(/[，,。.!！：:（(]/,1)[0];
@@ -60,7 +60,9 @@ export function foundationImageAnchors(prompt) {
  const segments=visualSegments(prompt);
  return (span,ref,category)=>{
   const segment=segments.find(row=>row.category===category&&span.start>=row.start&&span.end<=row.end);
-  return segment&&anchorFor(subjectHeads(segment),ref,span);
+  // Older confirmed ranges can contain just the time or interior/exterior word.
+  const onPrefix=segment&&span.end<=segment.start+segment.prefixEnd;
+  return segment&&anchorFor(subjectHeads(segment),ref,onPrefix?undefined:span);
  };
 }
 
@@ -71,24 +73,28 @@ export function normalizeFoundationImageTags(prompt='', references=[], {relocate
  for(const segment of visualSegments(prompt)){
   const tags=[...segment.text.matchAll(imageTag)];
   if(!tags.length)continue;
-  const heads=relocate?subjectHeads(segment):[];
-  const seen=new Set(),groups=new Map();
+  const heads=relocate||segment.prefixEnd?subjectHeads(segment):[];
+  const seen=new Set(),groups=new Map(),sources=new Map();
   for(const tag of tags){
    const start=segment.start+tag.index;
    const end=start+tag[0].length;
-   edits.push({start,end,text:'',source:tag[0],original:[...tag[1].matchAll(imageAlias)].map(([alias])=>alias)});
+   const original=[...tag[1].matchAll(imageAlias)].map(([alias])=>alias);
+   const key=original.join(' ');
+   if(!sources.has(key))sources.set(key,tag[0]);
+   edits.push({start,end,text:'',source:tag[0],original});
    for(const [alias,number] of tag[1].matchAll(imageAlias)){
     if(seen.has(number))continue;
     seen.add(number);
     const anchored=heads.some(head=>head.end===start);
-    const offset=relocate&&!anchored ? anchorFor(heads,images[Number(number)-1]) ?? start : start;
+    const move=relocate||tag.index<segment.prefixEnd;
+    const offset=move&&!anchored ? anchorFor(heads,images[Number(number)-1]) ?? start : start;
     if(!groups.has(offset))groups.set(offset,[]);
     groups.get(offset).push(alias);
    }
   }
   for(const [start,aliases] of groups){
    const edit=edits.find(row=>row.start===start);
-   const text='（参考'+aliases.join(' ')+'）';
+   const text=sources.get(aliases.join(' '))??'（参考'+aliases.join(' ')+'）';
    if(edit)edit.text=aliases.join(' ')===edit.original.join(' ')?edit.source:text;
    else edits.push({start,end:start,text});
   }
