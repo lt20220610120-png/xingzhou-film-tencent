@@ -220,6 +220,11 @@ def main():
         verify_manifests(channels)
         check_release_order(version,digest,size,channels,**order)
         check_latest_public_release(request,version,**order)
+        release=stage_release(request,version,notes)
+        release_id=release['id']
+        if args.prepare_upload:
+            print(json.dumps({'releaseId':release_id,'version':version,'sha256':digest,'size':size}))
+            return
         manifest=signed_manifest(version,name,notes,digest,size,[item for item in channels.values() if item['version']==version])
         content=(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n').encode('utf-8')
         if args.verify_upgrade_from:
@@ -228,11 +233,6 @@ def main():
                 candidate.write_bytes(content)
                 subprocess.run(['node',str(ROOT/'scripts/verify-public-release.cjs'),str(source),
                                 str(args.verify_upgrade_from.resolve(strict=True)),str(candidate)],check=True)
-        release=stage_release(request,version,notes)
-        release_id=release['id']
-        if args.prepare_upload:
-            print(json.dumps({'releaseId':release_id,'version':version,'sha256':digest,'size':size}))
-            return
         ensure_release_asset(request,REPO,release_id,source,name,size,digest)
         if release.get('draft') or args.allow_rollback:
             url=f'{API}/repos/{REPO}/releases/{release_id}'
