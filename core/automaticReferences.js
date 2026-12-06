@@ -1,3 +1,4 @@
+import {normalizeFoundationImageTags} from './foundationImageTags.js';
 import {inlineVoiceAliases} from './inlineVoiceAliases.js';
 import {adoptedAssetImage} from './adoptedAssetImage.js';
 import {assetHasAdoptedImage} from './assetReferencePolicy.js';
@@ -171,6 +172,7 @@ export function matchBasicReferences(value,candidates=value.references||[],{allo
  }
  const voices=[];for(let i=0;i<subjects.length;i++)if(subjects[i].field==='音色'){const found=matched.get(subjects[i])||[],tags=[...new Set(found.map(r=>aliases.get(generationReferenceKey(r))).filter(Boolean))];if(tags.length&&!voices.some(c=>c.name===subjects[i].name))voices.push({uid:subjects[i].name,name:subjects[i].name,alias:tags.join(' ')});}
  prompt=inlineVoiceAliases(prompt,voices,{onPromptEdit});
+ prompt=normalizeFoundationImageTags(prompt,references,{onPromptEdit});
  return {...value,prompt,references,autoReferenceOrder:after,autoReferenceSignature:signature(references)};
 }
 

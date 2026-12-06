@@ -1,4 +1,5 @@
 import {isRetiredLikeProfile,LEGACY_USTORI_MESSAGE} from './likeConnector.js';
+import {cleanStoryboardImageTags} from './foundationImageTags.js';
 import {storyboardShots} from './storyboardPublication.js';
 import {inferDirectorEpisodeNumber} from './scriptImport.js';
 import {storyboardPromptValue,canRefreshStoryboardBinding} from './promptAssetUsage.js';
@@ -28,8 +29,8 @@ export function storyboardBatchItems({project,scope,episodeId,sceneId,settings={
    const refs=projectReferenceCandidates(assets,media,project.id,episode,scene,{assetImageSlots:true,includeEmptyAssetSlots:true});
    let value=cleanStoryboardReferenceValue(draft?.value||{...shot.generationConfig,prompt:shot.content||'',references:shot.generationConfig?.references||refs},project.id);
    value=applyStoryboardDefaults(value,ep.storyboardDefaultSettings?.scenes?.[scene]||ep.storyboardDefaultSettings?.global,shot.id);
-   if(!draft||canRefreshStoryboardBinding(draft,shot)){const linked=storyboardPromptValue(binding,shot,value,accountId);if(linked&&!(linked.referenceBindingMode==='pending'&&!linked.references?.length&&value.references?.length))value=linked;}
-   value=cleanStoryboardReferenceValue(value,project.id);
+   if(!draft?.dirty&&canRefreshStoryboardBinding(draft,shot)){const linked=storyboardPromptValue(binding,shot,value,accountId);if(linked&&!(linked.referenceBindingMode==='pending'&&!linked.references?.length&&value.references?.length))value=linked;}
+   value=cleanStoryboardImageTags(cleanStoryboardReferenceValue(value,project.id),{relocate:!draft?.dirty});
    const selectedSettings={...top};if(storyboardDurationMode(value)!=='legacy')delete selectedSettings.duration;
    value={...value,...selectedSettings,referenceBindingMode:'storyboard',bindingIssue:'',storyboardPublicationId:shot.storyboardPublicationId||''};
    if(value.durationMode==='recommended'&&value.recommendedDurationSeconds==null){const timing=savedStoryboardTiming(ep,shot,binding);if(timing.recommendedDurationSeconds!=null)value={...value,recommendedDurationSeconds:timing.recommendedDurationSeconds};}
@@ -59,7 +60,7 @@ export async function storyboardGenerationModel({state,value,getLibTVModel}){
  return {profile,model,libtv,caps,resolution,durationPolicy,fallback};
 }
 
-export async function storyboardGenerationInput({state,value,getLibTVModel,shot}){
+export async function storyboardGenerationInput({state,value,getLibTVModel,shot,preserveReferenceTags=false}){
  const {profile,model,libtv,caps,resolution,durationPolicy,fallback}=await storyboardGenerationModel({state,value,getLibTVModel});
  if(!libtv&&profile.provider!=='likeai'&&!profile.apiKey&&!(profile.videoProtocol==='custom'&&profile.videoAdapter?.authMode==='none'))throw Error('请填写接口密钥');
  const timing=shot?storyboardTimingForDraft(shot,value):value;
@@ -68,7 +69,7 @@ export async function storyboardGenerationInput({state,value,getLibTVModel,shot}
  const ratios=caps.ratios?.length?caps.ratios:['16:9'],ratio=ratios.includes(value.ratio)?value.ratio:ratios[0];
  const limits=referencePolicy(isFeituoEndpoint(profile.endpoint),caps),key=k=>k==='image'?'maxImages':k==='audio'?'maxAudios':'maxVideos';
  const allowed=libtv?['image','audio','video']:['image','audio','video'].filter(k=>limits?.[key(k)]!==0);
- const input=matchBasicReferences(value);validateCompiledBinding(input,[...new Set([...allowed,'audio'])]);
+ const input=cleanStoryboardImageTags(preserveReferenceTags||value.bindingSourcePromptId||value.storyboardPublicationId||value.autoReferenceExclusions?.length?value:matchBasicReferences(value));validateCompiledBinding(input,[...new Set([...allowed,'audio'])]);
  const modelCapabilities=normalizeCapabilities({...caps,...model.capabilities,durations:model.durations,durationByResolution:model.durationByResolution,durationRange:durationPolicy.durationRange});
  const candidateRefs=(input.references||[]).filter(r=>r.kind==='audio'||allowed.includes(r.kind));
  const hasAssetSlots=candidateRefs.some(r=>r.assetImageSlot);

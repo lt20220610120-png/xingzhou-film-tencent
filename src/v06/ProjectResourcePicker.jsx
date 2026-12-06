@@ -4,7 +4,7 @@ import {Dialog} from './GlobalTools.jsx';
 import {DeleteConfirm} from './DeleteConfirm.jsx';
 import CloudAssetImage from './CloudAssetImage.jsx';
 import {displayAssetName} from '../../core/collabStore.js';
-import {projectAudioReferences,mediaSource,isProjectGenerationReference,canDeleteUploadedReference} from '../../core/generationReferences.js';
+import {projectAudioReferences,matchesProjectAudioSelection,mediaSource,isProjectGenerationReference,canDeleteUploadedReference} from '../../core/generationReferences.js';
 import {generationReferenceKey} from '../../core/automaticReferences.js';
 import {referenceForAssetCard,sameAssetImageSlot} from '../../core/assetImageSlot.js';
 import {storyboardReferencePreviews,storyboardAssetSlots,visibleStoryboardReference} from '../../core/storyboardReferences.js';
@@ -19,11 +19,15 @@ export default function ProjectResourcePicker({api,projectId,accountId,canEdit=f
  const selectedCount=picked.filter(r=>!r.assetImageSlot||readyAssets.has(r.assetId)).length;
  const protectedReferences=[...assets.flatMap(a=>a.images?.length?a.images:[{url:a.image_url}]),...voiceCards.filter(card=>!card.pendingAudio).map(card=>card.reference)];
  const canRemove=ref=>canDeleteUploadedReference(ref,{projectId,accountId,canEdit,protectedReferences});
- const rows=['character','prop','scene'].includes(tab)?assetRows.filter(a=>a.category===tab):tab==='audio'?projectAudioReferences(media,voiceCards,projectId):media.filter(m=>m.kind===tab&&isProjectGenerationReference(m,projectId)).map(m=>({...m,name:m.filename||m.note||'参考素材'}));
+ const rows=['character','prop','scene'].includes(tab)?assetRows.filter(a=>a.category===tab):tab==='audio'?projectAudioReferences(media,voiceCards,projectId,selected):media.filter(m=>m.kind===tab&&isProjectGenerationReference(m,projectId)).map(m=>({...m,name:m.filename||m.note||'参考素材'}));
  const shown=rows.filter(r=>!removed.includes(generationReferenceKey(r))&&[r.name,r.displayName,r.characterName].filter(Boolean).some(name=>name.toLowerCase().includes(query.trim().toLowerCase())));
- const matches=(p,r)=>sameAssetImageSlot(p,r)||generationReferenceKey(p)===generationReferenceKey(r);
+ const matches=(p,r)=>sameAssetImageSlot(p,r)||generationReferenceKey(p)===generationReferenceKey(r)||matchesProjectAudioSelection(p,r);
  const has=r=>picked.some(p=>matches(p,r));
- const toggle=r=>setPicked(current=>current.some(p=>matches(p,r))?current.filter(p=>!matches(p,r)):[...current,r]);
+ const toggle=r=>setPicked(current=>{
+  if(current.some(p=>matches(p,r)))return current.filter(p=>!matches(p,r));
+  const {alternateAudioIds,...reference}=r;
+  return [...current,selected.find(previous=>matches(previous,r))||reference];
+ });
  const run=async action=>{setBusy(true);setError('');try{await action();}catch(e){setError(e.message);}finally{setBusy(false);}};
  const upload=()=>run(async()=>{const item=await onUpload(tab);if(item)setPicked(current=>current.some(p=>generationReferenceKey(p)===generationReferenceKey(item))?current:[...current,item]);});
  const remove=()=>run(async()=>{

@@ -141,7 +141,7 @@ function LibTVSchemaStatus({read,available,disabled}){
  </small>;
 }
 
-export function GenerationComposer({state,api,accountId='',kind='video',value,onChange,onSubmit,disabled=false,onPick,children,episodeReferences=false,onImportingChange,referenceCandidates,referenceViewport=false,onAssetSlotEmpty,referenceActionTarget=null,settingsOnly=false,onApplySettings,onApplySceneSettings,onApplyEpisodeSettings,bindingNoticeTarget=null,timing,onSettingsResolved,onReestimate,estimating=false,promptHeadingAccessory}) {
+export function GenerationComposer({state,api,accountId='',kind='video',value,onChange,onSubmit,disabled=false,onPick,children,episodeReferences=false,onImportingChange,referenceCandidates,referenceViewport=false,preserveReferenceTags=false,onAssetSlotEmpty,referenceActionTarget=null,settingsOnly=false,onApplySettings,onApplySceneSettings,onApplyEpisodeSettings,bindingNoticeTarget=null,timing,onSettingsResolved,onReestimate,estimating=false,promptHeadingAccessory}) {
   const [busy,setBusy]=useState(false), [importing,setImporting]=useState(false), [error,setError]=useState('');
  const [progress,setProgress]=useState(null),[cancelling,setCancelling]=useState(false);
  const operation=useRef(null),unsubscribeProgress=useRef(null);
@@ -203,8 +203,8 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
       if(promptEditorRef.current?.isComposing())return;
       let selection=promptEditorRef.current?.captureSelection();
       const onPromptEdit=edit=>{if(selection&&!imageProjection)selection=selectionAfterPromptEdit(selection,edit);};
-      let next=kind==='video'?matchBasicReferences(value,candidates,{...autoOptions,onPromptEdit}):value;
-      if(!next.profileId&&profile)next={...next,profileId:profile.id,model:next.model||profile.model};
+      let next=kind==='video'&&!preserveReferenceTags?matchBasicReferences(value,candidates,{...autoOptions,onPromptEdit}):value;
+      if(!next.profileId&&profile&&!preserveReferenceTags)next={...next,profileId:profile.id,model:next.model||profile.model};
       if(selection&&imageProjection&&next.prompt!==value.prompt){
         const nextRefs=next.references||[];
         const nextPrompt=projectStoryboardImageAliases(next.prompt,nextRefs,nextRefs.filter(ref=>visibleStoryboardReference(ref)&&allowedKinds.includes(ref.kind))).prompt;
@@ -213,7 +213,7 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
       if(next!==value){onChange(next);if(selection)requestAnimationFrame(()=>promptEditorRef.current?.restoreSelection(selection));}
     },350);
     return()=>clearTimeout(timer);
-  },[value,referenceCandidates,kind,profile?.id,allowedKinds.join(','),disabled]);
+  },[value,referenceCandidates,kind,profile?.id,allowedKinds.join(','),disabled,preserveReferenceTags]);
   const hiddenCount=readyRefs.length-refs.length;
   const displayedReferences=numberedReferences(refs);
   const referenceIssue=limits?Object.entries({image:'图片',video:'视频',audio:'音频'}).map(([k,label])=>{
@@ -259,7 +259,7 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
       if(isRetiredLikeProfile(profile))throw Error(LEGACY_USTORI_MESSAGE);
       if(profile?.provider==='likeai'&&missingModel)throw Error('当前 UStori 画布已无所选型号，请刷新连接后重新选择。');
       if(!libtv&&profile?.provider!=='likeai'&&profile?.provider!=='codexLocalImage'&&!profile?.apiKey&&!(kind==='video'&&profile?.videoProtocol==='custom'&&profile?.videoAdapter?.authMode==='none'))throw new Error('请先在 API 接口设置中填写 API Key');
-      const input=normalizeGenerationReferences(kind==='video'?matchBasicReferences(value,candidates,autoOptions):value);
+      const input=normalizeGenerationReferences(kind==='video'&&!preserveReferenceTags?matchBasicReferences(value,candidates,autoOptions):value);
       validateCompiledBinding(input,[...new Set([...allowedKinds,'audio'])]);
       const selectedInput=kind==='video'?selectAudioReferences(input,caps):input;
       const submitRefs=(selectedInput.references||[]).filter(r=>allowedKinds.includes(r.kind));

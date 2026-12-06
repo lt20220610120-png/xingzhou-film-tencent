@@ -9,6 +9,7 @@ import {parseAssetName} from './collabStore.js';
 import {inspectCollabEpisodes} from './collabEpisodes.js';
 import {isReviewCurrent,isSceneVerified,reviewSceneSignature} from './artReview.js';
 import {numberedReferences} from './generationReferences.js';
+import {foundationImageAnchors,normalizeFoundationImageTags} from './foundationImageTags.js';
 import {selectBindingVersion} from './promptBindingVersions.js';
 import {activeDirectorEditionId,directorPromptEditions,directorEditionEpisodes} from './directorPromptEditions.js';
 import {currentDirectorEpisodePrompts} from './directorCreative.js';
@@ -227,7 +228,8 @@ export function compileEntryBinding(snapshot,entry,decision,{voiceEnabled=true,o
  const problems=[...bindingProblems(snapshot,entry,decision,{voiceEnabled}),...(!preview?bindingProblems(snapshot,entry,effective,{requireImages:true,voiceEnabled}):[])];
  if(problems.length)throw Error(`${entry.label}：${problems.join('；')}`);
  if(/@(image|audio|video)\d+|@【|@\[/.test(entry.prompt))throw Error(`${entry.label} 已有手动引用，请先核对原引用后再载入联动模式`);
- const references=[],spans=new Map(),manual=[];
+ const references=[],spans=new Map(),anchors=new Map(),manual=[];
+ const locateImageTag=foundationImageAnchors(entry.prompt);
  const sourceFields=decision.origin==='scene-inventory-ai'?readPromptFoundationFields(entry.prompt):null;
  for(const need of effective.needs.filter(row=>row.visibility==='visible')){
   const card=snapshot.cards.find(card=>card.uid===need.cardUid),image=card.images.find(image=>image.id===need.imageId);
@@ -242,6 +244,12 @@ export function compileEntryBinding(snapshot,entry,decision,{voiceEnabled=true,o
   const validSpan=Number.isInteger(need.start)&&Number.isInteger(need.end)&&need.start>=0&&need.end>need.start&&need.end<=entry.prompt.length&&entry.prompt.slice(need.start,need.end)===need.text;
   const validField=!sourceFields||sourceFields.some(field=>field.category===need.category&&need.start>=field.start&&need.end<=field.start+field.text.length);
   if(need.manualReference||!validSpan||!validField){manual.push({name:card.name,id:ref.id});continue;}
+  const offset=locateImageTag(need,card,need.category);
+  if(offset!==undefined){
+   if(!anchors.has(offset))anchors.set(offset,[]);
+   anchors.get(offset).push(ref.id);
+   continue;
+  }
   const key=`${need.start}:${need.end}`,group=spans.get(key)||{start:need.start,end:need.end,ids:[]};group.ids.push(ref.id);spans.set(key,group);
  }
  const aliases=new Map(numberedReferences(references).map(ref=>[ref.id,ref.alias]));let prompt=entry.prompt;
@@ -253,12 +261,17 @@ export function compileEntryBinding(snapshot,entry,decision,{voiceEnabled=true,o
   if(previous&&span.start<previous.end){previous.end=Math.max(previous.end,span.end);previous.ids.push(...span.ids);}
   else merged.push({...span,ids:[...span.ids]});
  }
- for(const span of merged.reverse()){
-  prompt=prompt.slice(0,span.end)+`（参考${[...new Set(span.ids)].map(id=>aliases.get(id)).join(' ')}）`+prompt.slice(span.end);
+ for(const span of merged){
+  if(!anchors.has(span.end))anchors.set(span.end,[]);
+  anchors.get(span.end).push(...span.ids);
+ }
+ for(const [offset,ids] of [...anchors].sort(([a],[b])=>b-a)){
+  const labels=[...new Set(ids)].map(id=>aliases.get(id)).join(' ');
+  prompt=prompt.slice(0,offset)+'（参考'+labels+'）'+prompt.slice(offset);
  }
  // Remove director template placeholders only after original-text anchors have
  // been applied. Existing numbered manual references remain separately gated.
- prompt=prompt.replace(/[（(]参考\s*@\s*[）)]/g,'');
+ prompt=normalizeFoundationImageTags(prompt.replace(/[（(]参考\s*@\s*[）)]/g,''),references);
  if(manual.length)prompt+='\n【人工指定参考】\n'+manual.map(row=>`${row.name}（参考${aliases.get(row.id)}）`).join('\n');
  if(unavailable.length&&!preview)prompt+='\n【未附参考图说明】\n以下对象图片已按失败策略跳过，仍按原提示词文字呈现：'+unavailable.map(n=>snapshot.cards.find(c=>c.uid===n.cardUid)?.name||n.text).join('、')+'。';
  const voiceDecision=preview?{...decision,speakers:(decision.speakers||[]).filter(s=>entryVoiceCards(snapshot,entry).some(c=>c.uid===s.voiceUid&&!c.pendingAudio))}:decision;

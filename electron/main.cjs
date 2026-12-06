@@ -489,30 +489,32 @@ async function projectAccount(projectId, {providerMetadata = false} = {}) {
 }
 function adoptedLocalVoices(account, projectId) {
   const ledger = artReviewStore().load({projectId,accountId:account.id}) || {};
-  return Object.fromEntries(Object.entries(ledger.voiceProfiles || {}).filter(([,row]) => row.confirmed).map(([id,row]) => [id,{manual:row.manual,confirmed:{...row.confirmed,kind:'audio',projectId}}]));
+  return Object.fromEntries(Object.entries(ledger.voiceProfiles || {}).filter(([,row]) => row.confirmed).map(([id,row]) => [id,{manual:row.manual,association:row.association,confirmed:{...row.confirmed,kind:'audio',projectId}}]));
 }
 function createProjectCollab() {
   const cloud = createCollabService(readCloudSession,{
-    upload(projectId,filePath,kind,token) {
+    upload(projectId,filePath,kind,token,onUploaded,options) {
       const account = imageCacheAccount(), cache = currentMediaCache();
       return require('./collab-service.cjs').uploadToBucket(projectId,filePath,kind,token,(url,result)=>{
         if (account && account===imageCacheAccount() && cache===currentMediaCache()) return cache.seed(url,account,result);
-      });
+      },options);
     },
     async verifyStoryboardAudio(file,{projectId,reference}) {
-      if (!/\.(?:wav|mp3|m4a|aac|ogg|flac)$/i.test(file)) return null;
+      if (!/\.(?:wav|mp3|m4a|aac|ogg|flac|mp4)$/i.test(file)) return null;
       const account = readCloudSession()?.account;
       if(!account?.id)return null;
       try {
         const voices = adoptedLocalVoices(account,projectId);
         // A shared storyboard can contain paths from another device. Only this
         // account's locally adopted audio can be uploaded by a save.
-        const adopted = Object.entries(voices).some(([key,{confirmed}])=>
+        const adopted = Object.entries(voices).find(([key,{confirmed}])=>
           confirmed.filePath===file && `voice:${key}:${confirmed.id}`===reference.id);
         if(!adopted)return null;
         const source = await verifiedDataFile(file,mediaDir());
         const stat = await fs.promises.stat(source);
-        return stat.isFile() && stat.size > 0 ? source : null;
+        const {characterVoiceName}=await import('../core/storyboardAudioReferences.js');
+        const [key,profile]=adopted;
+        return stat.isFile() && stat.size > 0 ? {filePath:source,name:characterVoiceName(key,profile),filename:profile.confirmed.filename} : null;
       } catch { return null; }
     },
   });

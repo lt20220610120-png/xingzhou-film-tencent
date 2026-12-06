@@ -1,4 +1,5 @@
 import {isStoryboardVideoMedia} from './storyboardWorkspaces.js';
+import {characterVoiceFilename,sameStoryboardAudio,storyboardAudioFilename,storyboardVoiceIdentity} from './storyboardAudioReferences.js';
 import {adoptedAssetImage} from './adoptedAssetImage.js';
 export const referenceName = name => String(name || '').replace(/\.(?:png|jpe?g|webp|mp4|mov|webm|mp3|wav|m4a|aac|ogg|flac)$/i,'').replace(/^[【\[]|[】\]]$/g, '');
 const referenceNames = item => [...new Set([item.name,item.displayName,...(item.nameAliases||[])].map(referenceName).filter(Boolean))];
@@ -62,13 +63,54 @@ export const mediaSource = item => {
 
 // The voice ledger stores adopted samples separately from uploaded project media.
 // Reuse binding identities so selecting an adopted voice never creates a second alias.
-export function projectAudioReferences(media,voiceCards,projectId) {
- const adopted=(voiceCards||[]).filter(card=>!card.pendingAudio).map(card=>({...card.reference,adoptedVoice:true}));
- const seen=new Set();
- return [...adopted,...media].filter(ref=>{
-  if(ref.kind!=='audio'||!isProjectGenerationReference(ref,projectId)||!(ref.url||ref.filePath)||seen.has(ref.id))return false;
-  seen.add(ref.id);return true;
- }).map(ref=>({...ref,name:ref.adoptedVoice?ref.name:ref.filename||ref.note||ref.name||'参考音频'}));
+export function projectAudioReferences(media,voiceCards,projectId,selected=[]) {
+ const valid=ref=>ref?.kind==='audio'&&isProjectGenerationReference(ref,projectId);
+ const playable=ref=>ref.url||ref.filePath;
+ const adopted=[...new Map((voiceCards||[]).filter(card=>!card.pendingAudio&&valid(card.reference)).map(card=>[card.reference.id,card.reference])).values()];
+ const related=new Map(adopted.map(ref=>[ref,[]])),standalone=[];
+ for(const row of (media||[]).filter(ref=>valid(ref)&&playable(ref))){
+  const matches=adopted.filter(ref=>sameStoryboardAudio(ref,row));
+  if(matches.length===1)related.get(matches[0]).push(row);
+  else standalone.push(row);
+ }
+ const voices=adopted.flatMap(ref=>{
+  const copies=related.get(ref);
+  const cloud=copies.find(row=>row.id===ref.mediaId)||copies.find(row=>/^https:/i.test(row.url||''))||copies[0];
+  const source=cloud ? {mediaId:cloud.id,objectKey:cloud.objectKey,url:cloud.url||ref.url,filePath:cloud.filePath||ref.filePath} : {};
+  if(!playable(ref)&&!playable(source))return [];
+  const filename=characterVoiceFilename(ref.name,ref.filename,ref.filePath,cloud?.filename,ref.url?.split('?')[0]);
+  return [{...ref,...source,filename,adoptedVoice:true,alternateAudioIds:copies.map(row=>row.id)}];
+ });
+ const currentActors=new Set(adopted.map(ref=>storyboardVoiceIdentity(ref).split(':').slice(0,-1).join(':')));
+ const historical=new Map();
+ const seen=new Set(voices.map(ref=>ref.id));
+ for(const row of standalone){
+  if(seen.has(row.id))continue;
+  seen.add(row.id);
+  const identity=storyboardVoiceIdentity(row);
+  const prior=identity&&historical.get(identity);
+  if(prior){prior.alternateAudioIds.push(row.id);continue;}
+  const knownNames=selected.filter(ref=>valid(ref)&&sameStoryboardAudio(ref,row)).map(ref=>ref.name);
+  const cleaned=storyboardAudioFilename(row,knownNames);
+  const title=referenceName(cleaned);
+  const historicalName=identity&&(!title.endsWith('音色')||!title)?knownNames.find(name=>name?.endsWith('音色'))||identity.slice(6,identity.lastIndexOf(':')).replace(/::child$/,' · 年幼').replace(/::elder$/,' · 老年')+'音色':title;
+  const filename=identity?characterVoiceFilename(historicalName,cleaned,row.url?.split('?')[0]):cleaned;
+  const result={...row,filename,name:identity?historicalName:filename||row.note||'参考音频'};
+  if(identity){
+   result.alternateAudioIds=[];
+   result.adoptedVoice=!currentActors.has(identity.slice(0,identity.lastIndexOf(':')));
+   historical.set(identity,result);
+  }
+  voices.push(result);
+ }
+ return voices;
+}
+
+export function matchesProjectAudioSelection(selected, row) {
+ if(selected.kind!=='audio'||row.kind!=='audio')return false;
+ const identity=storyboardVoiceIdentity(selected),current=storyboardVoiceIdentity(row);
+ if(identity&&current&&identity!==current)return false;
+ return sameStoryboardAudio(selected,row)||[selected.id,selected.mediaId].some(id=>id&&row.alternateAudioIds?.includes(id));
 }
 
 export function appendImportedReferences(existing, files, kind, caps = {}) {

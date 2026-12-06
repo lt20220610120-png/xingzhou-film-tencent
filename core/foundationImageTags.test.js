@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileEntryBinding,entryBindingSignature} from './promptArtBinding.js';
+import {cleanStoryboardImageTags,normalizeFoundationImageTags} from './foundationImageTags.js';
+
+const characters=['梁素棠','梁彩萍','许文斌','梁守义','马凤芝','韩小芹','亲戚若干','保镖甲','保镖乙'];
+const people=characters.slice(0,7).map((name,i)=>name+'，'+(i===1?'手搭在桌沿上。':'站在屋内。')).join('；');
+const prompt='1-2-4\n【基础设定】\n人物：'+people+'；保镖甲、保镖乙，挡在门前。\n场景：日，内，荷湾镇·梁家堂屋，安静。\n道具：蝴蝶发卡一枚，戴在梁彩萍鬓边；红盖头一方，起始由梁守义右手攥着，绣并蒂莲。\n音色：梁彩萍，语气刻薄逼问；梁素棠，语气平直澄清；许文斌，语气撒谎。\n【画面内容】\n画面保持原样。';
+const strip = value => value.replace(/（参考@image\d+(?: @image\d+)*）/g,'');
+
+test('confirmed broad and precise ranges preserve identities, all original punctuation, and independent parallel anchors',()=>{
+ const entry={id:'p',label:'1-2-4',sceneId:'1-2',sceneReady:true,prompt};
+ const data=[
+  ...characters.map((name,i)=>[name,i===6?'亲戚群像':name,'character',i===7?'保镖甲、保镖乙，挡在门前。':i===8?name:name+'，'+(i===1?'手搭在桌沿上。':'站在屋内。')]),
+  ['荷湾镇·梁家堂屋','堂屋','scene','日，内，荷湾镇·梁家堂屋，安静。'],
+  ['蝴蝶发卡一枚','蝴蝶发卡','prop','蝴蝶发卡一枚，戴在梁彩萍鬓边'],
+  ['红盖头一方','红盖头','prop','红盖头一方，起始由梁守义右手攥着，绣并蒂莲。'],
+  ['梁彩萍','梁彩萍近景','character','梁彩萍'],
+ ];
+ const cards=data.map(([,name,category],i)=>({uid:'card'+i,assetId:'asset'+i,name,category,sceneIds:['1-2'],publishedSceneIds:['1-2'],images:[{id:'img'+i,url:'https://fixture/'+i+'.png'}]}));
+ const snapshot={projectId:'p',entries:[entry],cards,voiceCards:[],issues:[]};
+ const signature=entryBindingSignature(snapshot,entry);
+ const needs=data.map(([, ,category,text],i)=>({category,text,start:prompt.indexOf(text),end:prompt.indexOf(text)+text.length,visibility:'visible',cardUid:'card'+i,imageId:'img'+i}));
+ const result=compileEntryBinding(snapshot,entry,{signature,confirmed:true,needs,speakers:[]},{storyboardSlots:true,voiceEnabled:false});
+ assert.deepEqual(result.references.map(r=>r.id),cards.map(c=>c.assetId));
+ assert.equal(strip(result.prompt),prompt);
+ assert.match(result.prompt,/梁彩萍（参考@image2 @image13），手搭在桌沿上。；/);
+ assert.match(result.prompt,/亲戚若干（参考@image7），站在屋内。/);
+ assert.match(result.prompt,/保镖甲（参考@image8）、保镖乙（参考@image9），/);
+ assert.match(result.prompt,/日，内，荷湾镇·梁家堂屋（参考@image10），/);
+ assert.match(result.prompt,/蝴蝶发卡一枚（参考@image11），.*红盖头一方（参考@image12），/);
+});
+
+test('legacy duplicate normalization bypasses the old match signature, retaining manual text, order, omissions and audio tags',()=>{
+ const raw='【基础设定】\n人物：梁彩萍（参考@image2），手搭在桌沿上。（参考@image2）；保镖甲、保镖乙（参考@image1），人工手改。\n音色：梁彩萍，语气刻薄逼问（参考@audio3）；梁素棠（参考@audio1）；许文斌（参考@audio2）。\n【画面】\n这儿保留（参考@image2）。';
+ const value={prompt:raw,autoReferenceSignature:'old',autoReferenceExclusions:['image:removed'],references:[{id:'乙',kind:'image'},{id:'萍',kind:'image'},{id:'first',kind:'audio'},{id:'legacy-copy',kind:'audio'},{id:'third',kind:'audio'}]};
+ const next=cleanStoryboardImageTags(value);
+ assert.equal(next.prompt,raw.replace('桌沿上。（参考@image2）；','桌沿上。；'));
+ assert.strictEqual(next.references,value.references);
+ assert.strictEqual(next.autoReferenceExclusions,value.autoReferenceExclusions);
+ assert.strictEqual(cleanStoryboardImageTags(next),next);
+ assert.equal(normalizeFoundationImageTags('【基础设定】\n道具：红盖头一方，绣并蒂莲。（参考@image1）',[],{relocate:true}),'【基础设定】\n道具：红盖头一方（参考@image1），绣并蒂莲。');
+});

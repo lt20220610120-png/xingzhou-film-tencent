@@ -22,3 +22,30 @@ test('replacing adopted sample refreshes the identity once and keeps normal uplo
  const rows=library.projectAudioReferences?.(media,[{reference:ref},{reference:ref}],'p')||[];
  assert.deepEqual(rows.map(r=>r.id),['voice:林:new','upload']);
 });
+
+test('an adopted sample, its old media ID and its separately shared cloud copy are one playable checkbox',()=>{
+ const ref={id:'voice:韩小芹:now',kind:'audio',projectId:'p',name:'韩小芹音色',mediaId:'shared'};
+ const rows=[
+  {id:'old-cloud',kind:'audio',projectId:'p',filename:'48952129-1855-4e9c-8c38-abac96848cc8_试音03.mp3',note:'分镜音频 [voice:韩小芹:now]',url:'https://fixture/current.mp3'},
+  {id:'shared',kind:'audio',projectId:'p',filename:'韩小芹音色.mp3',url:'https://fixture/current2.mp3'},
+  {id:'old-version',kind:'audio',projectId:'p',filename:'试音03.mp3',note:'分镜音频 [voice:韩小芹:old]',url:'https://fixture/old.mp3'},
+  {id:'other-voice',kind:'audio',projectId:'p',filename:'试音03.mp3',note:'分镜音频 [voice:梁素棠:now]',url:'https://fixture/other.mp3'},
+  {id:'legitimate',kind:'audio',projectId:'p',filename:'48952129-1855-4e9c-8c38-abac96848cc8_环境风声.wav',url:'https://fixture/legit.wav'},
+  {id:'cache',kind:'audio',projectId:'p',filename:'48952129-1855-4e9c-8c38-abac96848cc8_环境风声.wav',url:'https://fixture/cache.wav'},
+  {id:'native',kind:'audio',projectId:'p',filename:'环境风声.wav',url:'https://fixture/native.wav'},
+ ];
+ const selected=[{id:'old-cloud',kind:'audio'},{id:'cache',kind:'audio',name:'环境风声.wav'}];
+ const list=library.projectAudioReferences(rows,[{reference:ref}],'p',selected);
+ assert.deepEqual(list.map(row=>row.id),[ref.id,'old-version','other-voice','legitimate','cache','native']);
+ assert.deepEqual(list.map(row=>row.filename),['韩小芹音色.mp3','韩小芹音色.mp3','梁素棠音色.mp3',rows[4].filename,'环境风声.wav','环境风声.wav']);
+ assert.equal(library.mediaSource(list[0]),rows[1].url);
+ assert.equal(list[0].adoptedVoice,true);
+ assert.equal(library.matchesProjectAudioSelection(selected[0],list[0]),true);
+ assert.equal(library.matchesProjectAudioSelection({id:'old-version',kind:'audio'},list[0]),false);
+ assert.equal(library.matchesProjectAudioSelection({id:'voice:梁素棠:now',kind:'audio',url:rows[1].url},list[0]),false);
+ const cloudOnly=library.projectAudioReferences([rows[0],{...rows[0],id:'second-copy'}],[],'p');
+ assert.equal(cloudOnly.length,1);
+ assert.equal(cloudOnly[0].name,'韩小芹音色');
+ assert.equal(cloudOnly[0].adoptedVoice,true);
+ assert.equal(library.matchesProjectAudioSelection({id:'second-copy',kind:'audio'},cloudOnly[0]),true);
+});

@@ -1,3 +1,4 @@
+import {characterVoiceFilename} from './storyboardAudioReferences.js';
 import {listCollabEpisodes,inspectCollabEpisodes} from './collabEpisodes.js';
 import {explicitDialogueLines,uniqueDialogueIdentity,nonDialogueVoiceLabel} from './explicitDialogue.js';
 export {nonDialogueVoiceLabel} from './explicitDialogue.js';
@@ -133,7 +134,7 @@ export function projectVoiceRoster(project,ledger={}){
 export function setVoiceCandidate(profile={},audio,settings={}){
  if(!audio?.id||!(audio.filePath||audio.url))throw Error('样音文件无效');
  if(profile.candidates?.some(c=>c.id===audio.id||audio.sourceResultId&&c.sourceResultId===audio.sourceResultId))return profile;
- const candidate={id:audio.id,sourceResultId:audio.sourceResultId||'',kind:'audio',filePath:audio.filePath,url:audio.url,duration:audio.duration,mime:audio.mime,name:audio.name,createdAt:Date.now(),profileId:settings.profileId||'',model:settings.model||'',instructions:settings.instructions||'',quote:settings.quote||'',language:settings.language||'Chinese'};
+ const candidate={id:audio.id,sourceResultId:audio.sourceResultId||'',kind:'audio',filePath:audio.filePath,url:audio.url,duration:audio.duration,mime:audio.mime,name:audio.name,filename:audio.filename,createdAt:Date.now(),profileId:settings.profileId||'',model:settings.model||'',instructions:settings.instructions||'',quote:settings.quote||'',language:settings.language||'Chinese'};
  return {...profile,candidates:[...(profile.candidates||[]),candidate]};
 }
 // Episode voice inventory follows dialogue scenes, including minor speakers.
@@ -154,6 +155,8 @@ export function projectVoiceCards(project,ledger,{includePending=false}={}){
  return projectVoiceRoster(project,ledger).characters.flatMap(c=>{
   const audio=ledger.voiceProfiles?.[c.key]?.confirmed;
   if(!audio&&(!includePending||!c.speakingSceneIds.length))return [];
-  return [{...c,uid:'voice:'+c.key,pendingAudio:!audio,reference:{...audio,id:'voice:'+c.key+':'+(audio?.id||'pending'),name:c.name+'音色',characterName:c.characterName||c.name,ageStage:c.ageStage,kind:'audio',projectId:project.id},sceneIds:c.speakingSceneIds}];
+  const name=c.name+'音色';
+  const filename=characterVoiceFilename(name,audio?.filename,audio?.filePath,audio?.objectKey,audio?.url?.split('?')[0]);
+  return [{...c,uid:'voice:'+c.key,pendingAudio:!audio,reference:{...audio,id:'voice:'+c.key+':'+(audio?.id||'pending'),name,filename,characterName:c.characterName||c.name,ageStage:c.ageStage,kind:'audio',projectId:project.id},sceneIds:c.speakingSceneIds}];
  });
 }

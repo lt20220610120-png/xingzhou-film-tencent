@@ -1,3 +1,4 @@
+import {characterVoiceFilename} from './storyboardAudioReferences.js';
 import {inspectCollabEpisodes} from './collabEpisodes.js';
 import {setVoiceCandidate,confirmVoiceCandidate,projectVoiceRoster,nonDialogueVoiceLabel} from './characterVoices.js';
 import {requestArtModel} from './artModelQueue.js';
@@ -22,7 +23,11 @@ export async function generateCharacterVoice({character,store,api,selected,job={
 export async function adoptCharacterVoice({character,store,api,id,job={}}){
  const profile=store.snapshot().voiceProfiles?.[character.key],candidate=profile?.candidates?.find(c=>c.id===id);if(!candidate)throw Error('请选择已有样音');
  const retained=candidate.sourceResultId&&!candidate.retained?await api.audioResultRetain({id:candidate.sourceResultId}):null;if(job.cancelled)return;
- await store.setVoiceProfile(character.key,p=>job.cancelled?p:confirmVoiceCandidate(retained?{...p,candidates:p.candidates.map(c=>c.id===id?{...c,filePath:retained.filePath,retained:true}:c)}:p,id));
+ await store.setVoiceProfile(character.key,p=>job.cancelled?p:confirmVoiceCandidate({...p,candidates:p.candidates.map(c=>{
+  if(c.id!==id)return c;
+  const name=character.name+'音色',filePath=retained?.filePath||c.filePath;
+  return {...c,name,filename:characterVoiceFilename(name,c.filename,filePath,c.url?.split('?')[0]),...(retained?{filePath,retained:true}:{})};
+ })},id));
 }
 export async function prepareAutomaticVoice({character,store,api,selected,model,project,job={},keepResult}){
  const read=()=>store.snapshot().voiceProfiles?.[character.key]||{};

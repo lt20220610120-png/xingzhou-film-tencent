@@ -7,12 +7,12 @@ const { gateway: sharedGateway } = require('./cloud-access-service.cjs');
 const gateway = (action, payload = {}, token = '') => sharedGateway(action, payload, token);
 // 通过服务端签名直传腾讯云 COS：大文件不再经过 JSON base64，避免内存暴涨与请求体超限。
 async function uploadToBucket(projectId, filePath, kindHint, token, onUploaded, {
-  requestSignature=gateway, putObject=require('./win-ai-api-fetch.cjs').winAIFetch, localShareRequestId,purpose,signal,
+  requestSignature=gateway, putObject=require('./win-ai-api-fetch.cjs').winAIFetch, localShareRequestId,purpose,signal,filename:displayFilename,
 }={}) {
   if (!filePath || !path.isAbsolute(filePath) || !(await fs.promises.stat(filePath).catch(()=>null))?.isFile()) throw new Error('素材文件不存在');
   const ext = (path.extname(filePath) || '.bin').toLowerCase();
   const mime = projectMediaMime(ext, kindHint);
-  const filename = path.basename(filePath);
+  const filename = displayFilename ? path.basename(displayFilename) : path.basename(filePath);
   const kind = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'doc';
   const body = kind==='image'||kind==='audio'?await fs.promises.readFile(filePath):await fs.openAsBlob(filePath,{type:mime});
   const signed = await requestSignature('media-upload-url', { projectId, filename, kind, mime,
@@ -57,7 +57,7 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
     if (!verifyStoryboardAudio || !shots?.some(shot=>shot?.generationConfig?.references?.some(
       ref=>ref.kind==='audio'&&ref.filePath,
     ))) return p;
-    const {findStoryboardAudioMedia,storyboardAudioNote} = await import('../core/storyboardAudioReferences.js');
+    const {findStoryboardAudioMedia,storyboardAudioNote,characterVoiceFilename} = await import('../core/storyboardAudioReferences.js');
     const projectId = p.projectId;
     const guard = () => { if (!sameSession()) throw Error('账号已变化，音频共享已停止'); };
     guard();
@@ -70,7 +70,8 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
         return ref;
       }
       let row = findStoryboardAudioMedia(ref, media, projectId);
-      const filePath = row ? null : await verifyStoryboardAudio(ref.filePath,{projectId,reference:ref});
+      const verified = row ? null : await verifyStoryboardAudio(ref.filePath,{projectId,reference:ref});
+      const filePath = typeof verified === 'string' ? verified : verified?.filePath;
       if (filePath) {
         permission ||= callGateway('project-get', {projectId}, token);
         const project = await permission;
@@ -82,10 +83,11 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
         let work = sharingAudio.get(key);
         if (!work) {
           work = (async()=>{
-            const uploaded = await upload(projectId,filePath,'audio',token);
+            const filename=characterVoiceFilename(verified.name,verified.filename,filePath);
+            const uploaded = await upload(projectId,filePath,'audio',token,undefined,verified.name?{filename}:undefined);
             guard();
             if (uploaded.kind !== 'audio') throw Error('参考文件的类型不属于音频');
-            return callGateway('media-record', {projectId,note,...uploaded}, token);
+            return callGateway('media-record', {projectId,note,...uploaded,...(verified.name?{filename}:{})}, token);
           })();
           sharingAudio.set(key,work);
           void work.finally(()=>sharingAudio.delete(key)).catch(()=>{});

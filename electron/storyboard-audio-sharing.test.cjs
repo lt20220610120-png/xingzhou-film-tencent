@@ -56,3 +56,31 @@ test('publishing shares a voice once across shots and preserves the existing clo
  assert.equal(writes,1);
  assert.deepEqual(saved.prompts.map(shot=>shot.generationConfig.references[0].mediaId),['take','take']);
 });
+
+test('save and publish use the verified character filename and the same portable media ID',async()=>{
+ const rows=[],writes=[];
+ const cloud=createCollabService(()=>({account:{id:'owner'},token:'fixture'}),{
+  verifyStoryboardAudio:async filePath=>({filePath,name:'韩小芹音色'}),
+  upload:async(_project,file,kind,_token,_cache,options)=>{
+   assert.equal(file,'managed/48952129-1855-4e9c-8c38-abac96848cc8_试音03.mp3');
+   assert.equal(options.filename,'韩小芹音色.mp3');
+   return {kind,objectKey:'projects/p/audio/fixture.mp3',filename:options.filename,mime:'audio/mpeg'};
+  },
+  async callGateway(action,payload){
+   if(action==='project-get')return {id:'p',myRole:'producer'};
+   if(action==='media-list')return rows;
+   if(action==='media-record'){const row={...payload,id:'cloud'};rows.push(row);return row;}
+   if(action==='storyboard-patch'){writes.push(payload);return payload;}
+   throw Error(action);
+  },
+ });
+ const shot={generationConfig:{references:[{id:'voice:韩小芹:take',kind:'audio',filePath:'managed/48952129-1855-4e9c-8c38-abac96848cc8_试音03.mp3'}]}};
+ await cloud.patchStoryboard({projectId:'p',editPolicy:'direct',updates:shot});
+ await cloud.patchStoryboard({projectId:'p',operation:'publish',prompts:[shot]});
+ assert.equal(rows.length,1);
+ for(const ref of [writes[0].updates,writes[1].prompts[0]].map(s=>s.generationConfig.references[0])){
+  assert.equal(ref.filename,'韩小芹音色.mp3');
+  assert.equal(ref.mediaId,'cloud');
+  assert.equal(ref.filePath,undefined);
+ }
+});

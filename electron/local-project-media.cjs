@@ -389,10 +389,31 @@ function createLocalProjectMedia({root, download, upload, resolveLocalReference}
       if (entry) planned.set(row.id,entry);
       else unavailable.add(row.id);
     }
+    const {storyboardAudioNote,storyboardVoiceIdentity,characterVoiceName,characterVoiceFilename} = await import('../core/storyboardAudioReferences.js');
+    const voiceSources = new Map();
+    const profiles = project.analysis_progress?._sharedVoiceProfiles || {};
+    for (const [characterKey,profile] of Object.entries(profiles)) {
+      const audio = profile.confirmed;
+      if (!audio?.id || !inProject(audio,projectId)) continue;
+      const voiceReferenceId = 'voice:'+characterKey+':'+audio.id;
+      const name = characterVoiceName(characterKey,profile);
+      const filename = characterVoiceFilename(name,audio.filename,audio.filePath,originalKey(audio,projectId));
+      const reference = {...audio,kind:'audio',projectId,name,filename,voiceReferenceId};
+      const existing = index.find(reference);
+      const local = !existing && audio.filePath && await resolveLocalReference?.(reference,projectId);
+      const source = existing || (local && await storeFile({projectId,filePath:local,id:stableId(projectId,voiceReferenceId),kind:'audio',filename}));
+      if (!source) continue;
+      const row = {...source,filename,note:storyboardAudioNote(reference)};
+      const entry = await plan(row);
+      if (!entry) continue;
+      planned.set(row.id,entry);
+      voiceSources.set(voiceReferenceId,row);
+      index.add(reference,row);
+    }
     const copied = new Map();
     const projectWithIds = await transformReferences(project,async (row, required)=>{
       if(row.assetImageSlot===true&&row.assetId&&inProject(row,projectId))return withoutSource(row);
-      let source = index.find(row);
+      let source = (inProject(row,projectId) && voiceSources.get(storyboardVoiceIdentity(row))) || index.find(row);
       if (!source && row.kind!=='video' && inProject(row,projectId) && row.localPath && !row.localUnavailable) {
         const id = UUID.test(row.id || '') ? row.id : stableId(projectId,row.localPath);
         source = {...withoutSource(row),id,projectId,localPath:row.localPath};
@@ -415,7 +436,7 @@ function createLocalProjectMedia({root, download, upload, resolveLocalReference}
       }
       delete clean.localUnavailable;
       planned.set(source.id,entry);
-      return {...clean,mediaId:source.id};
+      return {...clean,mediaId:source.id,...(source.kind==='audio'?{filename:source.filename}:{})};
     });
     // Validate the complete snapshot before uploading any local media. Large videos
     // are sent one at a time through the existing signed uploader.
@@ -429,7 +450,7 @@ function createLocalProjectMedia({root, download, upload, resolveLocalReference}
         const known=uploadProgress?.get(row.localPath);
         if(known?.signature===signature&&known?.kind===row.kind)key=cloudKey(known.objectKey,projectId);
         if(!key){
-          const result = await upload(projectId,filename,row.kind,uploadContext);
+          const result = await upload(projectId,filename,row.kind,row.kind==='audio'?{...uploadContext,filename:row.filename}:uploadContext);
           key = cloudKey(result?.objectKey,projectId);
           if (!key) throw Error('素材上传回执不属于当前项目');
           const after=uploadProgress&&await fsp.stat(filename,{bigint:true});

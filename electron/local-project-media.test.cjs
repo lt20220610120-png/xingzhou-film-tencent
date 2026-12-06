@@ -226,3 +226,32 @@ test('only the authorised first-share path passes its request ID to the signer, 
   await uploadToBucket(projectId,media[0].filePath,'image','session',null,uploader);
   assert.equal(Object.hasOwn(requests.at(-1),'localShareRequestId'),false);
 });
+
+test('first sharing publishes an adopted character and its shot reference under one named media identity',async t=>{
+ const uploads=[];
+ const f=await fixture(t,{
+  resolveLocalReference:async ref=>ref.filePath,
+  upload:async (id,file,kind,options)=>{uploads.push({id,kind,contents:await fs.readFile(file,'utf8'),options});return {objectKey:'projects/'+id+'/audio/'+uploads.length+'.mp3'};},
+ });
+ const selected=path.join(f.directory,'48952129-1855-4e9c-8c38-abac96848cc8_试音03.mp3');
+ await fs.writeFile(selected,'voice bytes');
+ const reference={id:'voice:韩小芹:take',name:'韩小芹音色',kind:'audio',projectId,filePath:selected};
+ const project=withRefs([reference]);
+ project.analysis_progress={_sharedVoiceProfiles:{韩小芹:{confirmed:{id:'take',kind:'audio',projectId,filePath:selected}}}};
+ const ordinary=path.join(f.directory,'环境风声.wav');
+ await fs.writeFile(ordinary,'fixture audio');
+ const media=[await f.helper.storeFile({projectId,filePath:ordinary,id:audioId,kind:'audio'})];
+ const shared=await f.helper.prepareShare({project,media},{localShareRequestId:'pending-fixture'});
+ const confirmed=shared.project.analysis_progress._sharedVoiceProfiles.韩小芹.confirmed;
+ const audio=shared.media.find(row=>row.id===confirmed.mediaId);
+ assert.equal(shared.unavailableCount,0);
+ assert.equal(uploads.length,2);
+ assert.equal(refs(shared)[0].id,reference.id);
+ assert.equal(refs(shared)[0].mediaId,confirmed.mediaId);
+ assert.equal(audio.filename,'韩小芹音色.mp3');
+ assert.equal(audio.note,'分镜音频 [voice:韩小芹:take]');
+ assert.equal(confirmed.filename,'韩小芹音色.mp3');
+ assert.equal(shared.media.find(row=>row.id===audioId).filename,'环境风声.wav');
+ assert.ok(uploads.some(row=>row.options.filename==='韩小芹音色.mp3'&&row.options.localShareRequestId==='pending-fixture'));
+ assert.equal(await fs.readFile(selected,'utf8'),'voice bytes');
+});

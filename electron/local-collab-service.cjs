@@ -391,7 +391,7 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
           await save(current, record);
           const snapshot = view(current, record);
           const voices = adoptedVoices(current, id);
-          if (Object.keys(voices).length) snapshot.project.analysis_progress = { ...snapshot.project.analysis_progress, _sharedVoiceProfiles: voices };
+          if (Object.keys(voices).length) snapshot.project.analysis_progress = { ...snapshot.project.analysis_progress, _sharedVoiceProfiles: {...snapshot.project.analysis_progress?._sharedVoiceProfiles,...voices} };
           const uploadContext = prepared.pending === true ? {localShareRequestId:requestId} : undefined;
           const {unavailableCount,...bundle} = await mediaFor(current).prepareShare(snapshot, uploadContext, {
             get:localPath=>record.share.uploads?.[localPath],

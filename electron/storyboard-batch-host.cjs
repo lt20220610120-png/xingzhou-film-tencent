@@ -15,7 +15,8 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
   const {cleanStoryboardReferenceValue}=await import('../core/storyboardReferences.js');
   const {savedStoryboardTiming}=await import('../core/storyboardTiming.js');
   item.value=cleanStoryboardReferenceValue(item.value,run.projectId);
-  const input=await storyboardGenerationInput({state:await getState(),value:item.value,shot:savedStoryboardTiming(ep,shot),getLibTVModel:model=>{
+  const input=await storyboardGenerationInput({state:await getState(),value:item.value,shot:savedStoryboardTiming(ep,shot),
+   preserveReferenceTags:Boolean(shot.generationConfig?.references||item.value.prompt!==shot.content),getLibTVModel:model=>{
    if(pinLibTV&&!item.libtvScope)throw Error('旧队列缺少扣费账号，请核对后重新入队');
    return schema(run.accountId,model,item.libtvScope,signal);
   }});

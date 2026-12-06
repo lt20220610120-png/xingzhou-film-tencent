@@ -17,7 +17,7 @@ import {missingStoryboardReferences,restoreStoryboardReferences,rememberStoryboa
 import './StoryboardWorkbench.css';
 import {readCollabNavigation,rememberCollabNavigation} from '../../core/collabNavigation.js';
 import useProjectPromptBinding from './useProjectPromptBinding.js';
-import {storyboardPromptValue,storyboardSaveUpdates,canRefreshStoryboardBinding} from '../../core/promptAssetUsage.js';
+import {storyboardPromptValue,storyboardSaveUpdates} from '../../core/promptAssetUsage.js';
 import {FormattedText,FormattedEditor} from '../components/FormattedText.jsx';
 import {queueDraft,readQueuedDraft} from '../editing.js';
 import ResourcePicker from './ProjectResourcePicker.jsx';
@@ -32,7 +32,9 @@ import {cleanStoryboardReferenceValue,storyboardReferencePreviews,visibleStorybo
 import {storyboardSceneReferences,importStoryboardSceneReferences} from '../../core/storyboardSceneReferences.js';
 import {parseDirectorScenesReadonly,inferDirectorEpisodeNumber} from '../../core/scriptImport.js';
 import {normalizeStoryboardEpisodes} from '../../core/storyboardIdentity.js';
-import {projectReferenceCandidates, removeGenerationReference, generationReferenceKey} from '../../core/automaticReferences.js';
+import {cleanStoryboardImageTags} from '../../core/foundationImageTags.js';
+import {numberedReferences} from '../../core/generationReferences.js';
+import {projectReferenceCandidates, removeGenerationReference, generationReferenceKey,remapGenerationAliases} from '../../core/automaticReferences.js';
 import {useStoryboardVideoImport} from './useStoryboardVideoImport.js';
 import {JianyingDraftExport} from './JianyingDraftExport.jsx';
 
@@ -57,15 +59,23 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
  const baseFor=row=>({content:row.content,generationConfig:row.generationConfig,durationEstimate:row.durationEstimate});
  const read=()=>readStoryboardDraft(storageKey);
  const sceneReferences=()=>projectReferenceCandidates(assets,media,project.id,epNumber,scene,{assetImageSlots:true,includeEmptyAssetSlots:true});
+ const format=value=>cleanStoryboardImageTags(value,{relocate:true});
  const cleanDraft=entry=>{
   const cleaned=applyStoryboardDefaults(cleanStoryboardReferenceValue(entry.value,project.id),defaults,shot.id);
   const linked=storyboardPromptValue(promptBinding,shot,cleaned,accountId);
-  const value=editable(linked?.referenceBindingMode==='pending'&&!linked.references?.length&&cleaned.references?.length?cleaned:linked||cleaned);
+  const source=editable(linked?.referenceBindingMode==='pending'&&!linked.references?.length&&cleaned.references?.length?cleaned:linked||cleaned);
+  const value=format(source);
   const needsSave=linked&&(JSON.stringify(value.references)!==JSON.stringify(shot.generationConfig?.references||[])||value.bindingCompiledPrompt!==shot.generationConfig?.bindingCompiledPrompt||value.prompt!==shot.content);
-  return {...entry,value,dirty:entry.dirty||cleaned!==entry.value||needsSave};
+  return {...entry,value,presentationOnly:true,dirty:canEdit&&(entry.dirty||cleaned!==entry.value||needsSave||source!==value)};
  };
  const cloudDraft=()=>cleanDraft({value:{...shot.generationConfig,prompt:shot.content||'',references:shot.generationConfig?.references||sceneReferences()},base:baseFor(shot),dirty:false});
- const initial=()=>{const saved=read();if(!saved)return cloudDraft();const stored=rebaseLocalStoryboardDraft(rebaseStoryboardDefaultsDraft(saved,shot,defaults),shot,project);const value=applyStoryboardDefaults(cleanStoryboardReferenceValue(stored.value,project.id),defaults,shot.id),next=value===stored.value?stored:{...stored,value,dirty:true};return canRefreshStoryboardBinding(next,shot)?cleanDraft(next):{...next,value:editable(next.value)};};
+ const initial=()=>{
+  const saved=canEdit&&read();
+  if(!saved?.dirty)return cloudDraft();
+  const stored=rebaseLocalStoryboardDraft(rebaseStoryboardDefaultsDraft(saved,shot,defaults),shot,project);
+  const value=cleanStoryboardImageTags(applyStoryboardDefaults(cleanStoryboardReferenceValue(stored.value,project.id),defaults,shot.id));
+  return {...stored,value:editable(value)};
+ };
  const [draft,setDraft]=useState(initial),[picker,setPicker]=useState(null),[error,setError]=useState(''),[saving,setSaving]=useState(false),[noticeTarget,setNoticeTarget]=useState(null),[estimating,setEstimating]=useState(false);
  const estimateRequest=useRef(null);
  useEffect(()=>()=>estimateRequest.current?.abort(),[]);
@@ -75,9 +85,15 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   restoreReferenceScroll.current?.();
   restoreReferenceScroll.current=null;
  },[draft]);
- useEffect(()=>{const old=rebaseLocalStoryboardDraft(rebaseStoryboardDefaultsDraft(current.current,shot,defaults),shot,project),value=applyStoryboardDefaults(old.value,defaults,shot.id);let next=value===old.value?old:{...old,value,dirty:true};if(!next.dirty)next=cloudDraft();else if(canRefreshStoryboardBinding(next,shot))next=cleanDraft(next);current.current=next;setDraft(next);if(value!==old.value||next.value.storyboardDefaultsRevision&&next.dirty)queueDraft(storageKey,next);},[shot,assets,media,scene,epNumber,promptBinding,defaults]);
+ useEffect(()=>{
+  const old=rebaseLocalStoryboardDraft(rebaseStoryboardDefaultsDraft(current.current,shot,defaults),shot,project);
+  const value=applyStoryboardDefaults(old.value,defaults,shot.id);
+  const next=!canEdit||!old.dirty||old.presentationOnly?cloudDraft():value===old.value?old:{...old,value};
+  current.current=next;setDraft(next);
+  if(canEdit&&old.dirty&&!old.presentationOnly&&value!==old.value)queueDraft(storageKey,next);
+ },[shot,assets,media,scene,epNumber,promptBinding,defaults,canEdit]);
  const change=value=>{
-  value=editable(cleanStoryboardReferenceValue(value,project.id));
+  value=editable(cleanStoryboardImageTags(cleanStoryboardReferenceValue(value,project.id)));
   const previous=current.current.value;
   for(const ref of previous.references||[])if(!(value.references||[]).some(r=>generationReferenceKey(r)===generationReferenceKey(ref))&&!(ref.autoAssetImage&&value.references?.some(n=>n.autoAssetImage&&n.assetId===ref.assetId))) {
    const removed=removeGenerationReference(previous,generationReferenceKey(ref));
@@ -88,12 +104,20 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   if(before.length!==after.length||before.some((ref,index)=>generationReferenceKey(ref)!==generationReferenceKey(after[index]))){
    restoreReferenceScroll.current??=captureReferenceScroll?.();
   }
-  const next={...current.current,value,dirty:true};current.current=next;setDraft(next);queueDraft(storageKey,next);
+  const next={...current.current,value,presentationOnly:false,dirty:true};current.current=next;setDraft(next);queueDraft(storageKey,next);
  };
  const referenceCandidates=useMemo(()=>draft.value.referenceBindingMode?[]:projectReferenceCandidates(assets,media,project.id,epNumber,scene,{assetImageSlots:true}),[assets,media,project.id,epNumber,scene,draft.value.referenceBindingMode]);
- const baseline=cleanStoryboardReferenceValue(storyboardRecoveryBaseline(shot,draft.value,sceneReferences(),storyboardPromptValue(promptBinding,shot,{...draft.value,prompt:shot.content||'',references:shot.generationConfig?.references||sceneReferences()},accountId)),project.id);
+ const baseline=format(cleanStoryboardReferenceValue(storyboardRecoveryBaseline(shot,draft.value,sceneReferences(),storyboardPromptValue(promptBinding,shot,{...draft.value,prompt:shot.content||'',references:shot.generationConfig?.references||sceneReferences()},accountId)),project.id));
  const removedReferences=storyboardReferencePreviews(missingStoryboardReferences(draft.value,baseline),assets,media,project.id).filter(visibleStoryboardReference);
- const restore=keys=>change(restoreStoryboardReferences(current.current.value,baseline,keys));
+ const restore=keys=>change(format(restoreStoryboardReferences(current.current.value,baseline,keys)));
+ const selectReferences=references=>{
+  const value=current.current.value;
+  setPicker(null);
+  if(references.length===(value.references||[]).length&&references.every((ref,i)=>generationReferenceKey(ref)===generationReferenceKey(value.references[i])))return;
+  const order=rows=>numberedReferences(rows).map(ref=>({key:generationReferenceKey(ref),alias:ref.alias}));
+  const after=order(references);
+  change({...value,references,prompt:remapGenerationAliases(value.prompt,order(value.references||[]),after),autoReferenceOrder:after});
+ };
  const [sceneImportNotice,setSceneImportNotice]=useState('');
  let sceneImportRefs=[],sceneImportError='';
  try{sceneImportRefs=storyboardSceneReferences({assets,media,binding:promptBinding,shot,projectId:project.id,episode:epNumber,scene});}catch(e){sceneImportError=e.message;}
@@ -171,7 +195,7 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
  };
  return <><article className="collab-shot-card" data-shot-id={shot.id}><header><b className="collab-shot-badge">{shot.label}</b><div className="storyboard-reference-actions"><button type="button" className="storyboard-import-scene" disabled={!canEdit||saving||bindingLoading||!!bindingReadError||!!sceneImportError||!sceneImportRefs.length} onClick={importScene}><Plus size={14}/>导入本场景素材</button><button type="button" disabled={!canEdit||!baseline.references?.length} onClick={()=>restore()}><RefreshCw size={14}/>重新载入本条关联素材</button>{!!removedReferences.length&&<details><summary><RotateCcw size={14}/>恢复素材（{removedReferences.length}）</summary><div className="storyboard-reference-recovery"><button disabled={!canEdit} onClick={()=>restore()}>全部恢复</button>{removedReferences.map(ref=><button key={generationReferenceKey(ref)} disabled={!canEdit} onClick={()=>restore([generationReferenceKey(ref)])}>{ref.kind==='image'&&<img src={mediaSource(ref)} alt=""/>}{ref.name}</button>)}</div></details>}</div><div className="storyboard-save-actions"><span ref={setNoticeTarget} className="storyboard-notice-slot"/>
   <JianyingDraftExport key={accountId} api={api} label="导出本镜头剪映草稿" selection={{projectId:project.id,storyboardVersionId:project.storyboardVersionId,episode:epNumber,shotId:shot.id}}/>
-  <button disabled={!canEdit||(!draft.dirty&&!audioNeedsShare)||saving} onClick={save}><Save size={14}/>{saving?'保存中…':'保存分镜'}</button><button className="danger" disabled={!canEdit||saving} onClick={()=>onDelete(shot)}><Trash2 size={14}/>删除分镜</button></div></header>{(sceneImportNotice||sceneImportError)&&<p className="storyboard-scene-import-status" role={sceneImportError?"alert":"status"}>{sceneImportError||sceneImportNotice}</p>}<GenerationComposer api={api} accountId={accountId} state={state} referenceViewport promptHeadingAccessory={material&&!material.ready&&<StoryboardMaterialHint label={material.label} issues={material.issues} count={readyReferenceCount} entryLabel={materialEntry.label} onLocate={onOpenReview?()=>onOpenReview(materialEntry):undefined}/>} onAssetSlotEmpty={refreshAssets} bindingNoticeTarget={noticeTarget} timing={timing} estimating={estimating} onReestimate={reestimate} referenceCandidates={referenceCandidates} value={{...draft.value,references:referencePreviews}} onChange={change} disabled={!canEdit} onPick={kind=>setPicker(kind||'image')} onSubmit={async input=>{
+  <button disabled={!canEdit||(!draft.dirty&&!audioNeedsShare)||saving} onClick={save}><Save size={14}/>{saving?'保存中…':'保存分镜'}</button><button className="danger" disabled={!canEdit||saving} onClick={()=>onDelete(shot)}><Trash2 size={14}/>删除分镜</button></div></header>{(sceneImportNotice||sceneImportError)&&<p className="storyboard-scene-import-status" role={sceneImportError?"alert":"status"}>{sceneImportError||sceneImportNotice}</p>}<GenerationComposer api={api} accountId={accountId} state={state} referenceViewport promptHeadingAccessory={material&&!material.ready&&<StoryboardMaterialHint label={material.label} issues={material.issues} count={readyReferenceCount} entryLabel={materialEntry.label} onLocate={onOpenReview?()=>onOpenReview(materialEntry):undefined}/>} onAssetSlotEmpty={refreshAssets} bindingNoticeTarget={noticeTarget} timing={timing} estimating={estimating} onReestimate={reestimate} referenceCandidates={referenceCandidates} preserveReferenceTags={Boolean(shot.generationConfig?.references||shot.storyboardPublicationId||draft.value.bindingSourcePromptId||draft.value.autoReferenceExclusions?.length||draft.dirty&&!draft.presentationOnly)} value={{...draft.value,references:referencePreviews}} onChange={change} disabled={!canEdit} onPick={kind=>setPicker(kind||'image')} onSubmit={async input=>{
   change({...current.current.value,prompt:input.originalPrompt,references:[...normalizeGenerationReferences(current.current.value.references||[]),...input.references.filter(r=>!normalizeGenerationReferences(current.current.value.references||[]).some(old=>generationReferenceKey(old)===generationReferenceKey(r)))],model:input.model,profileId:input.profileId,ratio:input.ratio,duration:input.duration,resolution:input.resolution,autoReferenceOrder:input.autoReferenceOrder,autoReferenceSignature:input.autoReferenceSignature,autoReferenceExclusions:input.autoReferenceExclusions});
   if(!await save())throw new Error('分镜尚未保存，请先处理保存提示');
   const unresolved=assets.filter(a=>{const name=referenceName(a.name);return !assetSkipsReferenceImage(a)&&(input.originalPrompt.includes(`@${name}`)||input.originalPrompt.includes(`@【${name}】`))&&!input.references.some(r=>r.assetId===a.id);});
@@ -182,7 +206,7 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
     feedback={<>{imported.error&&<p className="collab-error" role="alert">{imported.error}</p>}{imported.notice&&<p className="generation-cleanup-notice" role="status">{imported.notice}</p>}</>}
     onDeleteMany={canEdit?removeResults:undefined} deleteScope={`当前镜头 ${shot.label}`}
     onShare={canEdit&&project.storageMode!=='local'&&api.projectVideoShare?shareResult:undefined}
-    onReuse={canEdit?({storyboardSourceReferences,...t})=>change({...draft.value,...t,prompt:t.originalPrompt||t.prompt,references:storyboardSourceReferences||t.references||[]}):undefined}/></article>{picker&&<ResourcePicker api={api} projectId={project.id} initialTab={picker} onAssetSlotEmpty={refreshAssets} accountId={accountId} canEdit={canEdit} onDelete={async row=>{const result=await api.collabDeleteMedia({projectId:project.id,mediaId:row.id,purpose:'reference-upload',accountId});const key=generationReferenceKey(row),removed=removeGenerationReference(current.current.value,key);change(removed);await loadMedia();return result;}} voiceCards={(promptBinding?.currentSnapshot||promptBinding?.snapshot)?.voiceCards||[]} assets={assets} media={media} selected={draft.value.references||[]} onClose={()=>setPicker(null)} onSelect={references=>{change({...draft.value,references});setPicker(null);}} onUpload={chooseUpload} onRefresh={async()=>{notifyBindingSaved(project.id,accountId,null);await refresh();await loadMedia();}}/>}</>;
+    onReuse={canEdit?({storyboardSourceReferences,...t})=>change({...draft.value,...t,prompt:t.originalPrompt||t.prompt,references:storyboardSourceReferences||t.references||[]}):undefined}/></article>{picker&&<ResourcePicker api={api} projectId={project.id} initialTab={picker} onAssetSlotEmpty={refreshAssets} accountId={accountId} canEdit={canEdit} onDelete={async row=>{const result=await api.collabDeleteMedia({projectId:project.id,mediaId:row.id,purpose:'reference-upload',accountId});const key=generationReferenceKey(row),removed=removeGenerationReference(current.current.value,key);change(removed);await loadMedia();return result;}} voiceCards={(promptBinding?.currentSnapshot||promptBinding?.snapshot)?.voiceCards||[]} assets={assets} media={media} selected={draft.value.references||[]} onClose={()=>setPicker(null)} onSelect={selectReferences} onUpload={chooseUpload} onRefresh={async()=>{notifyBindingSaved(project.id,accountId,null);await refresh();await loadMedia();}}/>}</>;
 }
 
 export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,onProjectChange,accountId,onOpenReview,stageRef,navigationTarget,onNavigationHandled}) {

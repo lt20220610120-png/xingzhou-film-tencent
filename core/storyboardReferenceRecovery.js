@@ -1,4 +1,5 @@
-import {generationReferenceKey,removeGenerationReference,matchBasicReferences} from './automaticReferences.js';
+import {numberedReferences} from './generationReferences.js';
+import {generationReferenceKey,removeGenerationReference,matchBasicReferences,remapGenerationAliases} from './automaticReferences.js';
 export function missingStoryboardReferences(value,baseline){const kept=new Set((value.references||[]).map(generationReferenceKey));return (baseline?.references||[]).filter(r=>!kept.has(generationReferenceKey(r)));}
 export function restoreStoryboardReferences(value,baseline,keys){
  if(!baseline)return value;
@@ -12,7 +13,15 @@ export function restoreStoryboardReferences(value,baseline,keys){
  }
  // Keep manually edited text; restore only the requested reference identities.
  const additions=missing.filter(r=>requested.has(generationReferenceKey(r)));
- const next=matchBasicReferences({...value,references:[...(value.references||[]),...additions],referenceBindingMode:undefined,autoReferenceSignature:null,autoReferenceExclusions:(value.autoReferenceExclusions||[]).filter(k=>!requested.has(k))},additions);
+ const current=value.references||[];
+ const extras=current.filter(ref=>!baseline.references?.some(other=>generationReferenceKey(ref)===generationReferenceKey(other)));
+ const references=keys?[...current,...additions]:[...(baseline.references||[]),...extras];
+ const order=rows=>numberedReferences(rows).map(ref=>({key:generationReferenceKey(ref),alias:ref.alias}));
+ const autoReferenceOrder=order(references);
+ const reordered={...value,references,prompt:remapGenerationAliases(value.prompt,order(current),autoReferenceOrder),autoReferenceOrder,
+  autoReferenceSignature:null,autoReferenceExclusions:(value.autoReferenceExclusions||[]).filter(k=>!requested.has(k))};
+ if(!additions.length)return reordered;
+ const next=matchBasicReferences({...reordered,referenceBindingMode:undefined},additions);
  return {...next,referenceBindingMode:value.referenceBindingMode};
 }
 
