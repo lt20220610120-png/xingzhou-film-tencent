@@ -139,7 +139,11 @@ app.whenReady().then(async()=>{
     await enterBoard();
     await choose('项目提示词版本','edition:original:qa-director');
     const card='[data-result-id="original-node-fixture"]';
-    await wait(`document.querySelector(${JSON.stringify(card)})?.textContent.includes('未启动 · 官网待确认')`);
+    await wait(`document.querySelector(${JSON.stringify(card)})?.textContent.includes('官网待确认')`);
+    for(const [remoteStatus,label] of Object.entries({'waiting-send':'等待发送','verifying-start':'正在核对启动',queued:'官网排队中',running:'官网生成中','awaiting-confirmation':'官网待确认'})){
+     await run('waveThree.setDispatchState('+JSON.stringify(remoteStatus)+')');
+     await wait(`document.querySelector(${JSON.stringify(card)})?.textContent.includes(${JSON.stringify(label)})`);
+    }
     assert.ok(await run('document.documentElement.scrollWidth<=innerWidth'));
     await wait("!!document.querySelector('.storyboard-batch-items button')");
     await click('.storyboard-batch details summary','查看分镜进度');

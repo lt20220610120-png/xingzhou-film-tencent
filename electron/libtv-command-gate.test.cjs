@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {createLibTVCommandGate}=require('./libtv-command-gate.cjs');
 test('31 simulated submissions use bounded launch and transfer lanes while original-node reads remain available',async()=>{
- const gate=createLibTVCommandGate({spacing:0,maxIO:4,maxTransfers:2,maxLaunching:2,maxRunning:6});
+ const gate=createLibTVCommandGate({spacing:0,maxIO:4,maxTransfers:2,maxLaunching:2});
  let launching=0,transfers=0,largestLaunch=0,largestTransfer=0;
  const work=Array.from({length:31},(_,id)=>gate.run('transfer',id,null,async()=>{
   largestTransfer=Math.max(largestTransfer,++transfers);
@@ -17,6 +17,17 @@ test('31 simulated submissions use bounded launch and transfer lanes while origi
  })));
  await Promise.all(work);
  assert.equal(largestLaunch,2);assert.equal(largestTransfer,2);
+});
+test('startup checks bypass a backlog while ordinary reads and transfers still get turns',async()=>{
+ const gate=createLibTVCommandGate({spacing:0,maxIO:1});
+ const first=Promise.withResolvers();
+ const work=[gate.run('read',null,null,()=>first.promise)];
+ const order=[];
+ for(const [kind,id] of [['transfer',1],['read',2],['read',3],['verify',4],['verify',5],['verify',6]]){
+  work.push(gate.run(kind,null,null,()=>order.push(id)));
+ }
+ first.resolve();await Promise.all(work);
+ assert.deepEqual(order,[4,1,5,2,6,3]);
 });
 test('an aborted queue seat never runs its command',async()=>{
  const gate=createLibTVCommandGate({spacing:0,maxLaunching:1});

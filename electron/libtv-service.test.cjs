@@ -3,6 +3,71 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {createLibTVService,parseCLIJSON,loginURL,cliFailure}=require('./libtv-service.cjs');
 const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from('encrypted:'+s),decryptString:b=>b.toString().slice(10)};
 const aliceKey=require('node:crypto').createHash('sha256').update('alice').digest('hex').slice(0,32);
+test('close reaps blocking native CLI children and never spawns queued original nodes',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-child-'));
+ const account=path.join(root,'accounts',aliceKey),work=path.join(account,'work');
+ fs.mkdirSync(work,{recursive:true});
+ fs.writeFileSync(path.join(account,'credentials.enc'),safeStorage.encryptString('{}'));
+ // Node acts as an offline CLI. Its first argument selects the local fixture script.
+ fs.writeFileSync(path.join(work,'account'),"console.log(JSON.stringify({user:{uuid:'fixture'},activeAccount:{accountId:42}}))");
+ fs.writeFileSync(path.join(work,'node'),"require('node:fs').writeFileSync(process.argv[2]+'.pid',String(process.pid));process.on('SIGTERM',()=>{});setInterval(()=>{},1000)");
+ const network={environment:async()=>({env:{}}),close:async()=>{}};
+ const service=createLibTVService({root,safeStorage,network,ensureBinary:async()=>process.execPath});
+ t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ const pin=await service.pin('alice'),dispatched=[];
+ const settled=Promise.allSettled(['first','second','queued'].map(id=>service.run('alice',{...pin,id,libtvProjectId:'p',libtvNodeId:id},{beforeRun(){dispatched.push(id);}})));
+ const files=['first','second'].map(id=>path.join(work,id+'.pid'));
+ for(let i=0;i<250&&!files.every(file=>fs.existsSync(file));i++)await new Promise(resolve=>setTimeout(resolve,20));
+ const pids=files.map(file=>Number(fs.readFileSync(file,'utf8')));
+ await service.close();
+ const results=await settled;
+ assert.deepEqual(dispatched,['first','second']);
+ assert.equal(results.at(-1).reason.beforeSubmission,true);
+ for(const pid of pids)assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+ assert.equal(fs.existsSync(path.join(work,'queued.pid')),false);
+ assert.equal(fs.existsSync(path.join(account,'credentials.json')),false);
+});
+test('31 accepted original nodes release their exact startup slots while their CLI calls remain blocked',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-startup-'));
+ const secondSlot=require('node:crypto').randomUUID();
+ const accountDir=path.join(root,'accounts',aliceKey);
+ for(const dir of [accountDir,path.join(accountDir,'slots',secondSlot)]){
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,'credentials.enc'),safeStorage.encryptString('{}'));
+ }
+ const invoked=[],dispatched=[];
+ const service=createLibTVService({root,safeStorage,ensureBinary:async()=>'/fixture',runCLI:async(args,{signal})=>{
+  if(args[0]==='account')return {user:{uuid:'fixture'},activeAccount:{accountId:42}};
+  assert.ok(args.includes('--run'));
+  invoked.push(args[1]);
+  return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+ }});
+ t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ const pin=await service.pin('alice'),turn=()=>new Promise(resolve=>setImmediate(resolve));
+ const tasks=Array.from({length:34},(_,index)=>({...pin,id:'job-'+index,libtvProjectId:'project',libtvNodeId:'node-'+index,libtvLaunchAttemptId:'attempt-'+index}));
+ const settled=Promise.allSettled(tasks.map(task=>service.run('alice',task,{beforeRun(){dispatched.push(task.libtvNodeId);}})));
+ await turn();
+ assert.equal(invoked.length,2);
+ for(const mutation of [{libtvSlotId:secondSlot},{libtvIdentity:'other-space'},{libtvProjectId:'other-project'},{libtvNodeId:'other-node'},{id:'other-job'},{libtvLaunchAttemptId:'previous-attempt'}]){
+  service.acknowledgeLaunch('alice',{...tasks[0],...mutation});
+ }
+ service.acknowledgeLaunch('other-owner',{...tasks[0],libtvSlotId:undefined});
+ await turn();assert.equal(invoked.length,2);
+ for(let index=0;index<31;index++){
+  service.acknowledgeLaunch('alice',{...tasks[index]});
+  service.acknowledgeLaunch('alice',{...tasks[index]});
+  await turn();assert.equal(invoked.length,index+3);
+ }
+ // 31 accepted, two awaiting confirmation, one still waiting to be sent.
+ assert.deepEqual(invoked,tasks.slice(0,33).map(task=>task.libtvNodeId));
+ await service.close();
+ assert.deepEqual(dispatched,invoked);
+ const results=await settled;
+ assert.ok(results.every(result=>result.status==='rejected'));
+ assert.equal(results.at(-1).reason.beforeSubmission,true);
+ assert.equal(service.hasRunning(),false);
+ assert.equal(fs.existsSync(path.join(accountDir,'credentials.json')),false);
+});
 test('an unavailable storyboard audio is reported before uploading earlier references', async t=>{
  const f=fixture({kind:'video'});
  t.after(()=>f.service.close());

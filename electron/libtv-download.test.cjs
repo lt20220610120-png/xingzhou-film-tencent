@@ -169,7 +169,7 @@ for(const kind of ['image','video']){
  test('LibTV '+kind+' resumes a confirmed unsent original exactly once',async t=>{
   const {open,submit,calls}=originalNodeFixture(t,kind,{runErrors:[preDispatch()]});
   const manager=open(),job=await submit(manager);
-  assert.equal(job.remoteStatus,'launching');
+  assert.equal(job.remoteStatus,'verifying-start');
   const complete=await manager.waitForCompletion(job.id);
   assert.equal(complete.libtvAutoRestarts,1);
   assert.equal(complete.status,'success');

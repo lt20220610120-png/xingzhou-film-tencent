@@ -64,7 +64,7 @@ test('LibTV reports launch verification while the official run is pending and pr
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-jobs-'));let finish,runs=0,downloads=0;
  const service={prepare:async()=>({jobId:'n',libtvNodeId:'n',libtvProjectId:'p',libtvOwnerKey:'o',libtvIdentity:'identity'}),run:async(_account,_task,{beforeRun})=>{beforeRun();runs++;return await new Promise(r=>finish=r);},download:async()=>{downloads++;const filePath=path.join(dir,'done.mp4');fs.writeFileSync(filePath,'video');return{filePath,files:[filePath]};},query:async()=>({data:{url:['https://cdn/result.mp4']}})};
  const jobs=createGenerationJobs(dir,{libtvService:service});const j=await jobs.submit({autoDownload:true,provider:'libtv',kind:'video',endpoint:'https://www.liblib.tv',model:'v',prompt:'x',accountId:'user',projectId:'collab',shotId:'shot'});
- assert.equal(j.status,'submitting');assert.equal(j.remoteStatus,'launching');assert.equal(j.projectId,'collab');assert.equal(JSON.stringify(j).includes('accountId'),false);assert.equal(runs,1);
+ assert.equal(j.status,'submitting');assert.equal(j.remoteStatus,'verifying-start');assert.equal(j.projectId,'collab');assert.equal(JSON.stringify(j).includes('accountId'),false);assert.equal(runs,1);
  assert.equal(downloads,0,'no download before the result is available');
  finish({});await new Promise(r=>setImmediate(r));assert.equal(jobs.list()[0].status,'success');assert.equal(downloads,1);assert.equal(runs,1);
 });
@@ -104,7 +104,7 @@ test('canvas-only submissions never run a node and recover its manually generate
  const service={
   prepare:async()=>({jobId:'node',libtvNodeId:'node',libtvProjectId:'canvas',libtvInitialUrls:['https://cdn/placeholder.mp4']}),
   run:async()=>{runs++;},
-  query:async()=>({data:{taskInfo:{loading:state==='running'},url:[state==='done'?'https://cdn/generated.mp4':'https://cdn/placeholder.mp4']}}),
+  query:async()=>({data:{taskInfo:{loading:state==='running',taskId:state==='running'?'original':undefined},url:[state==='done'?'https://cdn/generated.mp4':'https://cdn/placeholder.mp4']}}),
   download:async(_user,job)=>{assert.equal(job.libtvNodeId,'node');downloads++;return {filePath:path.join(dir,'generated.mp4')};},
  };
  try{
@@ -161,4 +161,156 @@ test('a lost first read after node creation keeps the receipt for the zero-charg
  assert.equal(receipt.libtvKnownUnsent,true);
  assert.equal(receipt.remoteStatus,'awaiting-confirmation');
  assert.equal((await jobs.refresh({id:receipt.id,accountId:'fixture',manual:true})).libtvIdleVerified,true);
+});
+
+test('confirmation starts at dispatch, shares an active original-node read and retries weak evidence once',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-fast-confirm-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ t.mock.timers.enable({apis:['setTimeout']});
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),firstRead=Promise.withResolvers();
+ const queries=[],acks=[],updates=[];
+ const manager=createGenerationJobs(dir,{onLibTVUpdate:job=>updates.push(job.remoteStatus),libtvService:{
+  prepare:async()=>({libtvNodeId:'node',libtvProjectId:'canvas'}),
+  run:async(_owner,job,options)=>{entered.resolve({job,options});return release.promise;},
+  query:async(_owner,job,options)=>{
+   queries.push([job.libtvLaunchAttemptId,options.verifyLaunch]);
+   if(queries.length===1)return firstRead.promise;
+   return {nodeKey:'node',data:{taskInfo:{status:0,taskId:'original'}}};
+  },
+  acknowledgeLaunch:(_owner,job)=>acks.push(job.libtvLaunchAttemptId),
+ }});
+ const submitting=manager.submit(input);
+ const {job,options}=await entered.promise;
+ assert.equal(job.remoteStatus,'waiting-send');
+ assert.equal(job.submissionAttempted,false);
+ assert.ok(job.libtvLaunchAttemptId);
+ const refresh=()=>manager.refresh({id:job.id,accountId:input.accountId,manual:true});
+ await refresh();
+ t.mock.timers.tick(20000);
+ assert.equal(queries.length,0);
+ options.beforeRun();
+ const sent=await submitting;
+ assert.equal(sent.remoteStatus,'verifying-start');
+ assert.equal(sent.submissionAttempted,true);
+ t.mock.timers.tick(1499);
+ assert.equal(queries.length,0);
+ const manual=refresh();
+ t.mock.timers.tick(1);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(queries.length,1);
+ firstRead.resolve({nodeKey:'node',data:{taskInfo:{loading:true}}});
+ await manual;
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(manager.list()[0].remoteStatus,'verifying-start');
+ assert.deepEqual(acks,[]);
+ t.mock.timers.tick(1999);
+ assert.equal(queries.length,1);
+ t.mock.timers.tick(1);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(queries,[[job.libtvLaunchAttemptId,true],[job.libtvLaunchAttemptId,true]]);
+ assert.deepEqual(acks,[job.libtvLaunchAttemptId]);
+ assert.deepEqual(updates,['waiting-send','verifying-start','queued']);
+ release.reject(Error('late connector failure'));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(manager.list()[0].remoteStatus,'queued');
+});
+
+test('restarting reads waiting, verifying and legacy launching receipts without replaying a paid command',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-launch-restart-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const states=['waiting-send','verifying-start','launching'];
+ const rows=states.map((remoteStatus,index)=>({id:String(index),provider:'libtv',status:'submitting',kind:'image',
+  remoteStatus,libtvNodeId:'n',libtvProjectId:'p',libtvKnownUnsent:index===0,submissionAttempted:index!==0}));
+ fs.writeFileSync(path.join(dir,'generation-jobs.json'),JSON.stringify(rows));
+ const manager=createGenerationJobs(dir,{libtvService:{
+  query:async()=>({nodeKey:'n',nodeType:'image',data:{params:{}}}),
+  run:()=>assert.fail('restart must only read originals'),
+ }});
+ for(const row of rows){
+  const recovered=await manager.refresh({id:row.id,accountId:'owner'});
+  assert.equal(recovered.remoteStatus,'awaiting-confirmation');
+  assert.equal(recovered.libtvIdleVerified,row.libtvKnownUnsent);
+ }
+});
+
+test('a read from an older attempt cannot confirm a later launch on the same node',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-stale-confirm-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const file=path.join(dir,'generation-jobs.json'),entered=Promise.withResolvers(),read=Promise.withResolvers();
+ const row={id:'job',provider:'libtv',kind:'image',status:'submitting',remoteStatus:'verifying-start',
+  libtvNodeId:'n',libtvProjectId:'p',libtvLaunchAttemptId:'previous'};
+ fs.writeFileSync(file,JSON.stringify([row]));
+ const manager=createGenerationJobs(dir,{libtvService:{
+  query:()=>{entered.resolve();return read.promise;},
+  acknowledgeLaunch:()=>assert.fail('must not acknowledge a stale attempt'),
+ }});
+ const refreshing=manager.refresh({id:row.id,accountId:'owner'});
+ await entered.promise;
+ fs.writeFileSync(file,JSON.stringify([{...row,libtvLaunchAttemptId:'current'}]));
+ read.resolve({nodeKey:'n',data:{taskInfo:{status:1,taskId:'previous-job'}}});
+ const result=await refreshing;
+ assert.equal(result.remoteStatus,'verifying-start');
+ assert.equal(result.libtvLaunchAttemptId,'current');
+ assert.equal(result.libtvConfirmedStarted,undefined);
+});
+
+test('switching the desktop session after dispatch stops the scheduled confirmation',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-close-confirm-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ t.mock.timers.enable({apis:['setTimeout']});
+ const session=new AbortController(),release=Promise.withResolvers();
+ let reads=0;
+ const manager=createGenerationJobs(dir,{libtvSessionSignal:()=>session.signal,libtvService:{
+  prepare:async()=>({libtvNodeId:'n',libtvProjectId:'p'}),
+  run:async(_owner,_job,{beforeRun})=>{beforeRun();return release.promise;},
+  query:async()=>{reads++;return {};},
+ }});
+ const job=await manager.submit(input);
+ session.abort();
+ t.mock.timers.tick(6000);
+ await new Promise(resolve=>setImmediate(resolve));
+ release.resolve({});
+ await assert.rejects(manager.waitForCompletion(job.id),/本地等待已停止/);
+ assert.equal(reads,0);
+ assert.equal(manager.list()[0].libtvKnownUnsent,false);
+});
+
+test('two inconclusive reads leave a live launch unacknowledged until its original node reports acceptance',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-uncertain-launch-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ t.mock.timers.enable({apis:['setTimeout']});
+ const release=Promise.withResolvers(),acks=[];
+ let attempts=0,reads=0,accepted=false;
+ const manager=createGenerationJobs(dir,{libtvService:{
+  prepare:async()=>({libtvNodeId:'n',libtvProjectId:'p'}),
+  run:async(_owner,_job,{beforeRun})=>{attempts++;beforeRun();return release.promise;},
+  query:async()=>{
+   reads++;
+   return {nodeKey:'n',nodeType:'video',data:accepted?{taskInfo:{taskId:'remote',status:1}}:{params:{}}};
+  },
+  acknowledgeLaunch:(_owner,job)=>acks.push(job.libtvLaunchAttemptId),
+ }});
+ const sent=await manager.submit(input);
+ t.mock.timers.tick(1500);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(manager.list()[0].remoteStatus,'verifying-start');
+ t.mock.timers.tick(2000);
+ await new Promise(resolve=>setImmediate(resolve));
+ const pending=manager.list()[0];
+ assert.equal(pending.remoteStatus,'awaiting-confirmation');
+ assert.equal(pending.status,'uncertain');
+ assert.equal(pending.libtvKnownUnsent,false);
+ assert.equal(pending.libtvIdleVerified,false);
+ assert.equal(pending.submissionAttempted,true);
+ assert.deepEqual(acks,[]);
+ await manager.refresh({id:sent.id,accountId:input.accountId,startOriginal:true});
+ t.mock.timers.tick(20000);
+ assert.equal(reads,2);
+ accepted=true;
+ const running=await manager.refresh({id:sent.id,accountId:input.accountId});
+ assert.equal(running.remoteStatus,'running');
+ assert.equal(attempts,1);
+ assert.deepEqual(acks,[sent.libtvLaunchAttemptId]);
+ release.reject(Error('CLI closed after remote confirmation'));
+ await new Promise(resolve=>setImmediate(resolve));
 });

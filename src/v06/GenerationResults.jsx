@@ -1,4 +1,5 @@
 import {refreshLibTVResults} from './libtvResultRefresh.js';
+import {libtvDispatchLabel} from '../../core/libtv.js';
 import {ustoriMigrationUrl,LEGACY_USTORI_MESSAGE} from '../../core/likeConnector.js';
 import React, { useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { RefreshCw, Download, Copy, Film, Trash2, ChevronDown, ExternalLink, CircleAlert, CloudUpload } from 'lucide-react';
@@ -14,8 +15,8 @@ import './GenerationResults.css';
 const names = { submitting: '提交中', submitted: '排队 / 生成中', downloading: '已生成 · 下载中', success: '已成功', failed: '失败', uncertain: '待核对' };
 const libtvSubmittedNames={'awaiting-canvas':'待在 LibTV 生成',queued:'官网排队中',running:'官网生成中'};
 const resultStatus=task=>{
- if(task.remoteStatus==='awaiting-confirmation')return '未启动 · 官网待确认';
- if(task.remoteStatus==='launching')return '正在核对启动';
+ if(task.remoteStatus==='awaiting-confirmation')return '官网待确认';
+ if(task.provider==='libtv'&&task.status==='submitting')return libtvDispatchLabel(task)||names.submitting;
  if(task.provider==='libtv'&&task.status==='submitted'&&libtvSubmittedNames[task.remoteStatus])return libtvSubmittedNames[task.remoteStatus];
  return names[task.status]||task.status;
 };
@@ -120,7 +121,7 @@ export function GenerationResults({ tasks, api, onReuse, onRefresh, onDelete, on
       {(task.filePath || task.url) ? <button className="generation-result-preview" aria-label="预览生成结果" onClick={() => setPreview(task)}>
         {task.kind === 'image' ? <img loading="lazy" decoding="async" src={mediaSource(task)} alt="生成图片"/> : <video src={mediaSource(task)} preload={square?'metadata':'none'} muted/>}<span>点击预览</span>
       </button> : <div className="generation-result-placeholder"><Film/><span>{resultStatus(task)}</span>
-        {square&&task.remoteStatus==='awaiting-confirmation'&&(task.error||task.warning)&&<HoverInfo label="查看未启动原因" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}</div>}
+        {square&&task.remoteStatus==='awaiting-confirmation'&&(task.error||task.warning)&&<HoverInfo label="查看核验提示" content={task.error||task.warning}><CircleAlert size={14}/></HoverInfo>}</div>}
       <p className="generation-result-prompt" title={task.importedFilename||task.originalPrompt||task.prompt}>{task.importedFilename||task.originalPrompt||task.prompt}</p>
       {!square&&<><small>{models.find(model => model.id === task.model)?.name || task.model}</small>
       {task.jobId && <small title={task.jobId}>任务 {task.jobId}</small>}

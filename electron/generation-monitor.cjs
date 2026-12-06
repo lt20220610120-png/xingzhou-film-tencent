@@ -1,6 +1,7 @@
 // The monitor only reads original tasks and downloads authorized results.
 function libtvPollAt(job,now){
  const anchor=Math.max(job.libtvLastChangeAt||0,job.libtvWakeAt||0,Date.parse(job.createdAt)||0);
+ if(job.remoteStatus==='verifying-start'&&job.libtvDispatchAt&&(!job.libtvLastQueryAt||job.libtvLastQueryAt<job.libtvDispatchAt))return job.libtvDispatchAt+1500;
  if(!job.libtvLastQueryAt)return now;
  const age=now-(anchor||job.libtvLastQueryAt);
  if(age>=86400000)return Infinity;
@@ -13,7 +14,7 @@ function createGenerationMonitor({jobs,getProfiles,authorize,currentOwner,concur
   const expected=epoch,owner=currentOwner?currentOwner():await authorize();if(!owner?.id||expected!==epoch)return;const manager=jobs(),tasks=manager.list({includeArchived:true});
   const due=tasks.filter(j=>{
    if(['success','failed'].includes(j.status)||j.referenceAccountId!==String(owner.id)||active.has(j.id)||(cooldown.get(j.id)||0)>now())return false;
-   if(j.provider==='libtv')return !j.archived&&!!j.libtvNodeId&&!!j.libtvProjectId&&libtvPollAt(j,now())<=now();
+   if(j.provider==='libtv')return !j.archived&&!!j.libtvNodeId&&!!j.libtvProjectId&&!manager.waitingToSendLibTV?.(j)&&libtvPollAt(j,now())<=now();
    if(j.provider==='likeai')return j.kind==='video'&&!!(j.likeJobId||j.jobId)&&(j.nextPollAt||0)<=now();
    return j.kind==='video'&&j.remoteStatus!=='awaiting-confirmation'&&(j.jobId||j.status==='downloading'&&(j.url||j.urls?.length))&&(j.nextPollAt||0)<=now();
   }).sort((a,b)=>(a.libtvLastQueryAt||Date.parse(a.checkedAt)||0)-(b.libtvLastQueryAt||Date.parse(b.checkedAt)||0));

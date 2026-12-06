@@ -1,6 +1,11 @@
 import {normalizeGenerationReferences} from './generationReferences.js';
 export const LIBTV_ENDPOINT='https://www.liblib.tv';
 export const isLibTV=profile=>profile?.provider==='libtv';
+export function libtvDispatchLabel(task) {
+ if(task.remoteStatus==='waiting-send'||task.remoteStatus==='launching'&&task.submissionAttempted===false)return '等待发送';
+ if(task.remoteStatus==='verifying-start'||task.remoteStatus==='launching')return '正在核对启动';
+ return '';
+}
 const modesLabel={text2video:'文生视频',singleImage2video:'单图生视频',frames2video:'首尾帧',image2video:'图片参考',video2video:'视频参考',videoEdit2video:'视频编辑',audio2video:'音频驱动',mixed2video:'全能参考',text2image:'文生图',image2image:'参考图生图'};
 export const libtvModeLabel=mode=>modesLabel[mode]||mode;
 const list=value=>Array.isArray(value)?value:Array.isArray(value?.enum)?value.enum:[];

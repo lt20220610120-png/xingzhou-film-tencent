@@ -250,7 +250,7 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
    if(operationId){
     operation.current=operationId;setProgress({stage:'checking'});
     unsubscribeProgress.current=api.onLibTVProgress?.(event=>{
-     if(event?.operationId===operation.current&&['checking','uploading','creating','submitting'].includes(event.stage)){
+     if(event?.operationId===operation.current&&['checking','uploading','creating','waiting-send','submitting'].includes(event.stage)){
       setProgress({...event,started:true});
      }
     });
@@ -282,6 +282,7 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
   checking:'正在核验账号和模型参数…',
   uploading:`上传参考素材 ${progress?.completed??0} / ${progress?.total??0}`,
   creating:'正在创建 LibTV 画布节点…',
+  'waiting-send':'等待发送',
   submitting:value.libtvSubmissionMode==='canvas'?'正在保存到 LibTV 画布…':'正在向 LibTV 提交生成…',
  }[progress?.stage];
   const slotSelect=<LibTVSlotSelect selection={selection} disabled={disabled||busy} missingModel={missingModel}/>;

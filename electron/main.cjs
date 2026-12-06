@@ -68,8 +68,12 @@ function reportIpcIncident(channel,payload,error){
  }).catch(()=>{});
 }
 let storyboardBatchHost=null,storyboardBatchRoot='';
-let identityCleanup;
+let identityCleanup,libtvSession=new AbortController();
+function resetLibTVSession(){
+ libtvSession.abort();libtvSession=new AbortController();
+}
 function stopIdentityWork(source){
+ resetLibTVSession();
  if(source)appendStartupLog('登录态失效清理 '+source);
  for(const controller of activeAiRequests.values())controller.abort();
  videoMonitor?.cancel();clearCloudReadCaches();collabService?.clearLocalPresence();
@@ -272,6 +276,7 @@ async function applyDataDirectory(currentState){
  if(!selectedDataDirectory)throw new Error('请先选择资料保存位置');
  const next=ensureDir(selectedDataDirectory);selectedDataDirectory=null;
  directoryMigration=true;
+ resetLibTVSession();
  try{
  await projectEditing.revoke(true);
  await require('./state-writer.cjs').flushStateWrites();
@@ -788,11 +793,11 @@ function broadcastLibTVResult(job,dir){
  const contents=mainWindow?.webContents;
  if(!contents||contents.isDestroyed()||directoryMigration||path.resolve(dir)!==path.resolve(mediaDir())||
     String(job.referenceAccountId)!==String(readCloudSession()?.account?.id||''))return;
- const {id,projectId,assetId,kind,status,remoteStatus,libtvProgress,libtvIdleVerified,warning,error,filePath,libtvCanvasUrl,watermarkNotice,episode}=job;
- contents.send('libtv-result-changed',{id,projectId,assetId,kind,status,remoteStatus,libtvProgress,libtvIdleVerified,
+ const {id,projectId,assetId,shotId,storyboardBatchRunId,storyboardBatchItemId,kind,status,remoteStatus,libtvProgress,libtvIdleVerified,warning,error,filePath,libtvCanvasUrl,watermarkNotice,episode}=job;
+ contents.send('libtv-result-changed',{id,projectId,assetId,shotId,storyboardBatchRunId,storyboardBatchItemId,kind,status,remoteStatus,libtvProgress,libtvIdleVerified,
   warning,error,filePath,libtvCanvasUrl,watermarkNotice,episode,provider:'libtv',referenceAccountId:job.referenceAccountId});
 }
-const generationManagers=createGenerationManagers({onLibTVUpdate:broadcastLibTVResult,beforeSubmit:()=>licenseClient.requireActive(),beforeLibTVRestart:authorizeLibTVRestart,beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
+const generationManagers=createGenerationManagers({onLibTVUpdate:broadcastLibTVResult,libtvSessionSignal:()=>libtvSession.signal,beforeSubmit:()=>licenseClient.requireActive(),beforeLibTVRestart:authorizeLibTVRestart,beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
 const jobs=()=>generationManagers(mediaDir());
 async function manageGenerationReferences(action,payload={}){
  const session=readCloudSession();if(!session?.token||!session.account?.id)throw Error('请先登录行舟账号');
@@ -1211,7 +1216,7 @@ const quitHandler=createGeminiQuitHandler({
   if(mainWindow&&!mainWindow.isDestroyed())await mainWindow.webContents.executeJavaScript('window.__xingzhouBeforeQuit?.()');
   await require('./state-writer.cjs').flushStateWrites();
   ipcMain.close();
-  clearInterval(videoMonitorTimer);videoMonitor?.cancel();
+  clearInterval(videoMonitorTimer);videoMonitor?.cancel();libtvSession.abort();
   for(const controller of activeAiRequests.values())controller.abort();
  },
  onSaveError:()=>dialog.showErrorBox('保存未完成','本地保存失败，已取消退出。请检查磁盘空间和权限，保存成功后再退出。'),

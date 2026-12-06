@@ -130,12 +130,14 @@ function cliFailure(text, operation){
  }
  return Error(/schema|parameter|参数|model|模型/i.test(text)?'LibTV 拒绝了模型参数，请刷新模型与参数后核对':'LibTV 命令未完成，请检查网络、账号或原画布任务');
 }
-function spawnCLI(binary,args,{configDir,cwd,cacheDir,authToken,onStderr,signal,children,networkEnv={}}){
+function spawnCLI(binary,args,{configDir,cwd,cacheDir,authToken,onStderr,beforeRun,signal,children,networkEnv={}}){
  if(args.join(' ').length>28000)throw Error('LibTV 本机命令长度超限，请缩短当前镜头提示词或参考路径');
  const env={...process.env,...networkEnv};for(const key of Object.keys(env))if(env[key]==null)delete env[key];for(const k of Object.keys(env))if(/^LIBTV_/i.test(k))delete env[k];env.LIBTV_CONFIG_DIR=configDir;env.LIBTV_DISABLE_REPORT='1';if(authToken)env.LIBTV_TOKEN=authToken;
  if(cacheDir){fs.mkdirSync(cacheDir,{recursive:true});env.TEMP=env.TMP=env.TMPDIR=cacheDir;}
  for(const k of ['LIBTV_LOGIN_WEB_URL','LIBTV_LOGIN_WEB_PATH','LIBTV_ACCESS_KEY','LIBLIB_ACCESS_KEY','LIBLIB_SECRET_KEY','NODE_OPTIONS'])delete env[k];
  return new Promise((resolve,reject)=>{
+  signal?.throwIfAborted();
+  beforeRun?.();
   const child=spawn(binary,args,{cwd,env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']});children.add(child);
   child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
   let stdout='',errorText='',oversize=false;const abort=()=>child.kill();
@@ -229,7 +231,7 @@ async function processReferencePhase(entries,signal,abort,withReferenceSlot,work
  if(firstError)throw firstError;
  if(signal.aborted)throw stopped();
 }
-function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,fetchFn=fetch,readReference,network,clock=Date.now,onCredentialError=()=>{},
+function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140,ensureBinary,openExternal,fetchFn=fetch,readReference,network,clock=Date.now,onCredentialError=()=>{},
  loginTimeout=180_000,readAttemptTimeout=READ_ATTEMPT_TIMEOUT,queryAttemptTimeout=60_000,downloadAttemptTimeout=120_000,validateDownloadMedia,retryDelays=PREPARE_RETRY_DELAYS,resultRetryDelays=runCLI?retryDelays:[2500,6000,12000,20000,30000]}={}){
  const networkSettingsFile=path.join(root,'network-settings.json');
  let settings={mode:'system',proxyUrl:''};
@@ -302,10 +304,13 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    }
   }
  }
- const commandGate=require('./libtv-command-gate.cjs').createLibTVCommandGate({spacing:runCLI?0:140});
- const launchKey=(id,task)=>JSON.stringify([id,task.libtvProjectId,task.libtvNodeId]);
+ const commandGate=require('./libtv-command-gate.cjs').createLibTVCommandGate({spacing:commandSpacing});
+ const launches=new Set();
+ function launchKey(scope,task){
+  return JSON.stringify([scope.key,scope.slotId,task.libtvIdentity,task.libtvProjectId,task.libtvNodeId,task.id,task.libtvLaunchAttemptId]);
+ }
  function gatedCommand(id,args,options){
-  const action=args.includes('--run')?'launch':['upload','download'].includes(args[0])?'transfer':'read';
+  const action=args.includes('--run')?'launch':['upload','download'].includes(args[0])?'transfer':options.verifyLaunch?'verify':'read';
   return commandGate.run(action,options.launchKey,options.signal,()=>commandOnce(id,args,options));
  }
  function refreshMetadata(id,signal,read){
@@ -385,7 +390,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
     s.leases++;leased=true;
    }
     if(signal.aborted)throw stopped();
-    options.beforeRun?.();
+   if(runCLI)options.beforeRun?.();
    const result=await (runCLI?untilAbort(runCLI(args,{...options,configDir,cwd,authToken,cacheDir}),signal):spawnCLI(exe,args,{...options,configDir,cwd,authToken,cacheDir,children,networkEnv:route?.env}));
    if(signal.aborted)throw stopped();
    if(args[0]==='download')return {ok:true};
@@ -475,7 +480,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
   });
   return value;
  }
- async function query(id,task,{signal:external}={}){const signal=operationSignal(lifetime.signal,external);signal.throwIfAborted();await authorizeTask(id,task,signal);return command(id,['node',task.libtvNodeId,'-p',task.libtvProjectId],{signal});}
+ async function query(id,task,{signal:external,verifyLaunch=false}={}){const signal=operationSignal(lifetime.signal,external);signal.throwIfAborted();await authorizeTask(id,task,signal);return command(id,['node',task.libtvNodeId,'-p',task.libtvProjectId],{signal,verifyLaunch});}
  function taskUrl(task){return 'https://www.liblib.tv/canvas?projectId='+encodeURIComponent(task.libtvProjectId);}
  function projectState(id,info){
   const file=path.join(session(id).dir,'projects-'+info.identity+'.json');let value={selectedId:'',projects:[]};
@@ -710,8 +715,10 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
    query:wrapTask('query'),download:wrapTask('download'),acknowledgeLaunch(owner,task){base.acknowledgeLaunch(session(owner,task),task);},
    async run(owner,task,options){
     const scope=session(owner,task),order=Date.parse(task.createdAt)||clock();
+    const work=base.run(scope,task,options);
+    launches.add(work);
     try{
-     const result=await base.run(scope,task,options);
+     const result=await work;
      if(recordQuota(scope,{...task,libtvRunStarted:true},result,true,order))throw Object.assign(Error('当前空间积分不足'),{code:'LIBTV_QUOTA'});
      return result;
     }catch(error){
@@ -720,7 +727,7 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
       error.message=(vault.rowFor(scope)?.remark||vault.rowFor(scope)?.userName||'LibTV 账号')+' · '+(task.libtvSpaceName||'原空间')+'积分不足，可手动切换其他账号';
      }
      throw error;
-    }
+    }finally{launches.delete(work);}
    },
    async login(owner){const scope=session(owner);if(busy(scope))throw Error('LibTV 任务运行中，请完成后再授权');const entry=beginLogin(owner,null,true);await entry.work;return status(owner);},
    async startLogin(owner,opts={}){beginLogin(owner,opts.libtvSlotId);return {...publicAuth(owner),slots:vault.slots(owner),defaultSlotId:vault.indexFor(owner).defaultSlotId,ownerKey:ownerKey(owner)};},
@@ -921,21 +928,22 @@ function createLibTVService({root,safeStorage,runCLI,ensureBinary,openExternal,f
   async close(){
    const auth=[...authorizations.values()].filter(entry=>entry.work);for(const entry of auth)entry.controller.abort(stopped());
    const tests=[...diagnostics.values()].map(entry=>entry.work);
-    const preparing=[...preparations];
+   const preparing=[...preparations],pendingRuns=[...launches];
    const installation=installer&&!installer.done?installer:null;
    if(installation){installer=null;installation.controller.abort(stopped());}
    lifetime.abort(stopped());lifetime=new AbortController();const oldTransport=transport;transport=null;
    for(const s of sessions.values()){clearMetadata(s);s.downloadWatermarks?.clear();s.nextDownloadAt=0;}
    const exiting=new Promise(resolve=>{
     if(!children.size)return resolve();
-    const timer=setTimeout(resolve,5000);let left=children.size;
-    for(const child of [...children]){child.once('close',()=>{if(!--left){clearTimeout(timer);resolve();}});try{child.kill();}catch{}}
+    const remaining=new Set(children);
+    const timer=setTimeout(()=>{for(const child of remaining){try{child.kill('SIGKILL');}catch{}}},1000);
+    for(const child of remaining){child.once('close',()=>{remaining.delete(child);if(!remaining.size){clearTimeout(timer);resolve();}});try{child.kill();}catch{}}
    });
    const leases=[...sessions.values()].map(s=>s.idle).filter(Boolean);
    // Begin stopping connections immediately; any slow transport can finish
    // independently once the child has released its credential lease.
    const connection=Promise.resolve().then(()=>oldTransport?.close?.()).catch(error=>credentialFailure(error));
-   const phases=await Promise.allSettled([exiting,installation?.work.catch(()=>{}),...leases,...tests,...preparing,...auth.map(entry=>entry.work.catch(()=>{}))]);
+   const phases=await Promise.allSettled([exiting,installation?.work.catch(()=>{}),...leases,...tests,...preparing,...pendingRuns.map(work=>work.catch(()=>{})),...auth.map(entry=>entry.work.catch(()=>{}))]);
    const results=await Promise.allSettled([
     ...[...sessions.values()].map(s=>Promise.resolve().then(()=>{if(!s.leases)seal(s);})),
    ]);

@@ -1,13 +1,16 @@
 // Keep short reads and downloads available while official --run processes
 // wait for their remote jobs to finish.
-function createLibTVCommandGate({spacing=140, maxIO=4, maxTransfers=2, maxLaunching=2, maxRunning=6}={}){
- const waiting=[],running=new Set();
- let io=0,transfers=0,launching=0,nextStart=0,timer;
+function createLibTVCommandGate({spacing=140, maxIO=4, maxTransfers=2, maxLaunching=2}={}){
+ const waiting=[],starting=new Set();
+ let io=0,transfers=0,nextStart=0,timer,preferVerification=true;
+ function eligible(item){
+  return item.kind==='launch'?starting.size<maxLaunching:io<maxIO&&(item.kind!=='transfer'||transfers<maxTransfers);
+ }
  function pump(){
   clearTimeout(timer);timer=undefined;
-  const index=waiting.findIndex(item=>item.kind==='launch'
-   ? launching<maxLaunching&&running.size<maxRunning
-   : io<maxIO&&(item.kind!=='transfer'||transfers<maxTransfers));
+  // Alternate startup checks and ordinary commands when both are waiting.
+  let index=waiting.findIndex(item=>(item.kind==='verify')===preferVerification&&eligible(item));
+  if(index<0)index=waiting.findIndex(eligible);
   if(index<0)return;
   const pause=nextStart-Date.now();
   if(pause>0){timer=setTimeout(pump,pause);return;}
@@ -15,10 +18,11 @@ function createLibTVCommandGate({spacing=140, maxIO=4, maxTransfers=2, maxLaunch
   item.signal?.removeEventListener('abort',item.abort);
   if(item.signal?.aborted){item.reject(item.signal.reason);pump();return;}
   nextStart=Date.now()+spacing;
-  if(item.kind==='launch'){launching++;running.add(item);}
+  preferVerification=item.kind!=='verify';
+  if(item.kind==='launch')starting.add(item);
   else{io++;if(item.kind==='transfer')transfers++;}
   item.resolve(()=>{
-   if(item.kind==='launch'){if(!item.accepted)launching--;running.delete(item);}
+   if(item.kind==='launch')starting.delete(item);
    else{io--;if(item.kind==='transfer')transfers--;}
    pump();
   });
@@ -39,8 +43,11 @@ function createLibTVCommandGate({spacing=140, maxIO=4, maxTransfers=2, maxLaunch
    try{signal?.throwIfAborted();return await work();}finally{release();}
   },
   acknowledge(key){
-   for(const item of running)if(!item.accepted&&item.key===key){item.accepted=true;launching--;}
-   pump();
+   for(const item of starting)if(item.key===key){
+    starting.delete(item);
+    pump();
+    break;
+   }
   }
  };
 }

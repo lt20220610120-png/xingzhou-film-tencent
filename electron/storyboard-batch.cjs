@@ -3,15 +3,23 @@ const path=require('node:path'),crypto=require('node:crypto');
 const {atomic,readHistoryJson}=require('./generation-job-storage.cjs');
 const {matchesMediaReference}=require('./reference-upload-guard.cjs');
 const runVersion=run=>storyboardVersionKey(run.storyboardVersionId);
-const ACTIVE=['pending','preparing'];
+const PREPARING=['preparing','waiting-send','verifying-start'];
+const ACTIVE=['pending',...PREPARING];
 const canUseMedia=item=>ACTIVE.includes(item.status)||item.status==='stopped'||item.status==='failed'&&item.canRetry===true;
 const existingTask=(jobs,projectId,shotId)=>jobs.some(j=>j.projectId===projectId&&j.shotId===shotId&&isStoryboardVideoJob(j)&&!j.projectVideoDeleted&&['success','submitting','submitted','downloading','uncertain'].includes(j.status));
-function stage(job){if(job.remoteStatus==='awaiting-confirmation'&&job.status==='uncertain')return 'awaiting-confirmation';if(job.status==='success'||job.status==='failed'||job.status==='uncertain'||job.status==='downloading')return job.status;if(job.status==='submitting')return 'preparing';if(job.remoteStatus==='awaiting-canvas')return 'awaiting-canvas';if(job.remoteStatus==='success')return 'downloading';if(/^(running|processing|in_progress|generating)$/i.test(String(job.remoteStatus||'')))return 'generating';if(/^(queued|pending|waiting)$/i.test(String(job.remoteStatus||'')))return 'queued';return 'submitted';}
+function stage(job){if(job.remoteStatus==='awaiting-confirmation'&&job.status==='uncertain')return 'awaiting-confirmation';if(job.status==='success'||job.status==='failed'||job.status==='uncertain'||job.status==='downloading')return job.status;if(job.status==='submitting'){
+ if(job.provider==='libtv'){
+  if(job.remoteStatus==='waiting-send'||job.remoteStatus==='verifying-start')return job.remoteStatus;
+  if(job.remoteStatus==='launching')return job.submissionAttempted===false?'waiting-send':'verifying-start';
+ }
+ return 'preparing';
+}if(job.remoteStatus==='awaiting-canvas')return 'awaiting-canvas';if(job.remoteStatus==='success')return 'downloading';if(/^(running|processing|in_progress|generating)$/i.test(String(job.remoteStatus||'')))return 'generating';if(/^(queued|pending|waiting)$/i.test(String(job.remoteStatus||'')))return 'queued';return 'submitted';}
+function wasSent(job,status){return job.submissionAttempted!==false&&status!=='preparing'&&status!=='waiting-send';}
 function createStoryboardBatchQueue({directory,owner,loadJobs,guard,submit,completedLimit=30}){
  const file=path.join(directory,'batches.json');let runs=readHistoryJson(file,rows=>Array.isArray(rows)&&rows.every(run=>run&&typeof run.id==='string'&&Array.isArray(run.items)&&run.items.every(item=>item&&typeof item.id==='string')),[]);const workers=new Map(),controllers=new Map();
  // A crash can occur after the paid POST and before its acknowledgement. A stored
  // preparing entry must be reconciled to its original job, never sent again.
- for(const r of runs){r.running=false;for(const i of r.items)if(i.status==='preparing'){i.status='uncertain';i.interrupted=true;}}
+ for(const r of runs){r.running=false;for(const i of r.items)if(PREPARING.includes(i.status)){i.status='uncertain';i.interrupted=true;}}
  const persist=()=>atomic(file,runs);
  const assertOwner=accountId=>{if(!accountId||String(owner())!==String(accountId))throw Error('账号已变化，请重新载入批量队列');};
  function jobIndex(){
@@ -26,7 +34,7 @@ function createStoryboardBatchQueue({directory,owner,loadJobs,guard,submit,compl
   }
   return {byItem,byId};
  }
- function reconcile(run,{byItem,byId}=jobIndex()){for(const item of run.items){const job=byItem.get(run.id+':'+item.id)||byId.get(item.jobId);if(job){item.jobId=job.id;item.status=item.interrupted&&job.status==='submitting'?'uncertain':stage(job);item.libtvCanvasUrl=job.libtvCanvasUrl;item.error=item.interrupted&&job.status==='submitting'?'提交中断，请核对原任务，未自动重发':job.error||job.warning||'';item.sent=job.submissionAttempted!==false&&item.status!=='preparing';item.canRetry=item.status==='failed'&&job.submissionAttempted===false;}}return run;}
+ function reconcile(run,{byItem,byId}=jobIndex()){for(const item of run.items){const job=byItem.get(run.id+':'+item.id)||byId.get(item.jobId);if(job){item.jobId=job.id;item.libtvIdleVerified=job.libtvIdleVerified;item.status=item.interrupted&&job.status==='submitting'?'uncertain':stage(job);item.libtvCanvasUrl=job.libtvCanvasUrl;item.error=item.interrupted&&job.status==='submitting'?'提交中断，请核对原任务，未自动重发':job.error||job.warning||'';item.sent=wasSent(job,item.status);item.canRetry=item.status==='failed'&&job.submissionAttempted===false;}}return run;}
  function pruneCompleted(){
   if(runs.length<=completedLimit)return;
   const index=jobIndex(),counts=new Map();
@@ -39,7 +47,7 @@ function createStoryboardBatchQueue({directory,owner,loadJobs,guard,submit,compl
   });
  }
  function view(run,index){reconcile(run,index);const counts={};for(const i of run.items)counts[i.status]=(counts[i.status]||0)+1;const total=run.items.length,done=(counts.success||0)+(counts.failed||0)+(counts.skipped||0),sent=run.items.filter(i=>i.sent).length;
-  return {id:run.id,projectId:run.projectId,storyboardVersionId:runVersion(run),scope:run.scope,createdAt:run.createdAt,running:run.running,total,counts,sent,retryable:run.items.filter(item=>item.canRetry===true).length,sentPercent:total?Math.round((sent+(counts.skipped||0))/total*100):0,percent:total?Math.round(done/total*100):0,items:run.items.map(({id,shotId,label,status,error,jobId,libtvCanvasUrl})=>({id,shotId,label,status,error,jobId,libtvCanvasUrl}))};}
+  return {id:run.id,projectId:run.projectId,storyboardVersionId:runVersion(run),scope:run.scope,createdAt:run.createdAt,running:run.running,total,counts,sent,retryable:run.items.filter(item=>item.canRetry===true).length,sentPercent:total?Math.round((sent+(counts.skipped||0))/total*100):0,percent:total?Math.round(done/total*100):0,items:run.items.map(({id,shotId,label,status,error,jobId,libtvCanvasUrl,libtvIdleVerified})=>({id,shotId,label,status,error,jobId,libtvCanvasUrl,libtvIdleVerified}))};}
  function stopRun(run){run.running=false;run.stopped=true;controllers.get(run.id)?.abort();for(const i of run.items)if(i.status==='pending')i.status='stopped';persist();}
  function launch(run){
   const controller=new AbortController();controllers.set(run.id,controller);
@@ -50,8 +58,8 @@ function createStoryboardBatchQueue({directory,owner,loadJobs,guard,submit,compl
    try{assertOwner(run.accountId);await guard(run);assertOwner(run.accountId);}catch{stopRun(run);break;}
    if(!run.running)break;if(existingTask(loadJobs().filter(job=>storyboardVersionKey(job.storyboardVersionId)===runVersion(run)),run.projectId,item.shotId)){item.status='skipped';persist();continue;}
    item.status='preparing';persist();
-   try{const job=await submit(item,run,signal);item.jobId=job.id;item.status=stage(job);item.sent=true;item.error=job.error||job.warning||'';}
-   catch(error){reconcile(run);if(!item.jobId){item.status=run.running?'failed':'stopped';item.error=error.message;item.canRetry=error.beforeSubmission===true;}else if(item.status==='preparing'){item.status='uncertain';item.error='提交未确认，请核对原任务，未自动重发';}}
+   try{const job=await submit(item,run,signal);item.jobId=job.id;item.status=stage(job);item.sent=wasSent(job,item.status);item.error=job.error||job.warning||'';}
+   catch(error){reconcile(run);if(!item.jobId){item.status=run.running?'failed':'stopped';item.error=error.message;item.canRetry=error.beforeSubmission===true;}else if(PREPARING.includes(item.status)){item.status='uncertain';item.error='提交未确认，请核对原任务，未自动重发';}}
    persist();
   }}finally{run.running=false;pruneCompleted();persist();}}
  const api={

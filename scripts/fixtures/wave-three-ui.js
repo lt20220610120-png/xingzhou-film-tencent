@@ -126,6 +126,14 @@ if(versionFixture){
     libtvCanvasUrl:'https://www.liblib.tv/canvas?projectId=synthetic'};
    resultJobs.push({...video('original-node-fixture',originalShots[1],'legacy'),...pending,jobId:'same-node',url:undefined,resultDomain:'storyboard'},
      {...pending,id:'visual-node-fixture',kind:'image',resultDomain:'generation',prompt:'隔离图片原节点'});
+   const listeners=new Set();
+   qa.setDispatchState=remoteStatus=>{
+    const job=resultJobs.find(row=>row.id==='original-node-fixture');
+    Object.assign(job,{remoteStatus,referenceAccountId:account.id,storyboardBatchRunId:'batch',
+     status:remoteStatus==='awaiting-confirmation'?'uncertain':['queued','running'].includes(remoteStatus)?'submitted':'submitting'});
+    for(const callback of listeners)callback({...job});
+   };
+   answers.onLibTVResult=callback=>{listeners.add(callback);return ()=>listeners.delete(callback);};
    Object.assign(answers,{
     generationRefresh:value=>{
      if(value.startOriginal){
