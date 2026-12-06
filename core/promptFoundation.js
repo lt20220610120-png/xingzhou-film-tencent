@@ -45,20 +45,25 @@ export function foundationTextParts(text,separators) {
  return parts;
 }
 
+const bracketHeading=/^[ \t]*(?:【([^【】\r\n]+)】|［([^［］\r\n]+)］|\[([^\[\]\r\n]+)\])/u;
+const outsideFoundation=/^(?:基础设定|基础信息|画面内容|画面描述|画面|整体视觉|整体视听|视觉|镜头描述|镜头|分镜|运镜|摄影|构图|连续台词|台词|对白|人物起止|起止状态|动作|动作内容|光影|光线|字幕|限制|生成限制|说明|风格|时长|人工指定参考|未附参考图说明)(?:[ \t]*(?:[零〇一二三四五六七八九十\d]+|[：:].*))?$/u;
+
 export function readPromptFoundationBlock(prompt='') {
  const source=String(prompt??'');
  const marker=/[【［\[]基础(?:设定|信息)[】］\]]/u.exec(source);
  if(!marker)return null;
  const start=marker.index+marker[0].length,tail=source.slice(start);
- const heading=/(?:^|\n)[ \t]*(?:【[^【】\r\n]+】|［[^［］\r\n]+］|\[[^\[\]\r\n]+\])(?=[ \t]*(?:[\r\n]|$)|[ \t]*[：:])/u.exec(tail);
- const end=start+(heading?.index??tail.length);
+ const heading=foundationTextParts(tail,'；;\r\n').find(part=>{
+  const title=bracketHeading.exec(part.text)?.slice(1).find(Boolean);
+  return title&&outsideFoundation.test(title.trim());
+ });
+ const end=start+(heading?Math.max(0,heading.start-1):tail.length);
  return {text:source.slice(start,end),start,end};
 }
-
 export function readPromptFoundationFields(prompt='',{includeAudio=false,allowStandalone=false}={}) {
  const block=readPromptFoundationBlock(prompt)||(allowStandalone?{text:String(prompt??''),start:0}:null);
  if(!block)return [];
- const headers=foundationTextParts(block.text,'\r\n').flatMap(line=>{
+ const headers=foundationTextParts(block.text,'；;\r\n').flatMap(line=>{
   const match=/^[ \t]*(人物|场景|道具|音色|声音|限制|说明|画面内容|画面|整体视觉|分镜|镜头)[ \t]*[：:]/u.exec(line.text);
   return match?[{name:match[1],start:line.start,content:line.start+match[0].length}]:[];
  });
