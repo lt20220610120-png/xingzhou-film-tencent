@@ -42,7 +42,11 @@ test('无关联旧项目沿用场景；有关联但过期/漏图/改词不把整
  delete f.binding.decisions.p1;
  assert.equal(storyboardPromptValue(f.binding,f.shot,{prompt:f.shot.content},'u').referenceBindingMode,'pending');
  const fresh=fixture();fresh.cards[0].images=[];
- assert.equal(storyboardPromptValue(fresh.binding,fresh.shot,{prompt:fresh.shot.content},'u').references.length,0);
+ fresh.binding.decisions.p1.signature=entryBindingSignature(fresh.binding.snapshot,fresh.entries[0]);
+ const placeholder=storyboardPromptValue(fresh.binding,fresh.shot,{prompt:fresh.shot.content},'u');
+ assert.equal(placeholder.referenceBindingMode,'pending');
+ assert.deepEqual(placeholder.references.map(ref=>ref.assetId),['a','s']);
+ assert.match(placeholder.bindingIssue,/张三/);
  const edited=fixture(),draft={prompt:'用户未保存的新词',references:[{id:'manual',kind:'image'}]};
  const result=storyboardPromptValue(edited.binding,edited.shot,draft,'u');assert.equal(result.referenceBindingMode,'storyboard');assert.equal(result.prompt,draft.prompt);
 });
@@ -63,4 +67,17 @@ test('a persisted failed binding can refresh while genuine prompt and reference 
  // Automatically inserted old aliases may change when the verified roster is repaired.
  const older={...fixed,prompt:fixed.prompt+'\n【旧自动参考】',bindingCompiledPrompt:fixed.prompt+'\n【旧自动参考】'};
  const refreshed=storyboardPromptValue(f.binding,f.shot,older,'u');assert.equal(refreshed.referenceBindingMode,'confirmed');assert.equal(refreshed.prompt,fixed.prompt);
+});
+
+test('a single missing card leaves the valid storyboard preview and its original punctuation intact',()=>{
+ const f=fixture(), entry=f.entries[1], shot={...entry,content:entry.prompt};
+ const decision=f.binding.decisions.p2;
+ f.binding.snapshot.cards=f.cards.filter(card=>card.uid!=='p');
+ Object.assign(decision,{confirmed:false,signature:entryBindingSignature(f.binding.snapshot,entry)});
+ decision.needs.find(need=>need.cardUid==='p').cardUid=null;
+ const result=storyboardPromptValue(f.binding,shot,{prompt:shot.content,references:[]},'u');
+ assert.deepEqual(result.references.map(ref=>ref.assetId),['a','b','s']);
+ assert.match(result.prompt,/李四（参考@image2）/);
+ assert.match(result.bindingIssue,/茶杯/);
+ assert.equal(result.referenceBindingMode,'pending');
 });

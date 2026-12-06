@@ -1,6 +1,6 @@
 import {bindingImageId} from './adoptedAssetImage.js';
-import {sceneIdentities,isNonvisualFoundationText,reconcileSceneIdentities} from './sceneIdentityContext.js';
-import {readPromptFoundation,readPromptFoundationBlock} from './promptFoundation.js';
+import {sceneIdentities,reconcileSceneIdentities} from './sceneIdentityContext.js';
+import {readPromptFoundationBlock} from './promptFoundation.js';
 import {currentEntryBinding,entryBindingSignature,saveDistribution} from './promptArtBinding.js';
 import {reconcilePromptSpeakers} from './voiceBinding.js';
 import {parseAssetName} from './collabStore.js';
@@ -11,15 +11,13 @@ import {explicitDialogueLines} from './explicitDialogue.js';
 export function automaticEntryAssociation(snapshot,entry,saved,{voiceEnabled=true}={}){
  const seed=currentEntryBinding(snapshot,entry,saved),matches=sceneIdentities(snapshot,entry),block=readPromptFoundationBlock(entry.prompt);
  const needs=seed.needs.filter(n=>n.locked);
- for(const [category,rows] of Object.entries(readPromptFoundation(entry.prompt)))for(const row of rows){
-  if(isNonvisualFoundationText(row.text))continue;
-  for(const token of row.names){
-   const match=matches.find(m=>m.category===category&&m.token===token),card=match?.cardUid&&snapshot.cards.find(c=>c.uid===match.cardUid);
-   const start=entry.prompt.indexOf(token,block.start);
-   if(needs.some(n=>n.cardUid&&n.cardUid===card?.uid||n.locked&&!n.cardUid&&n.category===category&&n.text.startsWith(token)))continue;
-   const prior=seed.needs.find(n=>n.cardUid&&n.cardUid===card?.uid);
-   needs.push({id:'auto:'+category+':'+start,category,text:token,start,end:start+token.length,cardUid:card?.uid||null,visibility:'visible',imageId:bindingImageId(card,prior),imageSelection:prior?.imageSelection||'asset',reason:card?'基础设定与本场唯一身份一致':match?.candidateUids.length?'存在多套造型，待核对':'本场清单缺少明确匹配，待补充'});
-  }
+ for(const match of matches){
+  const {category,text,start,end}=match,card=match.cardUid&&snapshot.cards.find(c=>c.uid===match.cardUid);
+  if(needs.some(n=>n.locked&&(n.cardUid&&n.cardUid===card?.uid||!n.cardUid&&n.category===category&&n.start===start)))continue;
+  const prior=seed.needs.find(n=>n.start===start&&n.category===category&&n.cardUid===card?.uid);
+  needs.push({id:'auto:'+category+':'+start,category,text,start,end,cardUid:card?.uid||null,visibility:'visible',
+   imageId:bindingImageId(card,prior),imageSelection:prior?.imageSelection||'asset',
+   reason:card?'基础设定与本场唯一身份一致':match.candidateUids.length?'存在多套造型或同名素材，待核对':'本场清单缺少明确匹配，待补充'});
  }
  const next=reconcileSceneIdentities(snapshot,entry,{...seed,signature:entryBindingSignature(snapshot,entry),needs,origin:'automatic',issue:block?'':'未找到基础设定或基础信息，请核对提示词格式',...(voiceEnabled?reconcilePromptSpeakers(snapshot,entry,seed.speakers):{speakers:[]})});
  return saveDistribution(snapshot,entry,next,{voiceEnabled});
@@ -39,8 +37,7 @@ export function calibratedEntryAssociation(snapshot,entry,seed,raw,sceneSource='
  // Keep explicit unresolved identities. An omitted model row does not mean the
  // missing character disappeared, or that an ambiguous costume is resolved.
  for(const need of local.needs.filter(n=>!n.cardUid&&n.visibility==='visible')){
-  if(!seed.needs.some(n=>!n.cardUid&&n.category===need.category&&n.text===need.text)&&!sceneIdentities(snapshot,entry).some(m=>m.category===need.category&&m.token===need.text&&m.candidateUids.length>1))continue;
-  if(!result.needs.some(n=>n.category===need.category&&n.visibility!=='excluded'&&(n.text.includes(need.text)||need.text.includes(n.text))))result.needs.push(need);
+  if(!result.needs.some(n=>n.category===need.category&&n.visibility!=='excluded'&&n.start===need.start&&n.end===need.end))result.needs.push(need);
  }
  return {...result,calibrationWarnings:[...new Set(warnings)]};
 }

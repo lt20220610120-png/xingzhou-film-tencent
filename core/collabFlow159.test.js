@@ -34,7 +34,7 @@ test('focus reorders the model queue, keeps the manual sixth slot, and ageing gi
 });
 
 test('frontloaded reuse skips the model only for confirmed identities and leaves uncertain drafts untouched',async()=>{
- const f=fixture(),service=createPromptDistributionService({...f,projectId:f.project.id,accountId:'u'});
+ const f=fixture({missingProp:true}),service=createPromptDistributionService({...f,projectId:f.project.id,accountId:'u'});
  await service.autoAssociate({confirmedOnly:true});assert.equal(f.saved,null,'unresolved candidates are not persisted as new constraints');
  for(const p of f.project.episodes[0].prompts)p.content='【基础设定】\n人物：张三（参考@）\n场景：无\n道具：无';
  await service.autoAssociate({confirmedOnly:true});assert.equal(Object.values(f.saved.decisions).filter(d=>d.confirmed).length,3);
@@ -55,6 +55,6 @@ test('visual mapping advances before dialogue returns, prompt decisions join dia
  const store=getArtReviewStore({api:f.api,projectId:f.project.id,accountId:'u'});await store.load(f.project);
  const running=runArtAnalysisPipeline({project:f.project,api:f.api,store,profile:{id:'m'},accountId:'u',job:{},mapOnly:true});
  await Promise.all([voiceEntered.promise,mapped.promise]);assert.equal(bindings,0);assert.equal(f.saved,null);voice.resolve();
- const result=await running;assert.deepEqual(result.errors,[]);assert(events.indexOf('mapping')<events.indexOf('voice-end'));assert.equal(bindings,3);
+ const result=await running;assert.deepEqual(result.errors,[]);assert(events.indexOf('mapping')<events.indexOf('voice-end'));assert.equal(bindings,0);
  assert(Object.values(f.saved.decisions).every(d=>d.confirmed));
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compileEntryBinding,entryBindingSignature} from './promptArtBinding.js';
-import {cleanStoryboardImageTags,normalizeFoundationImageTags} from './foundationImageTags.js';
+import {cleanStoryboardImageTags,foundationImageAnchors,normalizeFoundationImageTags} from './foundationImageTags.js';
 import {matchBasicReferences} from './automaticReferences.js';
 import {readPromptFoundation} from './promptFoundation.js';
 
@@ -87,4 +87,14 @@ test('legacy scene repair preserves manual work, punctuation and names beginning
  assert.equal(matchBasicReferences({prompt:raw,references:[]},[{...sceneRef,name:'白日镇'}]).prompt,raw.replace('白日镇','白日镇（参考@image1）'));
  const ambiguous='【基础设定】\n场景：白日（参考@image8），外，甲村、乙村，木门半开。';
  assert.equal(normalizeFoundationImageTags(ambiguous,visuals),ambiguous);
+});
+
+test('persisted evidence that names another actual subject cannot move its tag to this interval',()=>{
+ const prompt='【基础设定】\n人物：梁素棠,站在梁彩萍面前；梁彩萍,抬手。';
+ const primary={uid:'one',name:'梁素棠',category:'character'};
+ const other={uid:'two',name:'梁彩萍',category:'character'};
+ const find=foundationImageAnchors(prompt,[primary,other]);
+ const broad={start:prompt.indexOf('梁素棠'),end:prompt.indexOf('；')};
+ assert.equal(find(broad,primary,'character'),prompt.indexOf(','));
+ assert.equal(find(broad,other,'character'),undefined);
 });

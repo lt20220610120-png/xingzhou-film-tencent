@@ -19,7 +19,11 @@ export function importedSnapshot(book){
   entries.push({...original,label,sceneId,prompt,sceneReady:true,duplicateLabel:labels.has(label)});labels.add(label);
   for(const ref of bookSharedReferences(book,original).filter(ref=>ref.kind==='audio')){
    const uid='audio:'+ref.id,meta=work.metadata?.[ref.id]||{};
-   if(!voiceCards.has(uid))voiceCards.set(uid,{uid,name:meta.name||referenceName(ref.name),description:meta.description||'按文件标签识别，未听取音频内容',sceneIds:[],entryIds:[],reference:{...ref}});
+   if(!voiceCards.has(uid)){
+    const name=meta.name||referenceName(ref.name),canonical=/^(.+?)(?:\s*·\s*(年幼|成年|老年))?音色$/u.exec(name);
+    const ageStage={年幼:'child',成年:'adult',老年:'elder'}[canonical?.[2]];
+    voiceCards.set(uid,{uid,name,characterName:ref.characterName||canonical?.[1].trim()||name,ageStage:ref.ageStage||ageStage||'default',description:meta.description||'按文件标签识别，未听取音频内容',sceneIds:[],entryIds:[],reference:{...ref}});
+   }
    const voice=voiceCards.get(uid);if(!voice.sceneIds.includes(sceneId))voice.sceneIds.push(sceneId);voice.entryIds.push(original.id);
   }
   for(const ref of bookSharedReferences(book,original).filter(ref=>ref.kind==='image')){

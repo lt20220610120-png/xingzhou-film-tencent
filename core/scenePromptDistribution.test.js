@@ -91,7 +91,7 @@ test('缺项必须是有原文依据的实体，描述碎片被拒绝且缺项�
  assert.throws(()=>applySceneDistribution(f.snapshot,f.entry,f.decision,{...f.raw,missing:[{category:'character',text:'肤色偏深',reason:'缺人物'}]}),/属性/);
  f.entry.prompt=f.entry.prompt.replace('道具：手机','道具：手机；手电筒');
  const d=applySceneDistribution(f.snapshot,f.entry,f.decision,{...f.raw,missing:[{category:'prop',text:'手电筒',reason:'清单没有'}]});
- assert.equal(d.needs.at(-1).cardUid,null);assert.equal(f.snapshot.cards.length,4);assert.equal(saveDistribution(f.snapshot,f.entry,d).confirmed,false);
+ assert.equal(d.needs.find(need=>need.text==='手电筒').cardUid,null);assert.equal(f.snapshot.cards.length,4);assert.equal(saveDistribution(f.snapshot,f.entry,d).confirmed,false);
 });
 test('自动分发只处理已关联场景，成功及失败指纹阻止重复，内容变更后可再运行',()=>{
  const f=fixture(),ready={'1-1':true},stamp=sceneDistributionStamp(f.snapshot,f.entry);
@@ -124,8 +124,24 @@ test('no adopted scene voices means a visual-only request and cannot block image
 });
 test('model-selected evidence IDs resolve only to literal original spans of the selected category',()=>{
  const f=fixture(),spans=sceneFoundationEvidence(f.entry),raw={assignments:[{cardUid:'person',visibility:'visible',evidenceId:spans.find(s=>s.category==='character').id,reason:'本条实际出现'}],missing:[]};
- const result=applySceneDistribution(f.snapshot,f.entry,f.decision,raw),need=result.needs.find(n=>n.cardUid==='person');assert.equal(f.entry.prompt.slice(need.start,need.end),need.text);assert.equal(need.text,spans[0].text);
+ const result=applySceneDistribution(f.snapshot,f.entry,f.decision,raw),need=result.needs.find(n=>n.cardUid==='person');assert.equal(f.entry.prompt.slice(need.start,need.end),need.text);assert.equal(need.text,'李大川');assert.equal(need.start,spans[0].start);
  assert.throws(()=>applySceneDistribution(f.snapshot,f.entry,f.decision,{...raw,assignments:[{...raw.assignments[0],evidenceId:'scene:1'}]}),/类别不符/);
  assert.throws(()=>applySceneDistribution(f.snapshot,f.entry,f.decision,{...raw,assignments:[{...raw.assignments[0],evidenceId:'character:999'}]}),/片段不存在/);
 });
 
+
+test('same-category evidence cannot bind a person mentioned only in another subject action',()=>{
+ const {snapshot,entry}=fixture();
+ snapshot.cards=[{...snapshot.cards[0],uid:'liang',name:'【梁素棠】'},{...snapshot.cards[0],uid:'cai',name:'【梁彩萍】'}];
+ entry.prompt='【基础设定】\n人物：梁素棠,站在院中看着梁彩萍；梁彩萍,坐在屋里';
+ const decision=currentEntryBinding(snapshot,entry);
+ const select=(cardUid,evidence)=>applySceneDistribution(snapshot,entry,decision,{assignments:[
+  {cardUid,visibility:'visible',reason:'主体',...evidence},
+ ],missing:[]});
+ assert.throws(()=>select('cai',{evidenceId:'character:1'}),/主体/);
+ assert.throws(()=>select('cai',{evidence:'梁素棠,站在院中看着梁彩萍'}),/主体/);
+ const result=select('liang',{evidence:'梁素棠，站在院中 看着梁彩萍'});
+ const match=result.needs.find(row=>row.cardUid==='liang');
+ assert.equal(match.text,'梁素棠');
+ assert.equal(entry.prompt.slice(match.start,match.end),'梁素棠');
+});

@@ -12,3 +12,12 @@ test('基础设定按分号保留对象描述，逗号衣着属性不拆成实�
 test('无基础设定不会从镜头、音色或限制中生成实体',()=>{
  assert.deepEqual(readPromptFoundation('人物：张三\n【画面内容】\n道具：杯子'),{character:[],scene:[],prop:[]});
 });
+
+test('基础信息换行和中英文分号独立切分，嵌套括号及限制栏保持各自边界',()=>{
+ const prompt='[基础信息]\r\n人物：梁素棠（动作（转身；抬手）;停顿）\r\n梁彩萍；梁守义\r\n场景：白日，室内外，陶家院。\r\n道具：陶婶的钥匙串一串；窗扣一副。\r\n音色：梁素棠，语气客气。\r\n限制：禁止字幕；不要背景音乐\r\n[画面内容]\r\n人物：张三';
+ const rows=readPromptFoundation(prompt,{withSpans:true});
+ assert.deepEqual(rows.character.map(row=>row.names),[['梁素棠'],['梁彩萍'],['梁守义']]);
+ assert.equal(prompt.slice(rows.character[0].start,rows.character[0].end),'梁素棠（动作（转身；抬手）;停顿）');
+ assert.deepEqual(rows.scene.map(row=>row.names),[['陶家院']]);
+ assert.deepEqual(rows.prop.map(row=>row.names),[['钥匙串'],['窗扣']]);
+});

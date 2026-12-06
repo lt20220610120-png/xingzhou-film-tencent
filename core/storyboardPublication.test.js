@@ -104,3 +104,62 @@ test('compact publication acknowledgement does not replace the current project w
  await reviewPromptScope({service,store:{updateMany:async()=>{},publish:async()=>{}},actor:'u',action:'approve-publish'});
  assert.equal(request.ackOnly,true);assert.equal(callbacks.length,0);assert.equal(f.project.episodes[0].prompts.length,3);
 });
+
+const foundation236 = `【基础设定】
+人物：梁素棠,站在院中廊下梁守义跟前，面向梁彩萍，双手自然垂在身侧；贺松年,站在院中正屋门外，面向正屋门口，双手自然垂在身侧；梁彩萍,站在朝南正屋窗边，面向梁素棠，右手搭在窗扣上；许文斌,站在正屋门内，面向梁彩萍，双手自然垂在身侧；梁守义,坐在院中廊下，面向两个女儿方向，双手放在膝上，头低着；马凤芝,站在院中廊下梁守义身旁，面向正屋，双手自然垂在身侧；陶婶,站在院门内侧，面向梁守义，右手拿着钥匙串。
+场景：日，内，荷湾镇河埠巷陶家院，院门、朝南正屋及其窗扣、东厢、廊下。
+道具：钥匙串一串，起始由陶婶右手拿着；窗扣一副，关闭。
+音色：梁素棠，语气客气、收尾干脆；马凤芝，语气急、带质问；贺松年，语气平静、不接茬。
+限制：禁止字幕、水印、Logo和无意义UI；无需背景音乐。`;
+test('the complete reference sample publishes one tag per head, with one absent prop affecting only its preview',async()=>{
+ const {automaticEntryAssociation}=await import('./automaticArtAssociation.js');
+ const {storyboardPromptValue}=await import('./promptAssetUsage.js');
+ const {bindingProblems}=await import('./promptArtBinding.js');
+ const {fillStoryboardFoundationReferences}=await import('./storyboardSceneReferences.js');
+ const people=['梁素棠','贺松年','梁彩萍','许文斌','梁守义','马凤芝','陶婶'];
+ const voiceNames=['梁素棠','马凤芝','贺松年'];
+ for(const comma of [',','，'])for(const location of ['陶家院','荷湾镇河埠巷陶家院']){
+  const prompt=foundation236.replaceAll(',',comma);
+  const entry={id:'p',label:'1-1-1',episode:1,sceneId:'1-1',sceneReady:true,prompt};
+  const cards=[...people.map(name=>['character',name]),['scene',location+'-内'],['prop','钥匙串'],['prop','窗扣']].map(([category,name],i)=>({
+   uid:'card'+i,assetId:'asset'+i,category,name:'【'+name+'】',sceneIds:['1-1'],publishedSceneIds:['1-1'],adoptedImageId:'img'+i,
+   images:[{id:'img'+i,url:'https://example.invalid/image'+i+'.png'}],
+  }));
+  const voiceCards=voiceNames.map(name=>({uid:'voice:'+name,characterName:name,name:name+'音色',sceneIds:['1-1'],
+   reference:{id:'voice:'+name,kind:'audio',filePath:'synthetic-'+name+'.wav'}}));
+  const snapshot={projectId:'fixture',entries:[entry],cards,voiceCards};
+  const decision=automaticEntryAssociation(snapshot,entry);
+  assert.equal(decision.confirmed,true);
+  const [published]=storyboardPublicationPayload(snapshot,{p:decision},[entry]).prompts;
+  const config=published.generationConfig,tagged=config.bindingCompiledPrompt;
+  assert.equal(config.references.length,13);
+  for(const [index,name] of people.entries()){
+   assert.ok(tagged.includes(name+'（参考@image'+(index+1)+'）'+comma));
+  }
+  assert.ok(tagged.includes('廊下梁守义跟前，面向梁彩萍'));
+  assert.ok(tagged.includes('荷湾镇河埠巷陶家院（参考@image8）'));
+  assert.ok(tagged.includes('钥匙串一串（参考@image9），起始由陶婶右手拿着；窗扣一副（参考@image10），关闭。'));
+  assert.ok(tagged.includes('梁素棠（参考@audio1），语气客气、收尾干脆；马凤芝（参考@audio2），语气急、带质问；贺松年（参考@audio3），语气平静、不接茬。'));
+  assert.equal(tagged.replace(/（参考@(?:image|audio)\d+）/g,''),prompt);
+  const inventory=[
+   ...cards.map(card=>({id:card.assetId,assetId:card.assetId,assetImageSlot:true,kind:'image',category:card.category,name:card.name})),
+   ...voiceCards.map(card=>({...card.reference,name:card.name,characterName:card.characterName,adoptedVoice:true})),
+  ];
+  const local=fillStoryboardFoundationReferences({prompt,references:[]},inventory);
+  assert.equal(local.prompt,tagged);
+  assert.deepEqual(local.references.map(ref=>ref.id),config.references.map(ref=>ref.id));
+  assert.equal(fillStoryboardFoundationReferences(local,inventory),local);
+
+  const missing={...snapshot,cards:cards.slice(0,-1)};
+  const incomplete=automaticEntryAssociation(missing,entry);
+  const binding={snapshot:missing,decisions:{p:incomplete},saved:{enabled:true}};
+  assert.equal(incomplete.confirmed,false);
+  assert.throws(()=>storyboardPublicationPayload(missing,{p:incomplete},[entry]),/窗扣/);
+  assert.match(bindingProblems(missing,entry,incomplete).join(' '),/窗扣/);
+  const preview=storyboardPromptValue(binding,{...entry,content:prompt},{prompt,references:[]},'director');
+  assert.equal(preview.references.length,12);
+  assert.match(preview.prompt,/钥匙串一串（参考@image9）/);
+  assert.match(preview.prompt,/；窗扣一副，关闭/);
+  assert.match(preview.bindingIssue,/窗扣/);
+ }
+});

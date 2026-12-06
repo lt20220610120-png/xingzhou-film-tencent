@@ -27,7 +27,7 @@ test('basic subjects bind named local media, variants, locations, props and voic
  assert.match(next.prompt,/出租屋厨房内（参考@image2）/);
  assert.match(next.prompt,/三明治两个（参考@image6）（盛在盘中）/);
  assert.match(next.prompt,/林清雪的书包（参考@image5）/);
- assert.match(next.prompt,/音色：苏洲，成年男声（参考@audio1）；林清雪，少女声线/);
+ assert.match(next.prompt,/音色：苏洲（参考@audio1），成年男声；林清雪，少女声线/);
  assert.doesNotMatch(next.prompt,/@image[789]/);
  assert.equal(next.references.length,refs.length);
  assert.strictEqual(matchBasicReferences(next,refs,options),next);
@@ -170,4 +170,38 @@ test('automatic asset image follows adoption changes without duplicating picture
 test('adopting an already manually selected historical image merges the automatic seat without duplicate references or aliases',()=>{
  const asset={id:'a',name:'甲',category:'character',episodes:[1],adoptedImageId:'one',images:[{id:'one',url:'one.png'},{id:'two',url:'two.png'}]},pool=()=>projectReferenceCandidates([asset],[],'p',1);
  let value=matchBasicReferences({prompt:'【基础设定】\n人物：甲（参考@）。',references:[]},pool(),options);const manual=pool()[1];value={...value,prompt:value.prompt+'\n同时参考@image2。',references:[...value.references,manual]};asset.adoptedImageId='two';value=matchBasicReferences(value,pool(),options);assert.equal(value.references.length,1);assert.equal(value.references[0].id,'two');assert(!value.references[0].autoAssetImage);assert(!value.prompt.includes('@image2'));assert.match(value.prompt,/@image1/);
+});
+
+test('local matching attaches to each subject in its own interval and keeps source punctuation verbatim',()=>{
+ const input='[基础信息]\n人物：梁素棠,站在梁彩萍跟前看梁守义；梁彩萍站在窗边\n梁守义：坐在廊下；保镖甲、保镖乙，抬手；苏洲妈妈站在门外；林清雪的书包，挂在原处。\n场景：白日，室内外，荷湾镇河埠巷陶家院，院门、窗扣。\n道具：陶婶的钥匙串一串,拿在手里；窗扣一副，关闭；一枚戒指。\n音色：梁素棠，语气客气；梁守义，语气平静。\n[画面内容]\n人物：苏洲，站在门外。';
+ const refs=[
+  ...['梁素棠','梁彩萍','梁守义','保镖甲','保镖乙','苏洲','林清雪'].map(name=>({...image(name,name),category:'character'})),
+  {...image('院','【陶家院-内】'),category:'scene'},
+  ...['钥匙串','窗扣','戒指'].map(name=>({...image(name,name),category:'prop'})),
+  audio('梁','梁素棠音色.wav'),audio('守','梁守义音色.wav'),
+ ];
+ const result=matchBasicReferences({prompt:input,references:[]},refs);
+ assert.deepEqual(result.references.map(r=>r.id),['梁素棠','梁彩萍','梁守义','保镖甲','保镖乙','院','钥匙串','窗扣','戒指','梁','守']);
+ assert.equal(result.prompt,'[基础信息]\n人物：梁素棠（参考@image1）,站在梁彩萍跟前看梁守义；梁彩萍（参考@image2）站在窗边\n梁守义（参考@image3）：坐在廊下；保镖甲（参考@image4）、保镖乙（参考@image5），抬手；苏洲妈妈站在门外；林清雪的书包，挂在原处。\n场景：白日，室内外，荷湾镇河埠巷陶家院（参考@image6），院门、窗扣。\n道具：陶婶的钥匙串一串（参考@image7）,拿在手里；窗扣一副（参考@image8），关闭；一枚戒指（参考@image9）。\n音色：梁素棠（参考@audio1），语气客气；梁守义（参考@audio2），语气平静。\n[画面内容]\n人物：苏洲，站在门外。');
+ assert.strictEqual(matchBasicReferences(result,refs),result);
+ const missing=matchBasicReferences({prompt:input,references:[]},refs.filter(ref=>ref.id!=='窗扣'));
+ assert.equal(missing.references.length,10);
+ assert.match(missing.prompt,/窗扣一副，关闭/);
+ assert.match(missing.prompt,/一枚戒指（参考@image8）/);
+});
+
+test('same-scene costume and location ties require evidence before binding',()=>{
+ const refs=[
+  {...image('casual','【梁素棠-常服】'),category:'character'},
+  {...image('wedding','【梁素棠-喜服】'),category:'character'},
+  {...image('outside','【荷湾镇河埠巷陶家院-外】'),category:'scene'},
+  {...image('inside','【荷湾镇河埠巷陶家院-内】'),category:'scene'},
+ ];
+ const value={prompt:'【基础设定】\n人物：梁素棠，站在院门。\n场景：夜内外，陶家院。',references:[]};
+ assert.deepEqual(matchBasicReferences(value,refs).references,[]);
+ const specific={...value,prompt:'【基础设定】\n人物：梁素棠（身穿喜服），站在院门。\n场景：夜，内，陶家院。'};
+ const match=matchBasicReferences(specific,refs);
+ assert.deepEqual(match.references.map(ref=>ref.id),['wedding','inside']);
+ assert.match(match.prompt,/梁素棠（参考@image1）（身穿喜服）/);
+ assert.match(match.prompt,/陶家院（参考@image2）。/);
 });

@@ -8,6 +8,7 @@ const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {prom
 
 test('an unresolved prompt saves the first partial result, stops, and only spends again on explicit supplement',async()=>{
  const f=fixture();const calls=[];
+ for(const prompt of f.project.episodes[0].prompts.slice(0,2))prompt.content+='\n道具：水杯';
  Object.assign(f.api,{promptArtStatus:async()=>({enabled:true}),artReviewLoadLocal:async()=>f.ledger,artReviewSaveLocal:async()=>{},aiChat:async p=>{
   const label=JSON.parse(p.messages[1].content).label;calls.push(label);
   if(label==='1-1-2')return '{}';
@@ -15,16 +16,16 @@ test('an unresolved prompt saves the first partial result, stops, and only spend
  }});
  const store=getArtReviewStore({api:f.api,projectId:f.project.id,accountId:'u'});await store.load(f.project);
  const control=getArtDistributionController({api:f.api,projectId:f.project.id,accountId:'u',project:f.project,store,profile:{id:'m'}});
- assert.ok((await control.start()).length);assert.deepEqual([...calls].sort(),['1-1-1','1-1-2','1-1-3']);assert.equal(control.status().working,false);assert.equal(f.saved.decisions.p3.confirmed,true);
+ assert.ok((await control.start()).length);assert.deepEqual([...calls].sort(),['1-1-1','1-1-2']);assert.equal(control.status().working,false);assert.equal(f.saved.decisions.p3.confirmed,true);
  const decision=structuredClone(f.saved.decisions.p1),revision=f.saved.revision;
  assert.equal(decision.origin,'scene-inventory-ai');assert.ok(decision.needs.some(n=>n.cardUid));assert.equal(decision.confirmed,false);
- await control.refresh();assert.equal(calls.length,3);assert.deepEqual(f.saved.decisions.p1,decision);
+ await control.refresh();assert.equal(calls.length,2);assert.deepEqual(f.saved.decisions.p1,decision);
  const refreshedRevision=f.saved.revision;assert.ok(refreshedRevision>=revision);await control.refresh();assert.equal(f.saved.revision,refreshedRevision);
- await control.start();assert.deepEqual(calls.slice(3).sort(),['1-1-1','1-1-2']);assert.equal(control.status().working,false);
+ await control.start();assert.deepEqual(calls.slice(2).sort(),['1-1-1','1-1-2']);assert.equal(control.status().working,false);
 });
 
 test('a new focused repair queues behind the same episode instead of silently reusing its distribution',async()=>{
- const f=fixture(),entered=gate(),hold=gate();let focusCalls=0;
+ const f=fixture({missingProp:true}),entered=gate(),hold=gate();let focusCalls=0;
  Object.assign(f.api,{promptArtStatus:async()=>({enabled:true}),artReviewLoadLocal:async()=>f.ledger,artReviewSaveLocal:async()=>{},aiChat:async p=>{
   if(p.messages[0].content.includes('影视场景清单分发助手')){entered.resolve();await hold.promise;return f.output(p.messages)}
   focusCalls++;return JSON.stringify({item:{category:'character',name:'【张三】',description:'成年男性，灰色短袖、黑色长裤。'},sceneIds:['1-1']});
@@ -52,7 +53,7 @@ for(const mode of ['batch','focus'])test(`${mode} detail reducer waiting behind 
 });
 
 test('standalone distribution scans saved upstream inventory and stopping it rejects late prompt saves without cancelling reading',async()=>{
- const f=fixture(),hold=gate(),entered=gate(),reading={cancelled:false};let calls=0;
+ const f=fixture({missingProp:true}),hold=gate(),entered=gate(),reading={cancelled:false};let calls=0;
  Object.assign(f.api,{promptArtStatus:async()=>({enabled:true}),artReviewLoadLocal:async()=>f.ledger,artReviewSaveLocal:async()=>{}});
  f.api.aiChat=async p=>{calls++;entered.resolve();await hold.promise;return f.output(p.messages)};
  const store=getArtReviewStore({api:f.api,projectId:f.project.id,accountId:'u'});await store.load(f.project);

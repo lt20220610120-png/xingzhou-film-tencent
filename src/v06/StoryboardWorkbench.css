@@ -83,5 +83,7 @@
 .storyboard-reference-actions>button:focus-visible{outline:2px solid #9c82c6;outline-offset:2px}
 .collab-shot-card .generation-references figure:has([data-empty-asset-slot]){display:none}
 .storyboard-save-actions{flex-wrap:wrap;align-items:center}
+.storyboard-reference-actions,.storyboard-save-actions{min-width:0;max-width:100%}
+.collab-stage .storyboard-reference-actions>button,.collab-stage .storyboard-reference-actions summary,.collab-stage .storyboard-save-actions button{height:36px;min-height:36px;white-space:nowrap}
 .collab-stage .storyboard-save-actions .jianying-draft-export{height:36px;min-height:36px}
 .collab-sb-navigation>.jianying-draft-action{margin-top:10px}

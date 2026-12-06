@@ -5,7 +5,7 @@ import {automaticallyPublishPrompts} from './automaticPromptPublication.js';
 import {promptReviewState,resolvePromptMissingReferences,promptHumanReviewSignature} from './promptReviewBatch.js';
 import {artWorkflowMode,artWorkflowState} from './artWorkflow.js';
 test('explicit automatic publication resolves missing items, publishes all prompts and allows restoring them',async()=>{
- const f=fixture(),published=[];f.api.aiChat=async p=>JSON.stringify({...JSON.parse(f.output(p.messages)),missing:[{category:'prop',text:'水杯',reason:'清单缺少水杯'}]});
+ const f=fixture({missingProp:true}),published=[];f.api.aiChat=async p=>JSON.stringify({...JSON.parse(f.output(p.messages)),missing:[{category:'prop',text:'水杯',reason:'清单缺少水杯'}]});
  f.api.collabPatchStoryboard=async p=>{published.push(p);return f.project};
  const service=createPromptDistributionService({...f,projectId:f.project.id,accountId:'u'});
  await Promise.all(['p1','p2','p3'].map(id=>service.run(id,{profile:{id:'m'}})));

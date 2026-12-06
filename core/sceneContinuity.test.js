@@ -66,8 +66,7 @@ test('identity anchors stay inside foundation and nonvisual or no-reference rows
 });
 test('a unique identity cannot borrow another character evidence span',()=>{
  const {snapshot,entries}=assistantFixture(),entry=entries[0],seed=currentEntryBinding(snapshot,entry);
- const result=applySceneDistribution(snapshot,entry,seed,{assignments:[{cardUid:'assistant',visibility:'visible',evidenceId:'character:1',reason:'模型选错同类片段'}],missing:[]});
- const assistant=result.needs.find(n=>n.cardUid==='assistant');assert.equal(assistant.text,'助理');assert.equal(entry.prompt.slice(assistant.start,assistant.end),'助理');
+ assert.throws(()=>applySceneDistribution(snapshot,entry,seed,{assignments:[{cardUid:'assistant',visibility:'visible',evidenceId:'character:1',reason:'模型选错同类片段'}],missing:[]}),/主体/);
 });
 test('human no-reference decisions survive both repeated and omitted AI missing reports',()=>{
  for(const reportMissing of [false,true]){

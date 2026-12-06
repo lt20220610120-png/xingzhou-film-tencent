@@ -1,14 +1,20 @@
 import {bindingImageId} from './adoptedAssetImage.js';
 import {entryVoiceCards,VOICE_BINDING_RULE,voiceBindingData,reconcilePromptSpeakers} from './voiceBinding.js';
-import {PROMPT_DISTRIBUTION_SKILL,readPromptFoundation,readPromptFoundationBlock,readPromptFoundationFields} from './promptFoundation.js';
+import {PROMPT_DISTRIBUTION_SKILL,readPromptFoundation,readPromptFoundationBlock,readPromptFoundationIntervals} from './promptFoundation.js';
 import {bindingHash,cardInEntry,entryBindingSignature,isCharacterAttributeFragment,sceneInventoryCards} from './promptArtBinding.js';
 import {sceneIdentities,reconcileSceneIdentities,isNoReferenceText} from './sceneIdentityContext.js';
+import {normalizeFoundationEvidence} from './foundationSubjectMatching.js';
+import {parseAssetName} from './collabStore.js';
 
 const usages=['visible','voice','mentioned','excluded'];
 export const sceneCards=(snapshot,entry)=>snapshot.cards.filter(card=>cardInEntry(card,entry));
 export const sceneDistributionStamp=(snapshot,entry,sceneSource='',decision,options)=>bindingHash([entry.id,entry.prompt,entry.sceneId,sceneSource,sceneDistributionMessages(snapshot,entry,decision,sceneSource,options)]);
 export function sceneFoundationEvidence(entry){
- return Object.entries(readPromptFoundation(entry.prompt,{withSpans:true})).flatMap(([category,rows])=>rows.map(({text,start,end},index)=>({id:`${category}:${index+1}`,category,text,start,end})));
+ const counts={};
+ return readPromptFoundationIntervals(entry.prompt).filter(row=>row.category!=='audio').map(({category,text,start,end})=>{
+  counts[category]=(counts[category]||0)+1;
+  return {id:`${category}:${counts[category]}`,category,text,start,end};
+ });
 }
 export function shouldDistributeSceneEntry(snapshot,entry,ready,decision,attempt){
  if(!entry.sceneReady||entry.duplicateLabel||!ready[entry.sceneId]||!sceneInventoryCards(snapshot,entry).length)return false;
@@ -31,12 +37,39 @@ export function applySceneDistribution(snapshot,entry,decision,raw,sceneSource='
  const data=typeof raw==='string'?JSON.parse(raw.replace(/^\s*```(?:json)?\s*/,'').replace(/\s*```\s*$/,'')):raw;
  if(!Array.isArray(data?.assignments)||!Array.isArray(data?.missing)||data.missing.length>100)throw Error('AI 未返回完整的场景清单分发');
  const cards=sceneInventoryCards(snapshot,entry),seen=new Set(),needs=[];
- const fields=readPromptFoundationFields(entry.prompt),evidence=sceneFoundationEvidence(entry);
- const locate=(category,text)=>{
-  if(!text)return null;
-  for(const field of fields)if(field.category===category){const index=field.text.indexOf(text);if(index>=0)return {text,start:field.start+index,end:field.start+index+text.length};}
-  return null;
- };
+ const evidence=sceneFoundationEvidence(entry),identities=sceneIdentities(snapshot,entry);
+ const intervalIdentities=span=>identities.filter(match=>match.category===span.category&&match.intervalStart===span.start&&match.intervalEnd===span.end);
+ // A legacy quote must cover a subject boundary in exactly one original interval.
+ // Normalization changes only punctuation/spacing and is never written back.
+ function locate(category,text){
+  const quote=normalizeFoundationEvidence(text);
+  if(!quote)return [];
+  return evidence.filter(s=>s.category===category).flatMap(s=>intervalIdentities(s).filter(match=>{
+   const fromSubject=normalizeFoundationEvidence(entry.prompt.slice(match.start,s.end));
+   const beforeSubject=normalizeFoundationEvidence(entry.prompt.slice(s.start,match.start));
+   const own=normalizeFoundationEvidence(match.text),token=normalizeFoundationEvidence(match.token);
+   return fromSubject.startsWith(quote)&&quote.length>=Math.min(own.length,token.length)||
+    normalizeFoundationEvidence(s.text).startsWith(quote)&&quote.length>=beforeSubject.length+own.length||
+    quote===token&&own.includes(token);
+  }));
+ }
+ function isCandidate(match,card){
+  if(match.cardUid===card.uid)return true;
+  if(match.candidateUids.length)return false;
+  // Preserve established semantic aliases for compound scene headings and
+  // legacy owned-prop cards, but never override a known identity.
+  if(card.category==='prop'){
+   const base=normalizeFoundationEvidence(parseAssetName(card.name).base),token=normalizeFoundationEvidence(match.token);
+   return token&&base.length>token.length&&base.endsWith(token)&&
+    cards.filter(c=>c.category==='prop'&&normalizeFoundationEvidence(parseAssetName(c.name).base).endsWith(token)).length===1;
+  }
+  if(card.category!=='scene')return false;
+  const interval=entry.prompt.slice(match.intervalStart,match.intervalEnd);
+  if(!/内景为.*外景为|外景为.*内景为/u.test(interval)||cards.filter(c=>c.category==='scene').length!==1)return false;
+  const base=normalizeFoundationEvidence(parseAssetName(card.name).base);
+  return identities.some(other=>other!==match&&other.intervalStart===match.intervalStart&&other.intervalEnd===match.intervalEnd&&
+   other.token.length>=2&&base.includes(normalizeFoundationEvidence(other.token)));
+ }
  for(const row of data.assignments){
   const card=cards.find(c=>c.uid===row.cardUid);
   if(!card)throw Error('AI 选择了本场清单以外的卡片');
@@ -45,9 +78,13 @@ export function applySceneDistribution(snapshot,entry,decision,raw,sceneSource='
   const locked=decision.needs.filter(n=>n.locked&&n.cardUid===card.uid);
   if(locked.length){needs.push(...locked);continue;}
   if(row.visibility==='visible'&&card.detailStatus==='nonvisual')throw Error('仅声音卡片不能用作画面素材');
-  const span=row.evidenceId?evidence.find(s=>s.id===row.evidenceId&&s.category===card.category):locate(card.category,typeof row.evidence==='string'?row.evidence.trim():'');
-  if(row.evidenceId&&!span)throw Error('AI 选择的基础设定原文片段不存在或类别不符');
-  if(row.visibility!=='excluded'&&!span)throw Error('AI 分发缺少同类别基础设定范围内的原文依据');
+  const interval=row.evidenceId?evidence.find(s=>s.id===row.evidenceId&&s.category===card.category):null;
+  if(row.evidenceId&&!interval)throw Error('AI 选择的基础设定原文片段不存在或类别不符');
+  const matches=interval?intervalIdentities(interval):locate(card.category,typeof row.evidence==='string'?row.evidence:'');
+  if(row.visibility!=='excluded'&&!matches.length)throw Error('AI 分发缺少同类别基础设定范围内的原文依据');
+  const candidates=matches.filter(match=>isCandidate(match,card));
+  if(row.visibility!=='excluded'&&(candidates.length!==1||!interval&&matches.length!==1))throw Error('AI 的原文依据无法唯一指向所选卡片对应的主体');
+  const span=candidates[0];
   const old=decision.needs.find(n=>n.cardUid===card.uid);
   needs.push({id:'card:'+card.uid,category:card.category,cardUid:card.uid,text:span?.text||card.name,start:span?.start??0,end:span?.end??0,visibility:row.visibility,reason:row.reason.trim(),imageId:bindingImageId(card,old),imageSelection:old?.imageSelection||'asset'});
  }
@@ -57,19 +94,21 @@ export function applySceneDistribution(snapshot,entry,decision,raw,sceneSource='
  }
  for(const row of data.missing){
   if(!['character','scene','prop'].includes(row.category)||typeof row.text!=='string'||!row.text.trim()||typeof row.reason!=='string'||!row.reason.trim())throw Error('AI 缺项格式不完整');
-  const text=row.text.trim(),span=locate(row.category,text);
-  if(!span)throw Error('AI 缺项没有同类别基础设定范围内的原文依据');
+  const text=row.text.trim();
   if(isNoReferenceText(text))continue;
-  if(!readPromptFoundation(entry.prompt)[row.category]?.some(r=>r.names.some(token=>text.includes(token))&&r.text.includes(text)))throw Error('AI 把属性或补充描述当成新素材缺项');
+  const matches=locate(row.category,text);
+  if(matches.length!==1)throw Error('AI 缺项没有唯一的同类别基础设定主体原文依据，属性或补充描述不能当成缺项');
+  const {start,end,text:subject}=matches[0],span={start,end,text:subject};
   if((row.category==='character'&&isCharacterAttributeFragment(text))||/^(日|夜|日间|夜间|内|外|白天|晚上)$/.test(text)||/^(本段|同一时段|无其他|没有其他)/.test(text))throw Error('AI 把属性或描述当成缺项');
-  if(needs.some(n=>n.category===row.category&&n.text===text&&(!n.cardUid||n.visibility!=='excluded')))continue;
-  const locked=decision.needs.find(n=>n.locked&&!n.cardUid&&n.category===row.category&&n.text===text);
+  if(needs.some(n=>n.category===row.category&&n.start===span.start&&n.end===span.end&&(!n.cardUid||n.visibility!=='excluded')))continue;
+  const locked=decision.needs.find(n=>n.locked&&!n.cardUid&&n.category===row.category&&n.start===span.start&&n.end===span.end);
   needs.push(locked||{id:'missing:'+row.category+':'+span.start+':'+span.end,category:row.category,...span,visibility:'visible',cardUid:null,imageId:null,reason:row.reason.trim()});
  }
  // A model may stop reporting a missing entity after the user skipped its
  // reference. Keep that explicit choice even when it no longer echoes missing.
  needs.push(...decision.needs.filter(n=>n.locked&&!n.cardUid&&!needs.some(row=>row.id===n.id)));
  const result=reconcileSceneIdentities(snapshot,entry,{...decision,signature:entryBindingSignature(snapshot,entry),needs,confirmed:false,origin:'scene-inventory-ai',issue:''});
+ if(!result.needs.some(need=>need.locked))result.needs.sort((a,b)=>(a.end>a.start?a.start:Infinity)-(b.end>b.start?b.start:Infinity));
  return voiceEnabled&&entryVoiceCards(snapshot,entry).length?{...result,...reconcilePromptSpeakers(snapshot,entry,data.speakers)}:{...result,speakers:[]};
 }
 export function assignSceneCard(snapshot,entry,decision,cardUid,selected){

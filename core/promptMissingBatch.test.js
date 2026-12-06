@@ -10,7 +10,7 @@ import {newArtReview,applyArtReviewCandidate,reviewSceneSignature} from './artRe
 const {patchShot}=createRequire(import.meta.url)('../cloud-backend/src/storyboard-merge.cjs');
 
 async function setup(){
- const f=fixture(),ep={...structuredClone(f.project.episodes[0]),id:'ep2',episodeNumber:2,content:'2-1 客厅 日 内\n张三喝水。',prompts:[{id:'p4',label:'2-1-1',content:f.project.episodes[0].prompts[0].content}]};
+ const f=fixture({missingProp:true}),ep={...structuredClone(f.project.episodes[0]),id:'ep2',episodeNumber:2,content:'2-1 客厅 日 内\n张三喝水。',prompts:[{id:'p4',label:'2-1-1',content:f.project.episodes[0].prompts[0].content}]};
  f.project.episodes.push(ep);
  f.ledger.episodes[2]=applyArtReviewCandidate(newArtReview(ep),ep,{items:[{id:'b',category:'character',name:'【张三】',description:'成年男性，短发，灰色短袖。',ready:true}],mapping:[{sceneId:'2-1',assets:[{category:'character',name:'【张三】'}]}],inventory:'清单',complete:true,warnings:[]});
  const original=f.api.aiChat;f.api.aiChat=async p=>{const raw=JSON.parse(await original(p));raw.missing=[{category:'prop',text:'水杯',reason:'本场没有水杯卡片'}];return JSON.stringify(raw)};
@@ -69,7 +69,7 @@ test('legacy overlapping missing IDs after a same-edition edit can be selected i
  assert.equal((await publish()).published,3);
  const before=await service.read();
  const edited=f.project.episodes[0].prompts[0];
- edited.content+='，放在桌上';
+ edited.content+='\n道具：水杯，放在桌上';
  const original=f.api.aiChat;
  f.api.aiChat=async p=>{
   const raw=JSON.parse(await original(p));
@@ -81,8 +81,11 @@ test('legacy overlapping missing IDs after a same-edition edit can be selected i
  assert.equal(redistributed.snapshot.versionId,before.snapshot.versionId);
  const legacy=structuredClone(redistributed.decisions.p1);
  const missing=legacy.needs.filter(n=>!n.cardUid&&n.visibility==='visible');
- assert.equal(missing.length,2);
- assert.equal(new Set(missing.map(n=>n.id)).size,2);
+ assert.equal(missing.length,1,'both quotes describe the same canonical subject');
+ const [canonical]=missing,text='水杯，放在桌上';
+ const wider={...canonical,text,end:canonical.start+text.length};
+ legacy.needs.push(wider);
+ missing.push(wider);
  for(const need of missing)need.id='missing:prop:'+need.start;
  legacy.needs.push({...missing[0]});
  f.saved.decisions.p1=legacy;

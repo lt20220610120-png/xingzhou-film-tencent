@@ -7,7 +7,7 @@ import {promptReviewState,promptHumanReviewSignature} from './promptReviewBatch.
 import {reviewRoster,editArtReview} from './artReview.js';
 
 async function setup({legacy=false,padded=false}={}){
- const f=fixture(),requests=[];let beforeReply=()=>{},failSave=false;
+ const f=fixture({missingProp:true}),requests=[];let beforeReply=()=>{},failSave=false;
  if(legacy)delete f.project.episodes[0].episodeNumber;
  if(padded)for(const p of f.project.episodes[0].prompts)p.label=p.label.replace('1-1-','01-01-');
  const store={snapshot:()=>f.ledger,update:async(n,reduce)=>{const next=reduce(structuredClone(f.ledger.episodes[n]));if(failSave)throw Error('磁盘写入失败');f.ledger.episodes[n]=next;return next}};

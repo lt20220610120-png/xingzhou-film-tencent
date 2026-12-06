@@ -64,7 +64,7 @@ export function storyboardPromptValue(binding,shot,value,accountId){
  const entry=rows[0];
  if(entry.label!==shot.label||entry.prompt!==storyboardSourcePrompt(shot))return pending('提示词正文已变化，请返回清单核实重新分发');
  try{
-  const compiled=compileEntryBinding(snapshot,entry,decisions?.[entry.id],{preview:true,storyboardSlots:true});
+  const compiled=compileEntryBinding(snapshot,entry,decisions?.[entry.id],{preview:true,storyboardSlots:true,allowIncompletePreview:true});
   const generated=value.prompt===value.bindingCompiledPrompt&&value.bindingSourcePrompt===entry.prompt;
   if(value.prompt!==entry.prompt&&value.prompt!==compiled.prompt&&!generated)return {...value,referenceBindingMode:'storyboard',bindingIssue:''};
   return {...value,...compiled,referenceBindingMode:compiled.pendingMedia.length?'pending':'confirmed',bindingIssue:compiled.pendingMedia.join('；'),bindingSourcePrompt:entry.prompt,bindingCompiledPrompt:compiled.prompt,bindingExpectedReferences:compiled.references.map(ref=>ref.id),bindingEntrySignature:entryBindingSignature(snapshot,entry),bindingProjectId:snapshot.projectId,bindingAccountId:accountId,bindingSourcePromptId:entry.id,bindingVersionId:snapshot.versionId||'',autoReferenceExclusions:[],autoReferenceSignature:null};
