@@ -1,11 +1,35 @@
+import { maxNaturalDurationForLimit } from './videoDurationMetadata.js';
+
+const validDirectorDurationSelection = value => Number.isInteger(value) && (value >= 0 && value <= 35 || value === 45);
 export const assertDirectorDurationSelection = value => {
-  if (!Number.isInteger(value) || value < 0 || value > 35) throw new Error('最高视频时长必须为 0～35 的整数秒，0 表示自动估算（单条最高35秒）');
+  if (!validDirectorDurationSelection(value)) throw new Error('最高视频时长必须为 0～35 的整数秒或 45 秒，0 表示自动估算（单条最高35秒）');
   return value;
 };
 
 export const effectiveDirectorDurationLimit = value => assertDirectorDurationSelection(value) === 0 ? 35 : value;
 
-export const normalizeDirectorDurationSelection = (value, fallback = 30) => Number.isInteger(value) && value >= 0 && value <= 35 ? value : fallback;
+export const normalizeDirectorDurationSelection = (value, fallback = 30) => validDirectorDurationSelection(value) ? value : fallback;
+
+// Use the decimal values supplied by the timing source. Binary arithmetic can
+// put an exact boundary sum (e.g. 26.4 + 6.4 - 2.8) above the allowed limit.
+const decimalParts = value => {
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  return { digits: BigInt(whole + fraction), exponent: Number(exponent) - fraction.length };
+};
+
+export function sumDirectorSeconds(values) {
+  if (values.some(value => !Number.isFinite(value))) return NaN;
+  const decimals = values.map(decimalParts);
+  const exponent = decimals.reduce((minimum, part) => Math.min(minimum, part.exponent), 0);
+  const sum = decimals.reduce((total, part) => total + part.digits * 10n ** BigInt(part.exponent - exponent), 0n);
+  return Number(`${sum}e${exponent}`);
+}
+
+export function scaleDirectorSeconds(seconds, scale) {
+  const a = decimalParts(seconds), b = decimalParts(scale);
+  return Number(`${a.digits * b.digits}e${a.exponent + b.exponent}`);
+}
 
 export const DEFAULT_DIRECTOR_PACE = 100;
 export const MIN_DIRECTOR_PACE = -200;
@@ -67,22 +91,26 @@ export function directorPaceDescription(value) {
   return `${tierLabel}（中文参考约 ${cjkCharsPerSec}字/秒，英文参考约 ${latinWordsPerSec}词/秒）`;
 }
 
-// Explicit user-authorized editorial exception, not a general higher cap.
-// Keep natural timing intact so a 33-second rehearsal is never represented as
-// a natural 30-second performance. The requested video target remains 30.
+// Keep the original 30-second marker readable in existing plans and checkpoints.
 export const WHOLE_SCENE_COMPRESSION_KIND = 'whole-scene-30-second-fast-pace';
+const compressionKinds = { 30: WHOLE_SCENE_COMPRESSION_KIND, 45: 'whole-scene-45-second-fast-pace' };
+export const wholeSceneCompressionLimit = selection => Object.hasOwn(compressionKinds, selection)
+  ? maxNaturalDurationForLimit(selection) : effectiveDirectorDurationLimit(selection);
+
 export function wholeSceneCompression({ naturalEstimatedSeconds, maxDurationSeconds, sourceStart = 0, sourceEnd, sourceLength, segmentCount } = {}) {
-  if (maxDurationSeconds !== 30 || segmentCount !== 1 || sourceStart !== 0 || sourceEnd !== sourceLength
-    || !(naturalEstimatedSeconds > 30 && naturalEstimatedSeconds <= 35) || !Number.isFinite(naturalEstimatedSeconds)) return null;
-  return { version: 1, kind: WHOLE_SCENE_COMPRESSION_KIND, targetDurationSeconds: 30, naturalEstimatedSeconds,
-    paceFactor: Math.round(naturalEstimatedSeconds / 30 * 10000) / 10000 };
+  const kind = Number.isInteger(maxDurationSeconds) && compressionKinds[maxDurationSeconds];
+  if (!kind || segmentCount !== 1 || sourceStart !== 0 || sourceEnd !== sourceLength
+    || !Number.isFinite(naturalEstimatedSeconds)
+    || !(naturalEstimatedSeconds > maxDurationSeconds && naturalEstimatedSeconds <= wholeSceneCompressionLimit(maxDurationSeconds))) return null;
+  return { version: 1, kind, targetDurationSeconds: maxDurationSeconds, naturalEstimatedSeconds,
+    paceFactor: Math.round(naturalEstimatedSeconds / maxDurationSeconds * 10000) / 10000 };
 }
 export function validWholeSceneCompression(segment, { maxDurationSeconds, sourceLength, segmentCount, naturalEstimatedSeconds } = {}) {
   const expected = wholeSceneCompression({ naturalEstimatedSeconds, maxDurationSeconds, sourceStart: segment.sourceStart, sourceEnd: segment.sourceEnd, sourceLength, segmentCount });
   if (!expected) return false;
   const actual = segment.durationCompression;
-  return actual?.version === expected.version && actual.kind === expected.kind && actual.targetDurationSeconds === 30
+  return actual?.version === expected.version && actual.kind === expected.kind && actual.targetDurationSeconds === expected.targetDurationSeconds
     && actual.naturalEstimatedSeconds === naturalEstimatedSeconds && segment.naturalEstimatedSeconds === naturalEstimatedSeconds
     && actual.paceFactor === expected.paceFactor
-    && segment.estimatedSeconds === 30 && segment.recommendedDurationSeconds === 30;
+    && segment.estimatedSeconds === expected.targetDurationSeconds && segment.recommendedDurationSeconds === expected.targetDurationSeconds;
 }

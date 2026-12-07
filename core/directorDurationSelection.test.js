@@ -18,7 +18,36 @@ const contextFor = selection => {
 test('automatic duration has a 35-second cap and selections retain every explicit integer through 35', () => {
   assert.equal(assertDurationLimit(0), 35);
   for (let seconds = 1; seconds <= 35; seconds++) assert.equal(assertDurationLimit(seconds), seconds);
-  for (const invalid of [-1, 36, 1.5, NaN, Infinity, '0', null]) assert.throws(() => assertDurationLimit(invalid));
+  assert.equal(assertDurationLimit(45), 45);
+  for (const invalid of [-1, 36, 44, 46, 50, 1.5, NaN, Infinity, '0', null]) assert.throws(() => assertDurationLimit(invalid));
+});
+
+test('classic rehearsal compresses full 45.01–50.00-second scenes and preserves exact natural duration through saving', async () => {
+  for (const [tail, total, count] of [[5.01, 45.01, 1], [10, 50, 1], [10.01, 50.01, 2], [10.001,50.001,2]]) {
+    const context = contextFor(45);
+    context.episode.content = context.inputText = `1-1：室内\n△ 她等待 20 秒。\n△ 他停顿 20 秒。\n△ 她保持 ${tail} 秒。`;
+    const snapshot = await createSceneSnapshot(context);
+    const tape = buildSceneSourceTape(context.inputText);
+    const raw = { segments: tape.units.map((unit, i) => ({ ...segment(unit.id, 0), timing: { speechSeconds: 0, actionSeconds: i < 2 ? 20 : tail, overlapSeconds: 0, transitionSeconds: 0 } })) };
+    const candidate = recalibrateScenePlanTimings(raw, { tape, maxDurationSeconds: 45 }).candidate;
+    const packed = packScenePlan(candidate, { tape, maxDurationSeconds: 45, optimizeUnderfilled: 'segment-count' });
+    const checked = validateScenePlan(packed.candidate, { tape, maxDurationSeconds: 45, groundedTiming: true });
+    assert.ok(checked.ok, JSON.stringify(checked.issues));
+    assert.equal(checked.plan.segments.length, count);
+    if (count !== 1) continue;
+    const savedPlan = { ...checked.plan, ...snapshot, id: 'plan' };
+    const clip = savedPlan.segments[0];
+    assert.equal(clip.recommendedDurationSeconds, 45);
+    assert.equal(clip.naturalEstimatedSeconds, total);
+    assert.notEqual(clip.durationCompression.kind, 'whole-scene-30-second-fast-pace');
+    const run = { id: 'run', commitKey: 'run', snapshot, plan: savedPlan, promptIds: ['prompt'], checks: { audited: true }, segmentDrafts: { [clip.id]: { validated: true, prompt: { label: '1-1-1', content: '完整提示词' } } } };
+    const state = { accountId: 'account', directorProjects: [context.project], skills: [context.skill], apiProfiles: [context.profile] };
+    const saved = commitQuickSceneRun(state, JSON.parse(JSON.stringify(run)));
+    assert.ok(saved.applied, saved.conflict);
+    const savedClip = saved.state.directorProjects[0].episodes[0].prompts[0];
+    assert.deepEqual(savedClip.durationCompression, clip.durationCompression);
+    assert.equal(savedClip.naturalEstimatedSeconds, total);
+  }
 });
 
 test('snapshots persist automatic zero and distinguish its fingerprint from an explicit 35-second selection', async () => {

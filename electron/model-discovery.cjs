@@ -38,6 +38,7 @@ async function discoverModels(config, fetchFn = require('./win-ai-api-fetch.cjs'
       const kind=providerModelKind(provider,item,config.purpose)||item.kind || item.type || item.mode || item.model_info?.mode;
       const discovered=normalizeCapabilities({...item,...(Array.isArray(item.capabilities)?{}:item.capabilities||item.parameters||item.model_info||{})});
       const fallback=providerVideoCapabilities(provider,String(id));
+      if(discovered.durationRange||discovered.durationByResolution)delete fallback.durations;
       seen.add(id); result.push({id:String(id), endpoint:config.modelListPath?config.endpoint.trim():url.replace(/\/models$/, ''), name:String(item.display_name || item.name || id), kind,
         output_modalities:item.output_modalities || item.architecture?.output_modalities,
         ...(item.modelVersion!==undefined?{modelVersion:item.modelVersion,pricingVersion:item.pricingVersion??0,tokenPricingVersion:item.tokenPricingVersion??0,pricing:item.pricing}:{}),capabilities:kind==='video'?{...fallback,...discovered}:discovered});

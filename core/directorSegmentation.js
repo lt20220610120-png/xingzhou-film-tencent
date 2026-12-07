@@ -1,6 +1,6 @@
 import { validateDirectorSegmentTiming, extractDirectorVisualBeats } from './directorTiming.js';
 import { directorSpeechBoundary, completeDialogueNeedsNextClip } from './directorSpeechBoundaries.js';
-import { validWholeSceneCompression, effectiveDirectorDurationLimit } from './directorDurationPolicy.js';
+import { validWholeSceneCompression, effectiveDirectorDurationLimit, sumDirectorSeconds } from './directorDurationPolicy.js';
 import { isDirectorQuotedAt, parseDirectorDialogues } from './directorDialogue.js';
 import {sceneHeadingPattern} from './collabEpisodes.js';
 
@@ -103,17 +103,7 @@ export const estimateSegmentSeconds = timing => {
   const names = ['speechSeconds', 'actionSeconds', 'overlapSeconds', 'transitionSeconds'];
   if (names.some(name => typeof timing[name] !== 'number' || !Number.isFinite(timing[name]) || timing[name] < 0)) throw new Error('时长分解必须是非负有限数值');
   if (timing.overlapSeconds > Math.min(timing.speechSeconds, timing.actionSeconds)) throw new Error('重叠时长不能超过对白和动作中的较小值');
-  // Add the decimal values supplied by JSON exactly before converting back to
-  // Number. Binary 26.4 + 6.4 - 2.8 otherwise falsely exceeds a 30-second limit.
-  // This does not introduce an epsilon or clip genuinely over-limit estimates.
-  const decimals = names.map(name => {
-    const [coefficient, exponent = '0'] = String(timing[name]).split('e');
-    const [integer, fraction = ''] = coefficient.split('.');
-    return { coefficient: BigInt(integer + fraction), exponent: Number(exponent) - fraction.length };
-  });
-  const exponent = Math.min(...decimals.map(value => value.exponent));
-  const sum = decimals.reduce((result, value, index) => result + (index === 2 ? -1n : 1n) * value.coefficient * 10n ** BigInt(value.exponent - exponent), 0n);
-  const total = Number(`${sum}e${exponent}`);
+  const total = sumDirectorSeconds([timing.speechSeconds, timing.actionSeconds, -timing.overlapSeconds, timing.transitionSeconds]);
   if (!(total > 0) || !Number.isFinite(total)) throw new Error('片段估计时长必须大于零');
   return total;
 };
@@ -152,11 +142,11 @@ export const validateScenePlan = (candidate, { tape, maxDurationSeconds, grounde
     try { estimatedSeconds = estimateSegmentSeconds(segment.timing); } catch (error) { issues.push(issue('INVALID_TIMING', error.message, segmentIndex, segment.timing)); }
     const compressed = validWholeSceneCompression({ ...segment, sourceStart, sourceEnd }, { naturalEstimatedSeconds: estimatedSeconds, maxDurationSeconds, sourceLength: tape.sourceText.length, segmentCount: parsed.segments.length });
     const compression = compressed ? segment.durationCompression : null;
-    if ((segment.durationCompression || segment.naturalEstimatedSeconds !== undefined) && !compressed) issues.push(issue('INVALID_DURATION_COMPRESSION', '整场压缩仅适用于30秒上限、自然估时超过30且不超过35秒、完整单场景一条结果；自然分解与标记必须一致', segmentIndex));
+    if ((segment.durationCompression || segment.naturalEstimatedSeconds !== undefined) && !compressed) issues.push(issue('INVALID_DURATION_COMPRESSION', '整场压缩需覆盖完整场景且仅有一条，目标档位、自然估时与压缩标记必须一致', segmentIndex));
     const grounded = groundedTiming && sourceEnd > sourceStart ? validateDirectorSegmentTiming({ sourceText: tape.sourceText, sourceStart, sourceEnd, timing: segment.timing, maxDurationSeconds, segmentIndex, wholeSceneCompression: Boolean(compression), dialogues, visualBeats }) : null;
     if (grounded) issues.push(...grounded.issues);
     const naturalEstimatedSeconds = estimatedSeconds;
-    if (compression) estimatedSeconds = 30;
+    if (compression) estimatedSeconds = compression.targetDurationSeconds;
     const recommendedDurationSeconds = Math.ceil(estimatedSeconds);
     if (estimatedSeconds > durationLimit || recommendedDurationSeconds > durationLimit) issues.push(issue('DURATION_EXCEEDED', '片段超出最高时长，必须重分段而非截短建议秒数', segmentIndex, { estimatedSeconds, maxDurationSeconds: durationLimit }));
     const completeDialoguePriority = arrayIndex !== parsed.segments.length - 1 && estimatedSeconds < Math.ceil(NONFINAL_DURATION_RATIO * durationLimit)

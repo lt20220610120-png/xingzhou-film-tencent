@@ -7,7 +7,7 @@ import { packScenePlan } from './directorPlanPacking.js';
 import { buildSegmentationMessages, buildWholeSceneSkillRequest, buildSceneAuditMessages } from './directorSegmentationMessages.js';
 import { identifyPromptContract, validateAndRepairGeneratedSegment, splitWholeScenePromptOutput, parseSceneAudit } from './directorPromptValidation.js';
 import { createSceneSnapshot } from './directorQuickStore.js';
-import { effectiveDirectorDurationLimit } from './directorDurationPolicy.js';
+import { effectiveDirectorDurationLimit, wholeSceneCompressionLimit } from './directorDurationPolicy.js';
 import {quickReviewWarnings} from './directorQuickReview.js';
 import { buildEditorialSceneFacts, buildEditorialPlanningMessages, createSceneDurationBudget, planEditorialScene } from './directorSceneBudget.js';
 import { parseStructuredJson } from './directorSegmentation.js';
@@ -235,7 +235,7 @@ export function createQuickGenerationController({getContext,executeText,executeS
           const completePaidDrafts=recoverPaid&&run.plan.sourceText===tape.sourceText&&legalPaidPartition&&run.plan.segments.every(segment=>{
             const draft=run.segmentDrafts[segment.id];
             const speech=getDirectorSegmentTimingFacts({sourceText:tape.sourceText,sourceStart:segment.sourceStart,sourceEnd:segment.sourceEnd});
-            const capacity=segment.durationCompression?35:effectiveDirectorDurationLimit(run.snapshot.maxDurationSeconds);
+            const capacity=segment.durationCompression?wholeSceneCompressionLimit(run.snapshot.maxDurationSeconds):effectiveDirectorDurationLimit(run.snapshot.maxDurationSeconds);
             return speech.speechSecondsAt4<=capacity+0.25&&(recoveringVersion7&&Boolean(publishedPaidPlan)||recoveringVersion9&&draft?.prompt?.content&&draft.generationComplete!==false||(draft?.prompt?.content&&validateAndRepairGeneratedSegment({output:draft.prompt.content,expectedLabel:`${run.snapshot.sceneLabel}-${segment.index}`,source:sourceFor(segment),contract,sharedBaseline:run.sharedBaseline}).ok));
           });
           const partitionChanged=checked.ok&&(checked.plan.segments.length!==run.plan.segments.length||checked.plan.segments.some((segment,index)=>segment.sourceStart!==run.plan.segments[index].sourceStart||segment.sourceEnd!==run.plan.segments[index].sourceEnd));
@@ -538,10 +538,15 @@ export function createQuickGenerationController({getContext,executeText,executeS
         if(run.durationRepair)throw error('本轮已进行过重分，请核对现有提示词');
         const context=await assertCurrent(run,versions.get(runId));
         const currentPrompts=run.promptIds.map(id=>context.episode.prompts?.find(row=>row.id===id));
-        if(!currentPrompts.some(row=>row?.durationEstimate?.status==='estimated'&&row.durationEstimate.needsResegment))throw error('当前场景没有已确认超载的提示词');
+        const overloads=currentPrompts.map(row=>row?.durationEstimate).filter(estimate=>estimate?.status==='estimated'&&estimate.needsResegment);
+        if(!overloads.length)throw error('当前场景没有已确认超载的提示词');
         const originalPrompts=run.promptIds.map((id,index)=>({id,content:run.segmentDrafts[run.plan.segments[index].id]?.prompt?.content}));
         if(originalPrompts.some((row,index)=>!row.content||currentPrompts[index]?.content!==row.content))throw error('提示词已手动修改，保留现稿，请核对后使用分段工具','STALE');
         const originalCheckpoint=clone(run);
+        if(run.snapshot.maxDurationSeconds!==45&&overloads.some(estimate=>estimate.maxDurationSeconds===45)){
+          run.snapshot=await createSceneSnapshot({...context,sceneLabel:run.snapshot.sceneLabel,inputText:run.snapshot.sourceSnapshot,
+            maxDurationSeconds:45,pace:run.snapshot.pace,timingScale:run.snapshot.timingScale,estimateProfileId:run.snapshot.estimateProfileId});
+        }
         run.durationRepair={minimumSegments:run.plan.segments.length+1,originalPrompts,originalPlanId:run.plan.id,originalCheckpoint};
         run.previousPlans=[...(run.previousPlans||[]),clone(run.plan)];
         run.nextPlanId=`plan-${run.id}-duration-repair`;

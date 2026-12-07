@@ -1,4 +1,5 @@
 const KEY='_sharedPromptBinding';
+const {assertBindingDurationWrite}=require('./storyboard-duration-compatibility.cjs');
 const fail=(message,status=400)=>{throw Object.assign(Error(message),{status});};
 function sharedData(value,key=''){
  if(Array.isArray(value))return value.map(v=>sharedData(v,key));
@@ -49,6 +50,7 @@ function promptBindingRepository(pool){return {async savePromptBinding(pid,p,uid
   if(!row||!uid||row.owner_id!==uid&&!(await client.query("select 1 from collab_members where project_id=$1 and user_id=$2",[pid,uid])).rows.length){await client.query('ROLLBACK');return null;}
   if(row.deleted_at||/\[RECYCLE_UNTIL:|\[PROJECT_LOCKED\]|\[DIRECTOR_PROJECT\]/.test(row.genre||''))fail('项目已锁定、删除或不支持此操作',403);
   const next=nextPromptBinding(row,p,uid);
+  assertBindingDurationWrite(row.analysis_progress?.[KEY],next,p);
   if(next!==row.analysis_progress?.[KEY])await client.query('update collab_projects set analysis_progress=$2,updated_at=now() where id=$1',[pid,JSON.stringify({...row.analysis_progress,[KEY]:next})]);
   await client.query('COMMIT');return next;
  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}

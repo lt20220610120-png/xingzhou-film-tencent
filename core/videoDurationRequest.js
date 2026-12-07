@@ -18,7 +18,7 @@ export async function requestVideoDurationText({api,profile,taskId,messages,maxO
   if(result?.ok===false){
    let code=result.code||'REQUEST_FAILED';
    if(!result.httpStatus&&['FAILED','REQUEST_FAILED'].includes(code))code=noFinalText.get(result.error)||code;
-   throw Object.assign(new Error(result.error||'估时接口未返回正文'),{code,httpStatus:result.httpStatus});
+   throw Object.assign(new Error(result.error||'估时接口未返回正文'),{code,httpStatus:result.httpStatus,...(code==='OUTPUT_TRUNCATED'&&typeof result.partialText==='string'?{partialText:result.partialText}:{})});
   }
   return result?.output??result;
  }finally{signal?.removeEventListener('abort',cancel);}

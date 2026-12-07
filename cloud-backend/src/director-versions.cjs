@@ -1,6 +1,7 @@
 const {threeWayMerge}=require('./three-way-merge.cjs');
 const {directorRow}=require('./director-source.cjs');
 const {isDeepStrictEqual}=require('node:util');
+const {assertDurationSnapshotWrite}=require('./storyboard-duration-compatibility.cjs');
 const doc=row=>({name:row.name,script:row.script||'',episodes:row.episodes||[]});
 const mergeDoc=value=>({...value,episodes:(value.episodes||[]).map(ep=>{const next={...ep};if(!next.deletedPromptIds?.length)delete next.deletedPromptIds;return next;})});
 const error=(status,message)=>Object.assign(new Error(message),{status});
@@ -43,6 +44,7 @@ function directorVersionRepository(pool,{onPublish}={}){
     const version=await snapshot(client,row,uid,name,p.submissionId,'conflict',local,p.base);
     return {versionConflict:true,versionId:version.id,error:'同处修改发生冲突，您的完整版本已上传保留，共享项目未被覆盖；请由制片在协作版本中选择'};
    }
+   assertDurationSnapshotWrite(row.episodes,merged.episodes,p);
    await snapshot(client,row,uid,name,p.submissionId,'accepted',local,p.base,null,merged);
    await onPublish?.(client,row,merged,uid,name);
    return (await client.query('update collab_projects set name=$2,script=$3,episodes=$4,updated_at=clock_timestamp() where id=$1 returning *',[pid,merged.name,merged.script,JSON.stringify(merged.episodes)])).rows[0];
@@ -55,6 +57,7 @@ function directorVersionRepository(pool,{onPublish}={}){
    if(!['resolve','restore'].includes(p.mode))throw error(400,'请选择冲突采用或历史恢复');
    await seed(client,row);
    const merged=p.mode==='resolve'&&version.base_document?threeWayMerge(mergeDoc(version.base_document),mergeDoc(version.document),mergeDoc(doc(row)),'文档','local'):(version.published_document||version.document);
+   assertDurationSnapshotWrite(row.episodes,merged.episodes,p);
    await snapshot(client,row,uid,name,'before-'+require('node:crypto').randomUUID(),'baseline',doc(row));
    await snapshot(client,row,uid,name,require('node:crypto').randomUUID(),'restore',merged,doc(row),version.id);
    await onPublish?.(client,row,merged,uid,name);

@@ -28,3 +28,25 @@ test('account changes and denied writes cannot trigger readback or acknowledge o
   assert.equal(reads,mode==='switch-read'?1:0);
  }
 });
+
+test('45-second collaboration protocol accompanies duration-changing writes from the new desktop',async()=>{
+ const calls=[];
+ const service=createCollabService(()=>({token:'fixture',account:{id:'u'}}),{
+  callGateway:async(action,body,token)=>{calls.push({action,body,token});return {};},
+ });
+ const input={projectId:'p',storyboardDurationProtocol:999};
+ await service.patchStoryboard(input);
+ await service.updateProject(input);
+ await service.directorSyncLive(input);
+ await service.directorPublishVersion(input);
+ await service.directorRestoreVersion(input);
+ await service.commitLocalShare(input);
+ await service.savePromptBinding(input);
+ await service.getProject({projectId:'p'});
+ assert.deepEqual(calls.map(({action,body,token})=>[action,body.storyboardDurationProtocol,token]),[
+  ['storyboard-patch',1,'fixture'],['project-update',1,'fixture'],['director-live-sync',1,'fixture'],
+  ['director-version-publish',1,'fixture'],['director-version-restore',1,'fixture'],['project-local-share',1,'fixture'],['prompt-binding-save',1,'fixture'],
+  ['project-get',undefined,'fixture'],
+ ]);
+ assert.equal(input.storyboardDurationProtocol,999);
+});

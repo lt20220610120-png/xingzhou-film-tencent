@@ -4,6 +4,7 @@ import { isQuickRunActive } from '../../core/directorQuickGeneration.js';
 import { DEFAULT_DIRECTOR_PACE, MIN_DIRECTOR_PACE, directorPaceLabel, normalizeDirectorPace, resolveDirectorPaceProfile } from '../../core/directorDurationPolicy.js';
 import { buildSceneSourceTape } from '../../core/directorSegmentation.js';
 import { directorSceneCalibration } from '../../core/directorSceneBudget.js';
+import { VIDEO_DURATION_LIMITS } from '../../core/videoDurationMetadata.js';
 
 export function DirectorPaceRail({ value = DEFAULT_DIRECTOR_PACE, onChange, disabled = false, ariaLabel = '短剧节奏梯度' }) {
   const wrapRef = useRef(null);
@@ -61,7 +62,7 @@ export function DirectorQuickControls({settings,onSettingsChange,disabled=false}
       <option value="manual">人工分段</option><option value="auto">自动分段</option>
     </select></label>
     <label>最高时长<select aria-label="最高视频时长" disabled={disabled} value={settings.maxDurationSeconds} onChange={e=>onSettingsChange({...settings,maxDurationSeconds:Number(e.target.value)})}>
-      {[15,30].map(n=><option key={n} value={n}>{n} 秒</option>)}
+      {VIDEO_DURATION_LIMITS.map(n=><option key={n} value={n}>{n} 秒</option>)}
     </select></label>
     {isAuto&&<DirectorPaceRail disabled={disabled} value={settings.pace ?? DEFAULT_DIRECTOR_PACE} onChange={pace=>onSettingsChange({...settings,pace})}/>}
   </div>;
@@ -104,7 +105,7 @@ export function DirectorQuickProgress({run,sceneText='',maxDurationSeconds=30,pa
     {!!run?.auditWarnings?.length&&<details className="quick-run-warning"><summary>提示词已展示，有 {run.auditWarnings.length} 项核对提醒</summary>{run.auditWarnings.map((item,i)=><p key={i}>{item.segmentIndex?`第 ${item.segmentIndex} 条：`:''}{item.message}</p>)}</details>}
     {(stale||run?.phase==='stale')&&<p className="quick-run-warning">原文或节奏/上限设定已变化，点击“生成”按当前节奏重新划分（上方显示实时预计秒数）。</p>}
     {(error||run?.errors?.[0]?.message)&&<p role="alert" className="quick-run-warning">{error||run.errors[0].message}</p>}
-    {run?.plan&&sourceView==='plan'&&<div className="quick-plan-timing">{run.plan.segments.map(s=><span key={s.id}>（{s.index}）划分参考 {s.recommendedDurationSeconds} 秒</span>)}</div>}
+    {run?.plan&&sourceView==='plan'&&<div className="quick-plan-timing">{run.plan.segments.map(s=><span key={s.id}>（{s.index}）划分参考 {s.recommendedDurationSeconds} 秒{s.durationCompression?.targetDurationSeconds===45?` · 紧凑 · 自然 ${s.naturalEstimatedSeconds} 秒`:''}</span>)}</div>}
     {run&&run.phase!=='completed'&&Object.values(run.segmentDrafts||{}).some(d=>d.prompt?.content)&&<details className="quick-draft-preview"><summary>查看本轮草稿与核对内容</summary>{Object.entries(run.segmentDrafts).map(([id,d])=>d.prompt?.content&&<FormattedText key={id} text={d.prompt.content}/>)}</details>}
     {!!run?.previousDrafts?.length&&<details className="quick-draft-preview"><summary>查看更新前保留的草稿</summary>{run.previousDrafts.map((d,i)=><FormattedText key={i} text={d.prompt.content}/>)}</details>}
   </div>;

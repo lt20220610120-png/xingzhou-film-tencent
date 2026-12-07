@@ -11,7 +11,7 @@ const secondsValue=(value,label)=>{
 };
 
 // Use the decimal representation of each time and rate to avoid floating-point
-// artifacts at hundredth boundaries, including the 15/18/30/35-second edges.
+// artifacts at hundredth boundaries, including the 15/18, 30/35 and 45/50 second edges.
 function decimalFraction(value){
  const [mantissa,exponent='0']=String(value).split('e');
  const [whole,fraction='']=mantissa.split('.');

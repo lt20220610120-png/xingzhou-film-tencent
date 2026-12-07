@@ -38,10 +38,18 @@ async function uploadToBucket(projectId, filePath, kindHint, token, onUploaded, 
   }
   return { url: signed.url || '', objectPath: signed.objectKey, objectKey: signed.objectKey, filename, mime, kind };
 }
+const timingWriteActions = new Set([
+  'storyboard-patch','project-update','project-local-share','director-project-update',
+  'director-live-sync','director-version-publish','director-version-restore','prompt-binding-save',
+]);
 function createCollabService(getSession, {callGateway=gateway, upload=uploadToBucket, verifyStoryboardAudio, fetchFn=require('./win-ai-api-fetch.cjs').winAIFetch} = {}) {
   const session = () => getSession() || {};
   const account = () => { const a = session().account || session(); if (!a?.id) throw new Error('请先登录账号'); return a; };
-  const call = (action, payload = {}) => callGateway(action, payload, session().token || '');
+  const send = (action, payload, token, options) => {
+    const input=timingWriteActions.has(action)?{...payload,storyboardDurationProtocol:1}:payload;
+    return options?callGateway(action,input,token,options):callGateway(action,input,token);
+  };
+  const call = (action, payload = {}) => send(action,payload,session().token || '');
   const reviewCall=async(action,{accountId:expected,...payload})=>{
     const matches=()=>expected===undefined||String(session().account?.id||session().id||'')===String(expected);
     if(!matches())throw Error('账号已变化，请回到原账号继续发布');
@@ -152,7 +160,7 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
       p=await shareStoryboardAudio(p,expectedToken,sameSession);
       if(!sameSession())throw Error('账号已变化，分镜保存已停止');
       try {
-        const result=await callGateway('storyboard-patch',p,expectedToken);
+        const result=await send('storyboard-patch',p,expectedToken);
         if(!sameSession())throw Error('账号已变化，保存回执已保留，请回到原账号继续');
         return result;
       }
@@ -169,7 +177,7 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
     prepareLocalShare: p => call('project-local-share-prepare',p),
     readLocalShareReceipt: p => call('project-local-share-receipt',p),
     recoverLocalShare: p => call('project-local-share-recover',p),
-    commitLocalShare: p => callGateway('project-local-share',p,session().token || '',{timeoutMs:120000}),
+    commitLocalShare: p => send('project-local-share',p,session().token || '',{timeoutMs:120000}),
     createProject: (p) => call('project-create', p), listProjects: () => call('project-list', {summary:true}), getProject: (p) => call('project-get', p), updateProject: (p) => call('project-update', p), linkDirector: (p) => call('project-link-director', p), setProjectLocked: (p) => call('project-lock', p), deleteProject: (p) => call('project-delete', p), restoreProject: (p) => call('project-restore', p), purgeProject: p => call('project-purge',p),
     createDirectorProject: (p) => call('director-project-create', p), listDirectorProjects: (p={}) => call('director-project-list',p), getDirectorProject: (p) => call('director-project-get', p), updateDirectorProject: (p) => call('director-project-update', p), deleteDirectorProject: (p) => call('director-project-delete', p), setDirectorProjectLocked: (p) => call('director-project-lock', p),
     directorListMembers: (p) => call('director-members-list', p), directorAddMember: (p) => call('director-member-add', p), directorRemoveMember: (p) => call('director-member-remove', p),

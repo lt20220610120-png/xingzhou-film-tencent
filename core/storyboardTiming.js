@@ -1,36 +1,40 @@
 import {recommendedPromptDuration,recommendedStoryboardTiming} from './promptDisplay.js';
 import {normalizeVideoDurationLimit,savedDurationEstimate} from './videoDurationMetadata.js';
 import {sameStoryboardTimingText} from './storyboardTimingSource.js';
+import {DURATION_REQUIRING_DECLARATION,alignVideoDuration,normalizeCapabilities,supportsVideoDuration,videoDurationPolicy} from './modelCapabilities.js';
 export {sameStoryboardTimingText} from './storyboardTimingSource.js';
+export {alignVideoDuration as alignStoryboardDuration} from './modelCapabilities.js';
 
 const integerSeconds = value => Number.isInteger(value) && value > 0 && value <= 3600;
-const supportedOptions = values => [...new Set((values || []).filter(integerSeconds))].sort((a,b)=>a-b);
 
 export function savedStoryboardTiming(episode,shot,binding) {
  const timing=recommendedStoryboardTiming(binding,shot,episode?.prompts);
  return {...shot,...timing};
 }
 export const storyboardRecommendationLimit = timing => savedDurationEstimate(timing)?.maxDurationSeconds??normalizeVideoDurationLimit(timing?.maxDurationSeconds);
+export const storyboardExecutionLimit = timing => storyboardRecommendationLimit(timing)===45?45:3600;
 
 export function storyboardDurationPolicy(model, caps, resolution) {
- const durations=supportedOptions(model.durationByResolution?.[resolution] || model.durations);
- const range=model.durationRange || caps.durationRange;
- return {supportedDurations:durations.length?durations:null,
-  ...(integerSeconds(range?.min)&&integerSeconds(range?.max)&&range.min<=range.max?{durationRange:{min:range.min,max:range.max}}:{})};
+ const declared=normalizeCapabilities(model.capabilities||model);
+ const policy=videoDurationPolicy({durationRange:caps.durationRange,...declared},resolution);
+ return {...policy,supportedDurations:policy.supportedDurations?.filter(integerSeconds).sort((a,b)=>a-b)??null};
+}
+
+export function storyboardDurationOptions(policy) {
+ return policy.supportedDurations?.filter(seconds=>supportsVideoDuration(seconds,policy))??[];
+}
+
+export function storyboardDurationFallback(requested, policy, protocol) {
+ const durations=storyboardDurationOptions(policy);
+ if(durations.length)return durations.includes(requested)?requested:protocol==='autodl'&&durations.includes(5)?5:durations[0];
+ const defaultSeconds=protocol?.startsWith('videos-')?4:5;
+ return Number(requested)||alignVideoDuration(defaultSeconds,policy)||policy.durationRange?.min||defaultSeconds;
 }
 
 export function storyboardDurationMode(value) {
  if(value.durationMode==='recommended')return 'recommended';
  if(value.durationMode==='uniform'||value.durationManuallyAdjusted===true)return 'uniform';
  return value.durationAlignment==='ceil'?'recommended':'legacy';
-}
-
-export function alignStoryboardDuration(recommended, {supportedDurations,durationRange}={}, maximum=3600) {
- if(!Number.isFinite(recommended)||recommended<=0||recommended>maximum)return null;
- const options=supportedOptions(supportedDurations);
- const minimum=Math.max(Math.ceil(recommended),durationRange?.min||1);
- const seconds=options.length?options.find(value=>value>=minimum):minimum;
- return seconds!==undefined&&seconds<=Math.min(maximum,durationRange?.max||3600)?seconds:null;
 }
 
 export function storyboardEstimateIssue(timing) {
@@ -54,21 +58,26 @@ export function storyboardTimingForDraft(timing, value, baseContent=timing?.cont
 export function storyboardDurationSelection({value,timing=value,policy={},fallback}) {
  const requested=Number(value.duration);
  const mode=storyboardDurationMode(value);
+ const executionLimit=storyboardExecutionLimit(timing);
  if(mode==='uniform'){
   const label=value.durationManuallyAdjusted===true?'手调时长':'固定时长';
-  const valid=integerSeconds(requested)&&alignStoryboardDuration(requested,policy)===requested;
-  return {duration:Number.isFinite(requested)?requested:undefined,issue:valid?'':`${label}不符合当前模型支持的秒数，请调整秒数或更换模型`};
+  const valid=integerSeconds(requested)&&supportsVideoDuration(requested,policy);
+  const issue=requested>executionLimit?`${label}超过 ${executionLimit} 秒档上限，请调整秒数`
+   :valid?'':`${label}不符合当前模型支持的秒数，请调整秒数或更换模型`;
+  return {duration:Number.isFinite(requested)?requested:undefined,issue};
  }
  const issue=storyboardEstimateIssue(timing);
  const estimate=savedDurationEstimate(timing);
  if(mode==='legacy'){
-  const maximum=estimate?.maxDurationSeconds??3600;
-  return {duration:fallback,issue:issue||(fallback>maximum?`执行时长超过 ${maximum} 秒档上限，请调整设置`:'')};
+  const maximum=estimate?.maxDurationSeconds??executionLimit;
+  const duration=requested>=DURATION_REQUIRING_DECLARATION?requested:fallback;
+  return {duration,issue:issue||(duration>maximum?`执行时长超过 ${maximum} 秒档上限，请调整设置`
+   :supportsVideoDuration(duration,policy)?'':'执行时长不符合当前模型支持的秒数，请调整秒数或更换模型')};
  }
  const recommended=recommendedPromptDuration(timing)??(!timing?.durationEstimate?recommendedPromptDuration(value):null);
  const alignment=value.durationAlignment==='ceil'||Boolean(estimate);
- const duration=alignment?alignStoryboardDuration(recommended,policy,storyboardRecommendationLimit(timing))
-  :requested===recommended&&fallback===recommended&&alignStoryboardDuration(recommended,policy)===recommended?recommended:null;
+ const duration=alignment?alignVideoDuration(recommended,policy,storyboardRecommendationLimit(timing))
+  :requested===recommended&&fallback===recommended&&alignVideoDuration(recommended,policy)===recommended?recommended:null;
  const unavailable=!recommended?'本条缺少建议生成时长，请先核对导演提示词':`当前模型不支持建议时长 ${recommended} 秒，请更换模型或处理时长`;
  return {recommended,duration:duration??(requested>0?requested:fallback),aligned:duration!==null&&duration!==recommended,issue:issue||(duration===null?unavailable:'')};
 }

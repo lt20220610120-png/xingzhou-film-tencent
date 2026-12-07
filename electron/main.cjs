@@ -851,11 +851,17 @@ async function submitGeneration(event,p,progress){
   getProject:payload=>collabService.getProject(payload),getAccountId:()=>String(readCloudSession()?.account?.id||''),
   resolveDurationPolicy:async(value,saved)=>{
    const {storyboardGenerationModel}=await import('../core/storyboardBatch.js');
-   const {model,resolution,durationPolicy}=await storyboardGenerationModel({state:await providerSettings(),value:{...value,resolution:value.resolution??saved.resolution},getLibTVModel:async model=>{
+   const {DURATION_REQUIRING_DECLARATION}=await import('../core/modelCapabilities.js');
+   const {profile,model,resolution,durationPolicy}=await storyboardGenerationModel({state:await providerSettings(),value:{...value,resolution:value.resolution??saved.resolution},getLibTVModel:async model=>{
     accountId=await libtvAccountId(value.projectId);
     return getLibTV().schema(accountId,model,'video',event.securitySignal,p);
    }});
    if(model.id!==value.model||value.resolution&&resolution!==value.resolution)throw Error('当前模型或分辨率已变化，请刷新核对时长');
+   if(Number(value.duration)>=DURATION_REQUIRING_DECLARATION){
+    if(profile.endpoint!==value.endpoint||(profile.provider||'')!==(value.provider||''))throw Error('当前视频接口已变化，请刷新核对时长');
+    const specs=model.capabilities||model;
+    if(!value.resolution&&resolution!=='固定'&&(specs.resolutions?.length||specs.durationByResolution))throw Error('请确认当前分辨率后再提交长时视频');
+   }
    return durationPolicy;
   },
   validatePromptBinding:prepareLinkedGeneration,

@@ -36,9 +36,10 @@ export function extractPromptTimingMetadata(value) {
   const text = String(value ?? '');
   const precise=text.match(/^(?:[ \t]*(?:\r\n|\n|\r))*行舟影视精准估时：([^\r\n]*)(?=\r\n|\n|\r|$)/);
   if(precise){
-    let estimate;
-    try{estimate=validatedDurationEstimate(JSON.parse(precise[1]));}catch{}
-    if(!estimate)return {text,timing:{durationEstimate:pendingDurationEstimate(30,'INVALID_SAVED_ESTIMATE','导入的估时资料不完整，请重新估时。'),durationStatus:'pending',timingRulesVersion:2}};
+    let value;
+    try{value=JSON.parse(precise[1]);}catch{}
+    const estimate=validatedDurationEstimate(value);
+    if(!estimate)return {text,timing:{durationEstimate:pendingDurationEstimate(normalizeVideoDurationLimit(value?.maxDurationSeconds),'INVALID_SAVED_ESTIMATE','导入的估时资料不完整，请重新估时。'),durationStatus:'pending',timingRulesVersion:2}};
     const timing={durationEstimate:estimate,timingRulesVersion:2,durationStatus:estimate.status,maxDurationSeconds:estimate.maxDurationSeconds};
     if(estimate.status==='estimated'&&!estimate.needsResegment)timing.recommendedDurationSeconds=estimate.recommendedSeconds;
     return {text:text.slice(0,precise[0].indexOf('行舟影视精准估时：'))+text.slice(precise[0].length).replace(/^(?:\r\n|\n|\r)/,''),timing};

@@ -13,6 +13,7 @@ const LOCKED = { status: 423, body: { error: '项目已锁定，暂不可编辑'
 const DELETED = { status: 410, body: { error: '项目已删除，请先在回收站恢复' } };
 const STATE_UNAVAILABLE = { status: 503, body: { error: '暂时无法确认项目锁定状态，请稍后重试' } };
 const ok = (body) => ({ status: 200, body });
+const actionError=error=>({status:error.status,body:{error:error.message,...(error.code==='STORYBOARD_DURATION_UPGRADE_REQUIRED'?{code:error.code}:{})}});
 
 // 统一处理：仓储返回 null 表示无权限或不存在。
 const guard = (value) => (value === null || value === undefined ? null : value);
@@ -212,7 +213,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
   if (action === 'prompt-binding-save'){
     if(!['producer','artist','artist_collaborator'].includes(await roleOf(projectId,user,repo)))return DENY;
     try{const saved=await repo.savePromptBinding(projectId,payload,user.id);return saved?ok(payload.ackOnly?require('./prompt-binding.cjs').bindingReceipt(projectId,saved):saved):DENY;}
-    catch(error){if(error.status)return {status:error.status,body:{error:error.message}};throw error;}
+    catch(error){if(error.status)return actionError(error);throw error;}
   }
   if (action === 'art-review-save'||action === 'art-review-publish'){
     if(!['producer','artist','artist_collaborator'].includes(await roleOf(projectId,user,repo)))return DENY;
@@ -233,7 +234,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
       }
       return ok(await attachRole(saved,user,repo));
     }
-    catch(error){if(error.status)return {status:error.status,body:{error:error.message}};throw error;}
+    catch(error){if(error.status)return actionError(error);throw error;}
   }
   if (action === 'project-update') {
     // Supabase 契约：updates + scope，按 scope 限定可写字段与所需角色。
@@ -254,9 +255,10 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     for (const k of keys) if (k in updates) allowed[k] = updates[k];
     try {
       if('image_composition' in allowed)validateImageComposition(allowed.image_composition);
-      const saved = guard(scope === 'director-sync' && repo.syncDirectorSnapshot ? await repo.syncDirectorSnapshot(projectId,allowed,user.id) : await repo.updateProjectFields(projectId, allowed,user.id,scope));
+      const protocol=payload.storyboardDurationProtocol===undefined?[]:[{storyboardDurationProtocol:payload.storyboardDurationProtocol}];
+      const saved = guard(scope === 'director-sync' && repo.syncDirectorSnapshot ? await repo.syncDirectorSnapshot(projectId,allowed,user.id,...protocol) : await repo.updateProjectFields(projectId, allowed,user.id,scope,...protocol));
       return saved ? ok(await attachRole(saved, user, repo)) : DENY;
-    } catch (error) {if (error.status) return {status:error.status,body:{error:error.message}}; throw error;}
+    } catch (error) {if (error.status) return actionError(error); throw error;}
   }
   if (action === 'project-delete') { const r = guard(await repo.softDeleteProject(projectId, user.id)); return r ? ok({ ok: true, purgeAfter: r.purge_after }) : DENY; }
   if (action === 'project-restore') {
@@ -282,7 +284,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     return ok({ members: bundle.members || [], activity: bundle.activity || [], media: bundle.media || [] });
   }
 
-  if (action === 'director-live-sync') {try{return ok(await repo.syncDirectorLive(projectId,payload,user.id,user.display_name||user.username));}catch(e){if(e.status)return {status:e.status,body:{error:e.message}};throw e;}}
+  if (action === 'director-live-sync') {try{return ok(await repo.syncDirectorLive(projectId,payload,user.id,user.display_name||user.username));}catch(e){if(e.status)return actionError(e);throw e;}}
   // ---- 导演项目 ----
   const DIRECTOR_ACTIONS = ['director-project-get','director-project-update','director-project-delete','director-project-lock','director-version-list','director-version-get','director-version-publish','director-version-restore',
     'director-members-list','director-member-add','director-member-remove'];
@@ -351,7 +353,7 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
       if(!result)return DENY;
       if(result.versionConflict)return {status:409,body:{error:result.error,versionId:result.versionId}};
       return ok(result);
-    }catch(e){if(e.status)return {status:e.status,body:{error:e.message}};throw e;}
+    }catch(e){if(e.status)return actionError(e);throw e;}
   }
   if (action === 'director-project-update') return {status:426,body:{error:'导演协作已改为本地编辑、手动上传及版本保留。请更新到 2.8.21，使用“上传云端”；本地修改已保留。'}};
   if (action === 'director-project-delete') { try {const r = guard(await repo.deleteDirectorProject(payload.directorProjectId || projectId, user.id)); return r ? ok({ ok: true }) : DENY;} catch(error) {if(error.status)return {status:error.status,body:{error:error.message}};throw error;} }

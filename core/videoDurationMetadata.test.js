@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pendingDurationEstimate,savedDurationEstimate,validatedDurationEstimate} from './videoDurationMetadata.js';
+import {createRequire} from 'node:module';
+import {pendingDurationEstimate,savedDurationEstimate,validatedDurationEstimate,normalizeVideoDurationLimit,durationCapacity} from './videoDurationMetadata.js';
 import {promptTimingMetadata,recommendedPromptDuration} from './promptDisplay.js';
 import {storyboardDurationSelection} from './storyboardTiming.js';
 
@@ -21,4 +22,17 @@ test('archives and storyboard submissions retain v2 timing while new v3 estimate
  assert.equal(validatedDurationEstimate({...raw,version:'4.0.0'}),null);
  assert.equal(pendingDurationEstimate(15,'TIMEOUT','估时超时。').version,'3.0.0');
  assert.equal(savedDurationEstimate({durationEstimate:{version:'2.0.0',status:'pending',maxDurationSeconds:15,error:{code:'TIMEOUT',message:'旧版估时超时。'}}}).version,'2.0.0');
+});
+
+test('desktop and cloud capacity rules recognize the same three exact limits and preserve previous defaults',()=>{
+ const cloud=createRequire(import.meta.url)('../cloud-backend/src/prompt-duration.cjs');
+ assert.deepEqual([0,20,30,35,'',undefined,36,44,45,46,50].map(normalizeVideoDurationLimit),
+  [30,30,30,30,30,30,30,30,45,30,30]);
+ for(const [limit,edges] of [[15,[15,16,18,19]],[30,[30,31,35,36]],[45,[45,46,50,51]]])for(const naturalSeconds of edges){
+  const estimate={version:'3.0.0',status:'estimated',maxDurationSeconds:limit,naturalSeconds,
+   ...durationCapacity(naturalSeconds,limit),breakdown:{speechSeconds:naturalSeconds-1,nonparallelActionSeconds:0,pauseBufferSeconds:1},
+   reason:'需重新划分片段并重新生成提示词。'};
+  assert.deepEqual(cloud.validatedDurationEstimate(estimate),validatedDurationEstimate(estimate));
+  assert.deepEqual(cloud.validatedDurationEstimate(estimate),estimate);
+ }
 });

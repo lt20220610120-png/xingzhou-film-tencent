@@ -1,14 +1,14 @@
 // Pure timing rules mirrored from core/promptDisplay.js; parity checked by recommendedDuration146 tests.
 const {selectStoryboardTiming}=require('../shared/storyboard-timing.cjs');
+const {validVideoDurationLimit,normalizeVideoDurationLimit,durationCapacity}=require('../shared/video-duration.cjs');
 const validDuration=value=>Number.isFinite(value)&&value>0&&value<=3600;
 const estimateVersion='3.0.0';
 const estimateVersions=new Set(['2.0.0',estimateVersion]);
-const limitFor=value=>Number.isFinite(Number(value))&&Number(value)>0&&Number(value)<=15?15:30;
 const singleLine=(value,max)=>typeof value==='string'&&value.length<=max&&Boolean(value.trim())&&!/[\r\n]/.test(value);
 const breakdownFields=['speechSeconds','nonparallelActionSeconds','pauseBufferSeconds'];
 
 function validatedDurationEstimate(value){
- if(!value||!estimateVersions.has(value.version)||![15,30].includes(value.maxDurationSeconds)||!['pending','needs-review','estimated'].includes(value.status))return null;
+ if(!value||!estimateVersions.has(value.version)||!validVideoDurationLimit(value.maxDurationSeconds)||!['pending','needs-review','estimated'].includes(value.status))return null;
  const {version,status,maxDurationSeconds}=value;
  const base={version,status,maxDurationSeconds};
  if(status==='pending'||status==='needs-review'&&value.naturalSeconds===undefined){
@@ -22,18 +22,18 @@ function validatedDurationEstimate(value){
   return Number.isFinite(number)&&number>=0&&number<=86400&&rounded/100===number?rounded:NaN;
  });
  const total=cents.reduce((sum,part)=>sum+part,0),natural=Math.ceil(total/100);
- const overload=natural>(maxDurationSeconds===15?18:35);
+ const capacity=durationCapacity(natural,maxDurationSeconds);
  if(naturalSeconds!==natural||cents[0]>0&&naturalSeconds<4||cents[2]<50
-  ||needsResegment!==overload||recommendedSeconds!==(overload?natural:Math.min(natural,maxDurationSeconds))
-  ||capacityStatus!==(overload?'超载需重分':natural>maxDurationSeconds?'略偏紧':'正常')
-  ||overload&&!reason.includes('需重新划分片段并重新生成提示词'))return null;
+  ||needsResegment!==capacity.needsResegment||recommendedSeconds!==capacity.recommendedSeconds
+  ||capacityStatus!==capacity.capacityStatus
+  ||capacity.needsResegment&&!reason.includes('需重新划分片段并重新生成提示词'))return null;
  const breakdown=Object.fromEntries(breakdownFields.map(key=>[key,value.breakdown[key]]));
  return {...base,naturalSeconds,capacityStatus,recommendedSeconds,needsResegment,breakdown,reason};
 }
 
 function ownEstimate(value){
  if(!value||!Object.hasOwn(value,'durationEstimate'))return null;
- return validatedDurationEstimate(value.durationEstimate)||{version:estimateVersion,status:'pending',maxDurationSeconds:limitFor(value.durationEstimate?.maxDurationSeconds??value.maxDurationSeconds),error:{code:'INVALID_SAVED_ESTIMATE',message:'已保存的估时资料不完整，请重新估时。'}};
+ return validatedDurationEstimate(value.durationEstimate)||{version:estimateVersion,status:'pending',maxDurationSeconds:normalizeVideoDurationLimit(value.durationEstimate?.maxDurationSeconds??value.maxDurationSeconds),error:{code:'INVALID_SAVED_ESTIMATE',message:'已保存的估时资料不完整，请重新估时。'}};
 }
 
 function recommendedPromptDuration(value){

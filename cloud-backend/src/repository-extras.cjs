@@ -2,6 +2,7 @@ const {COLLAB_MEMBER}=require('../shared/collab-access.cjs');
 const {preserveStoryboardWorkspaces}=require('../shared/storyboard-workspaces.cjs');
 const {threeWayMerge}=require('./three-way-merge.cjs');
 const {mergeDirectorEpisodes,patchShot}=require('./storyboard-merge.cjs');
+const {supportsStoryboardDuration,assertDurationSnapshotWrite,safeDurationSnapshotRefresh}=require('./storyboard-duration-compatibility.cjs');
 const {composeDirectorScript, episodeNumber, numberedEpisodes, publicGenre, collabGenre, editableCollab, ensureCollabDomain}=require('./collab-episodes.cjs');
 const {isDeepStrictEqual}=require('node:util');
 const {applyEpisodeIdentityChange,composeEpisodeIdentityScript,filterRemovedDirectorEpisodes}=require('./episode-identity-repair.cjs');
@@ -232,7 +233,9 @@ function extendRepository(pool) {
         await client.query("set local statement_timeout='6s'");
         const row=await lockAuthorizedProject(client,pid,uid);
         if(!editableCollab(row)){await client.query('ROLLBACK');return null;}
-        const episodes=patchShot(row.episodes,payload);
+        const episodes=patchShot(row.episodes,payload,{protectLegacyDuration:!supportsStoryboardDuration(payload)});
+        // Explicit deletion already carries its own concurrency baseline.
+        if(payload.operation!=='delete')assertDurationSnapshotWrite(row.episodes,episodes,payload);
         const saved=(await client.query('update collab_projects set episodes=$2,updated_at=now() where id=$1 returning *',[pid,JSON.stringify(episodes)])).rows[0];
         await client.query('COMMIT');return saved;
       }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
@@ -252,6 +255,9 @@ function extendRepository(pool) {
           numberedEpisodes(row.episodes);numberedEpisodes(director.episodes);
           const incoming=filterRemovedDirectorEpisodes(row.episodes||[],director.episodes||[]);
           episodes=mergeDirectorEpisodes(row.episodes,incoming);numberedEpisodes(episodes);
+          // Reading the project may reconcile a linked source. Keep the stored
+          // snapshot readable when that source predates a protected estimate.
+          if(!safeDurationSnapshotRefresh(row.episodes,episodes))return {row};
           script=(row.episodes||[]).some(ep=>ep.episodeIdentityHistory?.length)
             ?composeEpisodeIdentityScript(episodes):composeDirectorScript(director.script,row.episodes,incoming);
         } catch (error) {
@@ -280,7 +286,7 @@ function extendRepository(pool) {
         throw error;
       } finally {client.release();}
     },
-    async syncDirectorSnapshot(pid,fields,uid) {
+    async syncDirectorSnapshot(pid,fields,uid,protocol) {
       const client=await pool.connect();
       try{await client.query('BEGIN');
         const locked=await lockAuthorizedProject(client,pid,uid,['producer']);
@@ -292,6 +298,7 @@ function extendRepository(pool) {
         if(!row){await client.query('ROLLBACK');return null;}
         const incoming=filterRemovedDirectorEpisodes(row.episodes||[],fields.episodes);
         const episodes=mergeDirectorEpisodes(row.episodes,incoming);numberedEpisodes(episodes);
+        assertDurationSnapshotWrite(row.episodes,episodes,protocol);
         const script=(row.episodes||[]).some(ep=>ep.episodeIdentityHistory?.length)?composeEpisodeIdentityScript(episodes)
           :fields.script===undefined?row.script:composeDirectorScript(fields.script,row.episodes,incoming);
         const saved=(await client.query('update collab_projects set episodes=$2,script=$3,updated_at=now() where id=$1 returning *',[pid,JSON.stringify(episodes),script])).rows[0];
@@ -316,7 +323,7 @@ function extendRepository(pool) {
         await client.query('COMMIT');return saved;
       }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
     },
-    async updateProjectFields(pid, fields, uid, scope = '') {
+    async updateProjectFields(pid, fields, uid, scope = '', protocol) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
@@ -330,7 +337,13 @@ function extendRepository(pool) {
         for (const [k, v] of Object.entries(fields || {})) {
           if (!keys.includes(k)) continue;
           if(k==='image_composition')validateImageComposition(v);
-          vals.push(k === 'episodes' ? JSON.stringify(preserveStoryboardWorkspaces(row.episodes,v)) : k === 'genre' ? collabGenre(v, row.genre) : v);
+          let value=v;
+          if(k==='episodes'){
+            const episodes=preserveStoryboardWorkspaces(row.episodes,v);
+            assertDurationSnapshotWrite(row.episodes,episodes,protocol);
+            value=JSON.stringify(episodes);
+          }else if(k==='genre')value=collabGenre(v,row.genre);
+          vals.push(value);
           cols.push(k + '=$' + vals.length);
         }
         if (!cols.length) {await client.query('COMMIT'); return row;}

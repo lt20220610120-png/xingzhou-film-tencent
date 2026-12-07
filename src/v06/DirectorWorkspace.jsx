@@ -47,12 +47,12 @@ import { DirectorQuickControls, DirectorQuickProgress } from './DirectorQuickCon
 import { DEFAULT_DIRECTOR_PACE, normalizeDirectorPace } from '../../core/directorDurationPolicy.js';
 import {normalizeVideoDurationLimit} from '../../core/videoDurationEstimator.js';
 import {DurationEstimateBadge} from './DurationEstimateBadge.jsx';
-import { directorSceneCalibration } from '../../core/directorSceneBudget.js';
+import { directorBatchCalibration, directorSceneCalibration } from '../../core/directorSceneBudget.js';
 import { DirectorBatchPanel } from './DirectorBatchPanel.jsx';
 import { buildSceneSourceTape, renderNumberedScene } from '../../core/directorSegmentation.js';
 import { isQuickRunActive } from '../../core/directorQuickGeneration.js';
 import { reconcileDirectorEpisodes } from '../../core/directorEpisodeReconcile.js';
-import { directorSettingsHash,publicModelConfiguration,sha256Text } from '../../core/directorQuickStore.js';
+import { directorSceneInput,directorSettingsHash,publicModelConfiguration,sha256Text } from '../../core/directorQuickStore.js';
 import {reconcileDirectorMasterDraft,refreshDirectorCollaboration} from '../../core/directorCollaborationRefresh.js';
 import {registerEditor,flushEditing,queueDraft,readQueuedDraft} from '../editing.js';
 import {DirectorVersions} from './DirectorVersions.jsx';
@@ -383,13 +383,24 @@ function EpisodeDirector({ project, episode, episodeNumber, state, setState, api
     return directorSceneCalibration(buildSceneSourceTape(currentSceneContent),quickSettings);
   },[currentSceneContent,quickSettings.segmentationMode,quickSettings.pace,quickSettings.maxDurationSeconds]);
   const [appliedCalibrationJson,setAppliedCalibrationJson]=useRememberedState(`xz-director-calibration:${accountId}:${project.id}`,'null');
-  let appliedCalibration=null;
-  try{appliedCalibration=JSON.parse(appliedCalibrationJson);}catch{}
+  const appliedCalibration=React.useMemo(()=>{
+    let saved;
+    try{saved=JSON.parse(appliedCalibrationJson);}catch{return null;}
+    if(!saved||saved.unroundedTotalEstimatedSeconds!==undefined)return saved;
+    const referenceEpisode=project.episodes.find(row=>row.id===saved.episodeId);
+    if(!referenceEpisode)return saved;
+    const source=directorSceneInput(project,referenceEpisode,saved.sceneLabel);
+    const reference=directorSceneCalibration(buildSceneSourceTape(source),{pace:saved.pace,maxDurationSeconds:45});
+    if(!reference||reference.legacyTotalEstimatedSeconds!==saved.totalEstimatedSeconds||reference.legacyTimingScale!==saved.timingScale)return saved;
+    const {unroundedTimingScale,unroundedTotalEstimatedSeconds}=reference;
+    return {...saved,unroundedTimingScale,unroundedTotalEstimatedSeconds};
+  },[appliedCalibrationJson,project]);
+  const appliedPreview=directorBatchCalibration(appliedCalibration,quickSettings.maxDurationSeconds);
   const applyCalibration=()=>{
     if(!calibration||!currentScene)return;
-    const {timingScale,totalEstimatedSeconds}=calibration;
+    const {legacyTimingScale:timingScale,legacyTotalEstimatedSeconds:totalEstimatedSeconds,unroundedTimingScale,unroundedTotalEstimatedSeconds}=calibration;
     setAppliedCalibrationJson(JSON.stringify({sceneLabel:currentScene,episodeId:episode.id,episodeTitle:episode.title,
-      pace:quickSettings.pace,timingScale,totalEstimatedSeconds}));
+      pace:quickSettings.pace,timingScale,totalEstimatedSeconds,unroundedTimingScale,unroundedTotalEstimatedSeconds}));
   };
   const [sourceView,setSourceView]=useState('source');
   const manualOutputRevision=(episode.manualSceneReplies||[]).length;
@@ -784,7 +795,7 @@ function EpisodeDirector({ project, episode, episodeNumber, state, setState, api
                     </button>
                   </div>
                 </div>
-                {quickSettings.segmentationMode==='auto'&&<DirectorQuickProgress run={autoRun} sceneText={currentSceneContent} maxDurationSeconds={quickSettings.maxDurationSeconds} pace={quickSettings.pace} calibration={calibration} applied={appliedCalibration?.episodeId===episode.id&&appliedCalibration?.sceneLabel===currentScene&&appliedCalibration?.pace===quickSettings.pace&&appliedCalibration?.timingScale===calibration?.timingScale&&appliedCalibration?.totalEstimatedSeconds===calibration?.totalEstimatedSeconds} onApply={applyCalibration} onStop={()=>quickGeneration.stop(localRun.id).catch(e=>setAutoError(e.message))} onResume={resumeAutoScene} sourceView={sourceView} onSourceViewChange={setSourceView} stale={autoStale} error={autoError||quickGeneration?.restoreError} />}
+                {quickSettings.segmentationMode==='auto'&&<DirectorQuickProgress run={autoRun} sceneText={currentSceneContent} maxDurationSeconds={quickSettings.maxDurationSeconds} pace={quickSettings.pace} calibration={calibration} applied={appliedCalibration?.episodeId===episode.id&&appliedCalibration?.sceneLabel===currentScene&&appliedCalibration?.pace===quickSettings.pace&&appliedPreview?.timingScale===calibration?.timingScale&&appliedPreview?.totalEstimatedSeconds===calibration?.totalEstimatedSeconds} onApply={applyCalibration} onStop={()=>quickGeneration.stop(localRun.id).catch(e=>setAutoError(e.message))} onResume={resumeAutoScene} sourceView={sourceView} onSourceViewChange={setSourceView} stale={autoStale} error={autoError||quickGeneration?.restoreError} />}
                 {quickSettings.segmentationMode==='manual'&&manualOutputs.length>0&&<details className="quick-draft-preview quick-manual-replies" key={`${currentScene}:${manualOutputRevision}`}><summary>查看已保存的整场原始回包（{manualOutputs.length} 次）</summary>{manualOutputs.map((reply,index)=><FormattedText key={index} text={reply.output}/>)}</details>}
                 {quickSettings.segmentationMode==='manual'&&manualRun&&<div className="quick-run-status" role="status"><span>本轮 {manualRun.prompts?.length||0}/{manualRun.expectedLabels?.length||0} 条 · {({generating:'生成中',auditing:'Agent逐段复核中',estimating:'精准估时中','ready-to-commit':'保存中',completed:'已完成',paused:'已暂停',failed:'已中断，正文保留','needs-review':'复核需处理',stale:'原文或批次已变化'})[manualRun.phase]||manualRun.phase}</span>{isQuickRunActive(manualRun)?<button onClick={()=>quickGeneration.stopManualScene?.(manualRun.id)}>停止</button>:['paused','failed'].includes(manualRun.phase)?<button onClick={()=>quickGeneration.resumeManualScene?.(manualRun.id).catch(e=>setAutoError(e.message))}>继续未完成部分</button>:null}</div>}
                 {quickSettings.segmentationMode==='manual'&&autoError&&<p role="alert" className="quick-run-warning">{autoError}</p>}

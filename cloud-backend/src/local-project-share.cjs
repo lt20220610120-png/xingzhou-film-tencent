@@ -5,6 +5,7 @@ const { resolveShareDirectorSource } = require('./director-source.cjs');
 const { validateImageComposition } = require('./image-composition.cjs');
 const { sourceProtection } = require('./cloud-recycle.cjs');
 const { isPendingLocalShare } = require('./project-media-policy.cjs');
+const { assertDurationSnapshotWrite, assertBindingDurationWrite } = require('./storyboard-duration-compatibility.cjs');
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const ROLES = new Set(['producer', 'artist', 'collaborator', 'artist_collaborator']);
@@ -447,6 +448,9 @@ function createLocalShareRepository(pool) {
         if (pending && !sameRequest(pending, requestId, target, invited)) fail(409, '已有其他邀请准备，请重新核对协作者');
 
         const next = validateSnapshot(payload, projectId);
+        assertDurationSnapshotWrite(project.episodes,next.project.episodes,payload);
+        const binding=project.analysis_progress?._sharedPromptBinding;
+        assertBindingDurationWrite(binding,(next.project.analysis_progress??project.analysis_progress)?._sharedPromptBinding,payload);
         let directorId = project.director_project_id || '';
         let markers = String(project.genre || '').replace(PENDING, '');
         if (pending) {

@@ -90,13 +90,46 @@ const semanticErrorMessages={EMPTY_INPUT:'这个片段缺少可评估的发声�
   DUPLICATE_SEGMENT_ID:'模型重复返回了这个片段的编号。',MISSING_SPOKEN_CONTENT:'缺少这段实际要念的对白或朗读原文。',
   SOURCE_CONFLICT:'剧本和提示词在这一段的发声内容上有冲突。'};
 
-function readSemanticResponse(raw,ids,limit){
+// Explicit truncation can leave full result objects before the incomplete row.
+function completeTruncatedRows(raw) {
+ if(typeof raw!=='string'||raw.length>1024*1024)return [];
+ const header=/^\s*(?:```(?:json)?[ \t]*\r?\n[ \t]*)?\{\s*"results"\s*:\s*\[/i.exec(raw);
+ if(!header)return [];
+ const results=[];
+ let start=header[0].length;
+ while(start<raw.length){
+  while(/\s/.test(raw[start]||''))start++;
+  if(raw[start]!=='{')break;
+  let depth=0,inString=false,escaped=false,end=start;
+  for(;end<raw.length;end++){
+   const ch=raw[end];
+   if(inString){
+    if(escaped)escaped=false;
+    else if(ch==='\\')escaped=true;
+    else if(ch==='"')inString=false;
+   }else if(ch==='"')inString=true;
+   else if(ch==='{'||ch==='[')depth++;
+   else if((ch==='}'||ch===']')&&--depth===0)break;
+  }
+  if(depth!==0||end>=raw.length)break;
+  try{results.push(JSON.parse(raw.slice(start,end+1)));}catch{break;}
+  start=end+1;
+  while(/\s/.test(raw[start]||''))start++;
+  if(raw[start++]!==',')break;
+ }
+ return results;
+}
+
+function readSemanticResponse(raw,ids,limit,{truncated=false}={}){
  const allPending=(code,message)=>({rows:new Map(ids.map(id=>[id,pendingDurationEstimate(limit,code,message)])),retry:false});
- if(raw==null||typeof raw==='string'&&!raw.trim())return allPending('EMPTY_RESPONSE','估时模型没有返回正文。');
- if(typeof raw!=='string'||raw.length>1024*1024)return allPending('INVALID_RESPONSE','估时模型返回的内容格式或长度无法读取。');
  let doc;
- try{doc=JSON.parse(jsonBody(raw));}
- catch{return allPending('INVALID_RESPONSE','估时模型返回的内容无法读成 JSON。');}
+ if(truncated)doc={results:completeTruncatedRows(raw)};
+ else {
+  if(raw==null||typeof raw==='string'&&!raw.trim())return allPending('EMPTY_RESPONSE','估时模型没有返回正文。');
+  if(typeof raw!=='string'||raw.length>1024*1024)return allPending('INVALID_RESPONSE','估时模型返回的内容格式或长度无法读取。');
+  try{doc=JSON.parse(jsonBody(raw));}
+  catch{return allPending('INVALID_RESPONSE','估时模型返回的内容无法读成 JSON。');}
+ }
  if(!Array.isArray(doc?.results)&&!Array.isArray(doc?.errors))return allPending('INVALID_RESPONSE','估时模型未返回片段拆解。');
  const rows=new Map(),wanted=new Set(ids);
  const add=(row,failed)=>{
@@ -113,8 +146,8 @@ function readSemanticResponse(raw,ids,limit){
  };
  if(Array.isArray(doc.results))for(const row of doc.results)add(row,false);
  if(Array.isArray(doc.errors))for(const row of doc.errors)add(row,true);
- for(const id of ids)if(!rows.has(id))rows.set(id,pendingDurationEstimate(limit,'MISSING_SEGMENT','模型漏掉了这个片段。'));
- return {rows,retry:true};
+ for(const id of ids)if(!rows.has(id))rows.set(id,truncated?pendingDurationEstimate(limit,'OUTPUT_TRUNCATED','估时回包截断，此片段可补估。'):pendingDurationEstimate(limit,'MISSING_SEGMENT','模型漏掉了这个片段。'));
+ return {rows,retry:!truncated};
 }
 
 function requestIssue(error,timedOut){
@@ -146,10 +179,14 @@ async function requestSemanticClips(segments,limit,request,signal,timeoutMs){
   const timer=setTimeout(()=>deadline.abort(new DOMException('估时超时','TimeoutError')),timeoutMs);
   let raw;
   try {
-    raw=await Promise.race([aborted,Promise.resolve().then(()=>request({messages,maxOutputTokens:Math.min(32768,1024+ids.length*1536),signal:requestSignal}))]);
+    const inputSize=segments.reduce((size,row)=>size+row.prompt.length+(typeof row.script==='string'?row.script.length:0),0);
+    const extraTokens=Math.ceil(Math.max(0,inputSize-ids.length*1000)/2);
+    const maxOutputTokens=Math.min(32768,1024+ids.length*1536+extraTokens);
+    raw=await Promise.race([aborted,Promise.resolve().then(()=>request({messages,maxOutputTokens,signal:requestSignal}))]);
   } catch(error) {
     signal?.throwIfAborted();
     const [code,message]=requestIssue(error,deadline.signal.aborted);
+    if(code==='OUTPUT_TRUNCATED')return readSemanticResponse(error.partialText,ids,limit,{truncated:true});
     return {rows:new Map(ids.map(id=>[id,pendingDurationEstimate(limit,code,message)])),retry:false};
   } finally {
     clearTimeout(timer);
@@ -173,14 +210,19 @@ export async function estimateVideoDurations({segments,maxDurationSeconds,reques
  };
  signal?.throwIfAborted();
  await publish('requesting');
- const first=await requestSemanticClips(segments,limit,request,signal,timeoutMs);
- const retry=first.retry?segments.filter(row=>first.rows.get(row.id).status!=='estimated'):[];
- await save(new Map(segments.filter(row=>!first.retry||first.rows.get(row.id).status==='estimated').map(({id})=>[id,first.rows.get(id)])));
- for(const row of retry){
-  signal?.throwIfAborted();
-  await publish('retrying',row.id);
-  const {rows}=await requestSemanticClips([row],limit,request,signal,timeoutMs);
-  await save(rows);
+ const clipsPerRequest=7;
+ for(let offset=0;offset<segments.length;offset+=clipsPerRequest){
+  if(offset>0)await publish('requesting');
+  const batch=segments.slice(offset,offset+clipsPerRequest);
+  const first=await requestSemanticClips(batch,limit,request,signal,timeoutMs);
+  const retry=first.retry?batch.filter(row=>first.rows.get(row.id).status!=='estimated'):[];
+  await save(new Map(batch.filter(row=>!first.retry||first.rows.get(row.id).status==='estimated').map(({id})=>[id,first.rows.get(id)])));
+  for(const row of retry){
+   signal?.throwIfAborted();
+   await publish('retrying',row.id);
+   const {rows}=await requestSemanticClips([row],limit,request,signal,timeoutMs);
+   await save(rows);
+  }
  }
  signal?.throwIfAborted();
  await publish('complete');

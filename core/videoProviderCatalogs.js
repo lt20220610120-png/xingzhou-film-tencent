@@ -1,4 +1,4 @@
-import {normalizeCapabilities} from './modelCapabilities.js';
+import {isHappywanModelName,normalizeCapabilities} from './modelCapabilities.js';
 import {autodlCapabilities} from './autodlVideo.js';
 
 export const VIDEO_PROVIDER_PRESETS={
@@ -60,6 +60,7 @@ export function providerModelKind(provider,item,purpose=''){
  if(modalities.length){if(modalities.some(x=>x.includes('video')))return 'video';if(modalities.some(x=>x.includes('image')))return 'image';if(modalities.some(x=>/audio|speech/.test(x)))return 'audio';if(modalities.some(x=>/text|chat/.test(x)))return 'chat';}
  if(provider==='niney'&&knownNineyIds.has(id))return 'video';
  if(nonVideoPattern.test(id))return /image/i.test(id)?'image':/audio|tts|speech|whisper/i.test(id)?'audio':'chat';
+ if(purpose==='video'&&isHappywanModelName(id))return 'video';
  // Mixed directories need positive video evidence. Untyped models remain
  // available through explicit import or manual ID entry, without paid probing.
  if((provider==='maxforai'||provider==='niney')&&purpose==='video'&&videoPattern.test(id))return 'video';

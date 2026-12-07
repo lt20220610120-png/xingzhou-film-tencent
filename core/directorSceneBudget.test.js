@@ -4,6 +4,38 @@ import { buildSceneSourceTape } from './directorSegmentation.js';
 import { parseDirectorDialogues } from './directorDialogue.js';
 import { buildEditorialSceneFacts, createSceneDurationBudget, directorSceneCalibration, planEditorialScene, validateEditorialPlan, estimateSpokenPerformance } from './directorSceneBudget.js';
 
+test('45-second calibrated and model plans use the exact whole-scene duration before counting clips', () => {
+  for (const [tail, extra, total, count] of [[5.01, 0, 45.01, 1], [10, 0, 50, 1], [10.01, 0, 50.01, 2], [10.001,0,50.001,2], [15, 40, 95, 3]]) {
+    const actions = [20, 20, tail, ...(extra ? [20, 20] : [])];
+    const tape = buildSceneSourceTape(actions.map(seconds => `△ 她等待 ${seconds} 秒。`).join('\n'));
+    const calibration = directorSceneCalibration(tape, { pace: 100, maxDurationSeconds: 45 });
+    assert.equal(calibration.targetCount, count);
+    for (const options of [{ timingScale: calibration.timingScale }, { assessment: { estimatedSceneSeconds: total } }]) {
+      const plan = planEditorialScene({ tape, maxDurationSeconds: 45, ...options });
+      assert.equal(plan.editorialBudget.totalEstimatedSeconds, total);
+      assert.equal(plan.editorialBudget.targetCount, count);
+      assert.equal(plan.segments.length, count);
+      assert.equal(plan.segments.map(clip => tape.sourceText.slice(clip.sourceStart, clip.sourceEnd)).join(''), tape.sourceText);
+      assert.ok(validateEditorialPlan(JSON.parse(JSON.stringify(plan)), tape, 45));
+      if (count === 1) {
+        const clip = plan.segments[0];
+        assert.equal(clip.recommendedDurationSeconds, 45);
+        assert.equal(clip.durationCompression.naturalEstimatedSeconds, total);
+        assert.equal(clip.durationCompression.paceFactor, Math.round(total / 45 * 10000) / 10000);
+      }
+    }
+  }
+});
+
+test('an overloaded first draft can require multiple clips even when its 45-second plan predicted one', () => {
+  const tape = buildSceneSourceTape('△ 她等待 24 秒。\n△ 他停顿 24 秒。');
+  const first = planEditorialScene({ tape, maxDurationSeconds: 45, timingScale: 1 });
+  assert.equal(first.segments[0].durationCompression?.naturalEstimatedSeconds, 48);
+  const replacement = planEditorialScene({ tape, maxDurationSeconds: 45, timingScale: 1, minimumSegments: 2 });
+  assert.equal(replacement.segments.length, 2);
+  assert.equal(replacement.segments.some(clip => clip.durationCompression), false);
+});
+
 test('a calibrated reference near 45 seconds controls the budget of larger scenes before cut selection',()=>{
   const line='甲：这件事情没你想的那么简单，我们现在必须马上赶过去处理清楚！';
   const tape=n=>buildSceneSourceTape(Array(n).fill(line).join('\n'));

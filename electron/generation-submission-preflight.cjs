@@ -14,6 +14,16 @@ async function prepareGenerationSubmission(value, {
       request = await validatePromptBinding(request);
     }
     if (signal?.aborted) throw Error('登录状态已变化，未提交生成');
+    if (request.kind === 'video' && request.duration != null) {
+      const {DURATION_REQUIRING_DECLARATION,supportsVideoDuration,videoDurationPolicy} = await import('../core/modelCapabilities.js');
+      const seconds = Number(request.duration);
+      const policy = videoDurationPolicy(request.modelCapabilities, request.resolution);
+      if (!supportsVideoDuration(seconds, policy)) throw Error('所选视频型号不支持此时长');
+      if (!request.storyboardEdit && seconds >= DURATION_REQUIRING_DECLARATION && resolveDurationPolicy) {
+        const current = await resolveDurationPolicy(request, {});
+        if (!supportsVideoDuration(seconds, current)) throw Error('当前视频型号不支持此时长，请刷新核对');
+      }
+    }
     const {selectAudioReferences, assertMinimumReferenceImages} = await import('../core/audioReferenceSelection.js');
     let input = await renewImageReferences(request.kind === 'video' && !request.storyboardEdit
       ? selectAudioReferences(request, request.modelCapabilities || {}) : request);

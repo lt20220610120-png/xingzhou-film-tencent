@@ -9,6 +9,7 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const {applySettings,settingsFor,generationDefaults}=require('./storyboard-settings.cjs');
 const {recommendedStoryboardTiming,promptTimingMetadata,validatedDurationEstimate,markStoryboardTimingStale}=require('./prompt-duration.cjs');
 const {sameStoryboardTimingText}=require('../shared/storyboard-timing.cjs');
+const {assertDurationEstimateWrite}=require('./storyboard-duration-compatibility.cjs');
 
 function restoreShotTiming(shot,sources){
  const timing=recommendedStoryboardTiming(null,shot,sources);
@@ -106,17 +107,17 @@ function mergeDirectorEpisodes(current=[],incoming=[]) {
  }
  return merged;
 }
-function patchShot(episodes,payload) {
+function patchShot(episodes,payload,{protectLegacyDuration=false}={}) {
  const version=workspaceForPayload(payload);
  const original=normalizeStoryboardEpisodes(episodes).map(migrateStoryboardWorkspaces);
  if(version===originalStoryboardVersion){
-  if(!payload.workspaceVersionId)return patchShotInWorkspace(original,payload,version);
+  if(!payload.workspaceVersionId)return patchShotInWorkspace(original,payload,version,protectLegacyDuration);
   const legacy=original.map(ep=>storyboardWorkspaceEpisode(ep,version));
-  const next=patchShotInWorkspace(legacy,payload,version);
+  const next=patchShotInWorkspace(legacy,payload,version,protectLegacyDuration);
   return next.map((result,index)=>({...result,prompts:original[index].prompts}));
  }
  const views=original.map(ep=>storyboardWorkspaceEpisode(ep,version));
- const next=patchShotInWorkspace(views,{...payload,...(isPublication(payload)||payload.operation==='settings'?{}:{editPolicy:'direct'})},version);
+ const next=patchShotInWorkspace(views,{...payload,...(isPublication(payload)||payload.operation==='settings'?{}:{editPolicy:'direct'})},version,protectLegacyDuration);
  return original.map((ep,index)=>{
   const view=views[index],result=next[index];
   if(storyboardWorkspaceFields.every(field=>isDeepStrictEqual(view[field],result[field])))return ep;
@@ -125,9 +126,9 @@ function patchShot(episodes,payload) {
  });
 }
 
-function patchShotInWorkspace(episodes,payload,version) {
+function patchShotInWorkspace(episodes,payload,version,protectLegacyDuration) {
  const next=structuredClone(episodes);
- if(payload.operation==='settings')return applySettings(next,payload);
+ if(payload.operation==='settings')return applySettings(next,payload,{protectLegacyDuration});
  const ep=next.find(e=>isPublication(payload)?episodeNumber(e)===Number(payload.episodeNumber):e.id===String(payload.episodeId));
  if(!ep)throw Object.assign(new Error('分集已变更，请刷新后重试'),{status:409});
  if(isPublication(payload)){
@@ -145,7 +146,7 @@ function patchShotInWorkspace(episodes,payload,version) {
     ['bindingCompiledPrompt','bindingExpectedReferences','bindingAssetIds'].every(key=>equal(shot.generationConfig?.[key]??null,prompt.generationConfig?.[key]??null));
    const retained=current.filter(shot=>shot.manual||shot.edited_at||!prompts.some(prompt=>matching(shot,prompt)&&!sameBinding(shot,prompt)));
    const incoming=prompts.filter(prompt=>!retained.some(shot=>matching(shot,prompt)));
-   const merged=incoming.length?patchShotInWorkspace(next,{...payload,operation:'publish',sceneIds:[...new Set(incoming.map(p=>p.label.split('-').slice(0,2).join('-')))],prompts:incoming},version):next;
+   const merged=incoming.length?patchShotInWorkspace(next,{...payload,operation:'publish',sceneIds:[...new Set(incoming.map(p=>p.label.split('-').slice(0,2).join('-')))],prompts:incoming},version,protectLegacyDuration):next;
    const target=merged.find(e=>episodeNumber(e)===Number(payload.episodeNumber));
    const updated=(target.storyboardPrompts||[]).filter(shot=>incoming.some(prompt=>matching(shot,prompt)));
    target.storyboardPrompts=[...retained,...updated].sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
@@ -209,6 +210,10 @@ function patchShotInWorkspace(episodes,payload,version) {
   const updates=payload.updates||{},previousContent=shot.content,previousConfig=shot.generationConfig,hasEstimate=Object.hasOwn(updates,'durationEstimate');
   let estimate;
   if(hasEstimate){
+   if(protectLegacyDuration){
+    assertDurationEstimateWrite(shot.durationEstimate,updates.durationEstimate);
+    assertDurationEstimateWrite(recommendedStoryboardTiming(null,shot,separate?sourceWork.prompts:undefined)?.durationEstimate,updates.durationEstimate);
+   }
    estimate=validatedDurationEstimate(updates.durationEstimate);
    if(payload.editPolicy!=='direct'||!estimate||estimate.status==='needs-review'||(Object.hasOwn(updates,'content')&&(typeof updates.content!=='string'||!updates.content.trim())))throw Object.assign(Error('估时结果无效，请再次核对'),{status:400});
    if(!isDeepStrictEqual(shot.durationEstimate??null,payload.base?.durationEstimate??null)||shot.content!==payload.base?.content){

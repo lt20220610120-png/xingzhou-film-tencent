@@ -23,11 +23,20 @@ exports.verify = async (exe,version,dependencies={}) => {
   assert.deepEqual(Object.keys(durationSkill).sort(),Object.keys(durationHashes));
   const {createHash}=require('node:crypto');
   for(const [name,digest] of Object.entries(durationHashes))assert.equal(createHash('sha256').update(durationSkill[name],'utf8').digest('hex'),digest,`Exact upstream Skill document: ${name}`);
+  if(require('../electron/update-trust.cjs').newerVersion(version,'2.8.236')){
+    const appDurationGuide=asar.extractFile(archive,path.join('core','videoDurationEstimatorApp.md')).toString('utf8');
+    const capacities=JSON.parse(asar.extractFile(archive,path.join('cloud-backend','shared','video-duration-capacities.json')));
+    assert.deepEqual(capacities,{'15':18,'30':35,'45':50});
+    for(const [limit,edge] of Object.entries(capacities)){
+      assert.ok(appDurationGuide.includes(`| ${limit} | ≤${limit} | ${Number(limit)+1}–${edge} | ≥${edge+1} |`),`App duration guide: ${limit}`);
+    }
+  }
   assert.ok(!entries.some(name=>/videoDurationEstimatorSkillV2\.json|duration_math\.py|experiment-cases\.json|long-round-dialogue-case\.json/i.test(name)),'Retired rules, calibration cases and Python helpers must stay out of the installer');
   assert.deepEqual(fs.readdirSync(path.join(path.dirname(exe),'locales')).sort(),['en-US.pak','zh-CN.pak','zh-TW.pak']);
   assert.ok(!entries.some(name=>/(?:^|[\\/])(?:coverage|tests?|__tests__|fixtures|__fixtures__|\.nyc_output|\.playwright-mcp)(?:$|[\\/])|\.(?:map|pdb|log)$/i.test(name)),'Development-only files must stay out of the installer');
   assert.ok(!entries.some(name=>/\.(?:test|spec|fixtures)\.(?:c?js|mjs|tsx?|json)$|(?:^|[\\/])builtin-skills[\\/]|(?:^|[\\/])world-simulation[\\/](?:README|RESEARCH)\.md$|(?:^|[\\/])\.env(?:\.|$)|\.local\.(?:js|cjs|mjs|json)$/i.test(name)),'Fixtures, source copies of embedded skills and local overrides must stay out of the installer');
   const requiredProjectModules=['storyboard-merge','storyboard-settings','storyboard-identity','prompt-duration','collab-episodes','project-media-policy','director-source','episode-identity-repair','image-composition','reference-upload-delete','art-review-repository','analysis-publication','prompt-binding'];
+  if(require('../electron/update-trust.cjs').newerVersion(version,'2.8.236'))requiredProjectModules.push('storyboard-duration-compatibility');
   for(const name of requiredProjectModules){
     const relative=path.join('cloud-backend','src',name+'.cjs');
     assert.ok(entries.some(entry=>entry.replace(/^[\\/]/,'').replaceAll('\\','/')===relative.replaceAll('\\','/')),`Packaged project module missing: ${name}`);

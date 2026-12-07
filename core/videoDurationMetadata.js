@@ -1,19 +1,24 @@
-export const VIDEO_DURATION_ESTIMATOR_VERSION = '3.0.0';
-const supportedEstimateVersions = new Set(['2.0.0', VIDEO_DURATION_ESTIMATOR_VERSION]);
-export const RESEGMENT_DURATION_REASON = '需重新划分片段并重新生成提示词';
-export const validVideoDurationLimit = value => value === 15 || value === 30;
+import maximumNaturalSeconds from '../cloud-backend/shared/video-duration-capacities.json' with {type:'json'};
+export const VIDEO_DURATION_LIMITS = Object.freeze(Object.keys(maximumNaturalSeconds).map(Number));
+
+export const validVideoDurationLimit = value => VIDEO_DURATION_LIMITS.includes(value);
+export const maxNaturalDurationForLimit = limit => maximumNaturalSeconds[limit];
 
 export function normalizeVideoDurationLimit(value) {
   const seconds = Number(value);
+  if (seconds === 45) return 45;
   return Number.isFinite(seconds) && seconds > 0 && seconds <= 15 ? 15 : 30;
 }
 
 export function durationCapacity(naturalSeconds, limit) {
   if (naturalSeconds <= limit) return {capacityStatus:'正常',recommendedSeconds:naturalSeconds,needsResegment:false};
-  if (naturalSeconds <= (limit===15?18:35)) return {capacityStatus:'略偏紧',recommendedSeconds:limit,needsResegment:false};
+  if (naturalSeconds <= maxNaturalDurationForLimit(limit)) return {capacityStatus:'略偏紧',recommendedSeconds:limit,needsResegment:false};
   return {capacityStatus:'超载需重分',recommendedSeconds:naturalSeconds,needsResegment:true};
 }
 
+export const VIDEO_DURATION_ESTIMATOR_VERSION = '3.0.0';
+const supportedEstimateVersions = new Set(['2.0.0', VIDEO_DURATION_ESTIMATOR_VERSION]);
+export const RESEGMENT_DURATION_REASON = '需重新划分片段并重新生成提示词';
 const durationCents = value => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 86400) return null;
   const cents = Math.round(value * 100);

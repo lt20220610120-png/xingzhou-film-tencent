@@ -19,6 +19,7 @@ const {app,BrowserWindow,ipcMain}=require('electron');
 const {setTimeout:pause}=require('node:timers/promises');
 const {patchShot}=require('../cloud-backend/src/storyboard-merge.cjs');
 const {createStoryboardBatchHost}=require('../electron/storyboard-batch-host.cjs');
+const {prepareGenerationSubmission}=require('../electron/generation-submission-preflight.cjs');
 const {requestChat}=require('../electron/ai-service.cjs');
 
 const root=path.resolve(__dirname,'..'),page='scripts/fixtures/storyboard-duration203.html';
@@ -33,6 +34,10 @@ const state={activeVideoApiId:'discrete',activeApiId:'text',apiProfiles:[{id:'te
  {id:'discrete',name:'离散测试模型',kind:'video',model:'discrete-model',endpoint:'https://fixture.invalid/v1',apiKey:'fixture-only',capabilities:{ratios:['16:9'],resolutions:['720p'],durations:[5,10,15,20,30]}},
  {id:'continuous',name:'连续测试模型',kind:'video',model:'continuous-model',endpoint:'https://fixture.invalid/v1',apiKey:'fixture-only',capabilities:{ratios:['16:9','9:16'],resolutions:['720p','1080p'],durationRange:{min:4,max:30}}},
  {id:'restricted',name:'短时测试模型',kind:'video',model:'restricted-model',endpoint:'https://fixture.invalid/v1',apiKey:'fixture-only',capabilities:{ratios:['9:16'],resolutions:['1080p'],durations:[5,15]}},
+ {id:'sparse-long',name:'离散长时测试模型',kind:'video',model:'sparse-long-model',endpoint:'https://fixture.invalid/v1',apiKey:'fixture-only',capabilities:{ratios:['16:9'],resolutions:['720p'],durations:[30,60]}},
+ {id:'continuous-long',name:'连续长时测试模型',kind:'video',model:'happywan',endpoint:'https://fixture.invalid/v1',apiKey:'fixture-only',capabilities:{
+  ratios:['16:9'],resolutions:['720p','1080p'],durationRange:{min:1,max:60},durationByResolution:{'1080p':{max:30}},
+ }},
 ]};
 const estimate=(seconds,cap=30,overload=false)=>({version:'2.0.0',status:'estimated',maxDurationSeconds:cap,naturalSeconds:seconds,recommendedSeconds:seconds,capacityStatus:overload?'超载需重分':'正常',needsResegment:overload,breakdown:{speechSeconds:seconds-2,nonparallelActionSeconds:1,pauseBufferSeconds:0.9},reason:overload?'对白和动作无法在上限内演完，需重新划分片段并重新生成提示词。':'对白与动作按先后估算。'});
 const init=()=>({id:'p',myRole:'producer',storageMode:'local',episodes:[{id:'ep',title:'第一集',episodeNumber:1,content:'1-1 客厅 日 内\n她走进来。',storyboardPrompts:[11,14,null].map((seconds,index)=>({
@@ -46,6 +51,11 @@ const policyProject=()=>{
  shots[1].durationEstimate=estimate(19,15,true);
  return project;
 };
+const longProject=()=>{
+ const project=init();
+ project.episodes[0].storyboardPrompts.forEach((shot,index)=>{shot.durationEstimate=estimate([18,44,45][index],45);});
+ return project;
+};
 const widths=[1280,1600,1920];
 
 app.whenReady().then(async()=>{
@@ -56,22 +66,25 @@ app.whenReady().then(async()=>{
   await server.listen();const local=server.resolvedUrls.local[0];
   const preload=path.join(scratch,'preload.cjs');
   fs.writeFileSync(preload,`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('storyboardDurationFixture',Object.fromEntries(['bootstrap','project','patch','estimate','submit','start','list'].map(name=>[name,p=>ipcRenderer.invoke('timing-'+name,p)])));`);
-  const {validateStoryboardSubmission}=await import('../core/storyboardPublication.js');
   const {storyboardDurationPolicy}=await import('../core/storyboardTiming.js');
-  let project,host,sent,singles,textAttempts,policyScenario=false,iteration=0;
+  let project,host,sent,singles,textAttempts,scenario,iteration=0;
   const save=p=>{project={...project,episodes:patchShot(project.episodes,p)};return project;};
+  const prepare=value=>prepareGenerationSubmission(value,{
+   getProject:async()=>project,getAccountId:()=>accountId,renewImageReferences:async input=>input,
+   resolveDurationPolicy:input=>{
+    const {capabilities}=state.mediaProfiles.find(profile=>profile.id===input.profileId);
+    return storyboardDurationPolicy(capabilities,capabilities,input.resolution);
+   },
+  });
   ipcMain.handle('timing-bootstrap',()=>{
-   project=policyScenario?policyProject():init();sent=[];singles=[];textAttempts=[];
-   host=createStoryboardBatchHost({directory:path.join(scratch,`run-${++iteration}`),owner:()=>accountId,license:async()=>{},getProject:async()=>project,listMedia:async()=>[],listJobs:()=>[],getState:()=>state,patchShot:async p=>save(p),submit:async input=>{sent.push(input.duration);return {id:`job-${sent.length}`,status:'submitted'};}});
+   project=scenario==='45s'?longProject():scenario==='fixed'?policyProject():init();sent=[];singles=[];textAttempts=[];
+   host=createStoryboardBatchHost({directory:path.join(scratch,`run-${++iteration}`),owner:()=>accountId,license:async()=>{},getProject:async()=>project,listMedia:async()=>[],listJobs:()=>[],getState:()=>state,patchShot:async p=>save(p),submit:async input=>{await prepare(input);sent.push(input.duration);return {id:`job-${sent.length}`,status:'submitted'};}});
    return {project,state};
   });
   ipcMain.handle('timing-project',()=>project);
   ipcMain.handle('timing-patch',(_,p)=>save(p));
   ipcMain.handle('timing-submit',async(_,value)=>{
-   await validateStoryboardSubmission({getProject:async()=>project,value,accountId,resolveDurationPolicy:input=>{
-    const {capabilities}=state.mediaProfiles.find(profile=>profile.id===input.profileId);
-    return storyboardDurationPolicy(capabilities,capabilities,input.resolution);
-   }});
+   await prepare(value);
    singles.push(value.duration);
   });
   ipcMain.handle('timing-start',async(_,p)=>{const batch=await host.start(p);await host.idle();return batch;});
@@ -90,8 +103,8 @@ app.whenReady().then(async()=>{
    }});
    return {ok:true,output};
   });
-  for(const [width,scenario] of widths.flatMap(width=>[[width,false],[width,true]])){
-   policyScenario=scenario;
+  for(const [width,nextScenario] of widths.flatMap(width=>['legacy','fixed','45s'].map(scenario=>[width,scenario]))){
+   scenario=nextScenario;
    const win=new BrowserWindow({width,height:940,show:false,webPreferences:{preload,backgroundThrottling:false}});
    const requests=[];
    win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},({url},done)=>{if(!url.startsWith(local))requests.push(url);done({cancel:!url.startsWith(local)});});
@@ -105,8 +118,42 @@ app.whenReady().then(async()=>{
    try{
     await win.loadURL(local+page);
     await until(()=>{const node=document.querySelector('.collab-episode-card');if(!node)return false;node.click();return true;});
+    if(scenario==='45s'){
+     const rows=()=>project.episodes[0].storyboardPrompts.map(({generationConfig})=>generationConfig.duration);
+     const recommended=()=>button('.storyboard-batch-controls button','按建议时长设置');
+     const chooseProvider=profile=>select('select[aria-label="默认生成接口"]',profile);
+     const disabled=selector=>until(selector=>[...document.querySelectorAll(selector+' button')].some(node=>node.textContent.trim()==='生成视频'&&node.disabled),selector);
+     await mention(card(0),'按模型档位设为 20 秒');
+     await recommended();
+     await mention('.storyboard-timing-notice','2 条当前模型无法容纳');
+     assert.deepEqual(rows(),[20,5,5]);
+     await button(card(0)+' button','生成视频');
+     for(let i=0;i<100&&singles.length<1;i++)await pause(50);
+     assert.deepEqual(singles,[20]);
+     await chooseProvider('sparse-long');
+     await recommended();
+     await mention(card(1),'当前模型不支持建议时长 44 秒');
+     await disabled(card(1));
+     await chooseProvider('continuous-long');
+     await select('select[aria-label="默认分辨率"]','1080p');
+     await recommended();
+     await mention(card(2),'当前模型不支持建议时长 45 秒');
+     await disabled(card(2));
+     assert.equal(project.episodes[0].storyboardPrompts[2].generationConfig.resolution,'1080p');
+     await select('select[aria-label="默认分辨率"]','720p');
+     await recommended();
+     await mention('.storyboard-timing-notice','已按建议设置 3 条');
+     assert.deepEqual(rows(),[18,44,45]);
+     await button(card(2)+' button','生成视频');
+     for(let i=0;i<100&&singles.length<2;i++)await pause(50);
+     assert.deepEqual(singles,[20,45]);
+     await button('.storyboard-batch-controls button','一键生成');await button('.storyboard-batch-confirm button','确认并开始');
+     for(let i=0;i<100&&sent.length<3;i++)await pause(50);
+     assert.deepEqual(sent,[18,44,45]);assert.deepEqual(requests,[]);
+     continue;
+    }
     await mention(card(2),'待估时');
-    if(scenario){
+    if(scenario==='fixed'){
      const disabled=selector=>until(selector=>[...document.querySelectorAll(selector+' button')].some(node=>node.textContent.trim()==='生成视频'&&node.disabled),selector);
      const notices=['待复核','超载需重分','待估时'];
      await editPrompt(0,'进入房间，停一步。');
@@ -170,7 +217,7 @@ app.whenReady().then(async()=>{
     assert.deepEqual(sent,[11,14,4]);assert.deepEqual(requests,[]);
    } finally {await win.webContents.session.clearStorageData();win.destroy();}
   }
-  console.log(JSON.stringify({widths,strictRecommendedStatuses:true,manualAboveEstimateCap:[20,20,20],fixedBatch:[15,15,15],protectedParametersSync:true,unsupportedManualSkipped:true,manualPreservedAndReset:true,legacyV2AndV3EstimatePersisted:true,deepSeekFastTransport:true,missingShotRetriedOnce:true,alignedDiscrete:[15,10,5],continuousBatch:[11,14,4],realPaidCalls:0}));
+  console.log(JSON.stringify({widths,strictRecommendedStatuses:true,manualAboveEstimateCap:[20,20,20],fixedBatch:[15,15,15],protectedParametersSync:true,unsupportedManualSkipped:true,manualPreservedAndReset:true,legacyV2AndV3EstimatePersisted:true,deepSeekFastTransport:true,missingShotRetriedOnce:true,alignedDiscrete:[15,10,5],continuousBatch:[11,14,4],longRecommendations:{initialAligned:20,sparse44Rejected:true,resolution45Rejected:true,single45:45,batch:[18,44,45]},realPaidCalls:0}));
  }catch(error){exit=1;console.error(error);}
  finally{await server?.close();for(const win of BrowserWindow.getAllWindows())win.destroy();app.exit(exit);}
 });

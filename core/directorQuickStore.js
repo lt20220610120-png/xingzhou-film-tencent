@@ -150,11 +150,11 @@ export function commitQuickSceneRun(state,run,{partial=false}={}) {
   const segmentIds=new Set();let end=0;
   for(const [i,segment] of plan.segments.entries()){
     const draft=run.segmentDrafts?.[segment.id];
-    const timingTotal=segment.timing?(()=>{try{return estimateSegmentSeconds(segment.timing);}catch{return NaN;}})():segment.estimatedSeconds;
+    const timingTotal=segment.timing?(()=>{try{return estimateSegmentSeconds(segment.timing);}catch{return NaN;}})():editorial?segment.editorialEstimatedSeconds:segment.estimatedSeconds;
     const compressed=validWholeSceneCompression(segment,{maxDurationSeconds:snapshot.maxDurationSeconds,sourceLength:plan.sourceText.length,segmentCount:plan.segments.length,naturalEstimatedSeconds:timingTotal});
     if(!editorial&&!directorSpeechBoundary({sourceText:plan.sourceText,sourceEnd:segment.sourceEnd,maxDurationSeconds:durationLimit}).ok)return fail(state,'分段计划截断了完整台词，草稿保留，请重新划分');
-    if((segment.durationCompression||segment.naturalEstimatedSeconds!==undefined)&&!compressed)return fail(state,'整场压缩时长标记不符合30秒目标与30～35秒自然估时限制');
-    if(compressed&&!validateDirectorSegmentTiming({sourceText:plan.sourceText,sourceStart:segment.sourceStart,sourceEnd:segment.sourceEnd,timing:segment.timing,maxDurationSeconds:snapshot.maxDurationSeconds,segmentIndex:i+1,wholeSceneCompression:true}).ok)return fail(state,'整场压缩仍须保留全部口播原字和自然估时，不能低报台词时长');
+    if((segment.durationCompression||segment.naturalEstimatedSeconds!==undefined)&&!compressed)return fail(state,'整场压缩标记与目标档位或自然估时不一致');
+    if(compressed&&!editorial&&!validateDirectorSegmentTiming({sourceText:plan.sourceText,sourceStart:segment.sourceStart,sourceEnd:segment.sourceEnd,timing:segment.timing,maxDurationSeconds:snapshot.maxDurationSeconds,segmentIndex:i+1,wholeSceneCompression:true}).ok)return fail(state,'整场压缩仍须保留全部口播原字和自然估时，不能低报台词时长');
     if(!segment.id || segmentIds.has(segment.id) || segment.index!==i+1 || segment.sourceStart!==end || !Number.isInteger(segment.sourceEnd) || segment.sourceEnd<=end || segment.sourceEnd>plan.sourceText.length
       || !(segment.estimatedSeconds>0) || !Number.isFinite(segment.estimatedSeconds) || segment.estimatedSeconds>durationLimit
       || (segment.timing && (!Number.isFinite(timingTotal) || (!compressed && timingTotal!==segment.estimatedSeconds)))

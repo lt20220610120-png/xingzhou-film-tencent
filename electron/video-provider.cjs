@@ -35,9 +35,10 @@ function publicHttpsReference(value){
   return host.includes('.');
  }catch{return false;}
 }
-async function validate(input){const {normalizeCapabilities}=await capabilities;const caps=normalizeCapabilities(input.modelCapabilities||{}),refs=input.references||[];
+async function validate(input){const {normalizeCapabilities,supportsVideoDuration,videoDurationPolicy}=await capabilities;const caps=normalizeCapabilities(input.modelCapabilities||{}),refs=input.references||[];
  if(!input.model?.trim()||!input.prompt?.trim())throw Error('请填写视频模型编号与提示词');if(!Number.isFinite(Number(input.duration))||Number(input.duration)<=0||Number(input.duration)>3600)throw Error('视频时长无效');
- for(const [k,v] of [['durations',Number(input.duration)],['resolutions',input.resolution],['ratios',input.ratio]]){const list=k==='durations'?(caps.durationByResolution?.[input.resolution]||caps.durations):caps[k];if(list?.length&&!list.includes(v))throw Error('所选视频型号不支持此'+({durations:'时长',resolutions:'分辨率',ratios:'比例'}[k]));}
+ if(!supportsVideoDuration(Number(input.duration),videoDurationPolicy(caps,input.resolution)))throw Error('所选视频型号不支持此时长');
+ for(const [key,value,label] of [['resolutions',input.resolution,'分辨率'],['ratios',input.ratio,'比例']])if(caps[key]?.length&&!caps[key].includes(value))throw Error('所选视频型号不支持此'+label);
  for(const [kind,key] of [['image','maxImages'],['video','maxVideos'],['audio','maxAudios']])if(caps[key]!=null&&refs.filter(r=>r.kind===kind).length>caps[key])throw Error('参考素材数量超过模型限制');
  if(refs.filter(r=>r.kind==='image').length<(caps.minImages||0))throw Error('此模型需要更多参考图片');if(caps.maxPrompt&&input.prompt.length>caps.maxPrompt)throw Error('提示词超过模型字符限制');
  if(caps.maxTotalRefs!=null&&refs.length>caps.maxTotalRefs)throw Error('参考素材总数超过模型限制');if(caps.maxVisualRefs!=null&&refs.filter(r=>['image','video'].includes(r.kind)).length>caps.maxVisualRefs)throw Error('图片与视频参考总数超过模型限制');

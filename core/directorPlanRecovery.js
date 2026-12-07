@@ -1,5 +1,5 @@
 import { parseStructuredJson, validateScenePlan } from './directorSegmentation.js';
-import { getDirectorSegmentTimingFacts } from './directorTiming.js';
+import { getDirectorSegmentTimingFacts, recalibrateScenePlanTimings } from './directorTiming.js';
 import { packScenePlan } from './directorPlanPacking.js';
 
 // Accept a complete JSON object surrounded by commentary/fences, never guess
@@ -53,7 +53,9 @@ export function recoverScenePlan({ tape, maxDurationSeconds }) {
     endState: '保留本场原文已经发生的状态变化；不增加后续事件。',
     boundary: 'scene-end', visualNotes: [],
   }] };
-  const packed = packScenePlan(candidate, { tape, maxDurationSeconds });
+  const options = { tape, maxDurationSeconds };
+  const rehearsed = maxDurationSeconds === 45 ? recalibrateScenePlanTimings(candidate, options).candidate : candidate;
+  const packed = packScenePlan(rehearsed, options);
   const result = validateScenePlan(packed.candidate, { tape, maxDurationSeconds, groundedTiming: true });
   return { ...result, candidate: packed.candidate, method: 'source-timing-recovery', estimatedUnknownActions: unknown.length };
 }

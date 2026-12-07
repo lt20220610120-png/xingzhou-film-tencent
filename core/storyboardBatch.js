@@ -15,7 +15,7 @@ import {validateCompiledBinding} from './promptArtBinding.js';
 import {bindReferencePrompt} from './generationReferences.js';
 import {assertMinimumReferenceImages,selectAudioReferences} from './audioReferenceSelection.js';
 import {libtvGenerationParams} from './libtv.js';
-import {savedStoryboardTiming,storyboardDurationMode,storyboardDurationPolicy,storyboardDurationSelection,storyboardTimingForDraft} from './storyboardTiming.js';
+import {savedStoryboardTiming,storyboardDurationFallback,storyboardDurationMode,storyboardDurationPolicy,storyboardDurationSelection,storyboardTimingForDraft} from './storyboardTiming.js';
 export function storyboardBatchItems({project,scope,episodeId,sceneId,settings={},assets=[],media=[],binding,accountId,readDraft=()=>null,skipUnavailable=false}){
  if(!['scene','episode','project'].includes(scope))throw Error('请选择生成范围');
  const top=Object.fromEntries(storyboardSettingKeys.filter(k=>settings[k]!==undefined).map(k=>[k,settings[k]]));
@@ -56,7 +56,7 @@ export async function storyboardGenerationModel({state,value,getLibTVModel}){
  const caps={...videoModelCapabilities(model.id,{}),...model},resolutions=caps.resolutions?.length?caps.resolutions:['固定'];
  const resolution=model.resolutions?.length?(resolutions.includes(value.resolution)?value.resolution:resolutions[0]):value.resolution||'720p';
  const durationPolicy=storyboardDurationPolicy(model,caps,resolution);
- const durations=durationPolicy.supportedDurations,fallback=durations?(durations.includes(value.duration)?value.duration:effectiveVideoProtocol(profile)==='autodl'&&durations.includes(5)?5:durations[0]):Number(value.duration)||(effectiveVideoProtocol(profile).startsWith('videos-')?4:5);
+ const fallback=storyboardDurationFallback(value.duration,durationPolicy,effectiveVideoProtocol(profile));
  return {profile,model,libtv,caps,resolution,durationPolicy,fallback};
 }
 
@@ -70,7 +70,8 @@ export async function storyboardGenerationInput({state,value,getLibTVModel,shot,
  const limits=referencePolicy(isFeituoEndpoint(profile.endpoint),caps),key=k=>k==='image'?'maxImages':k==='audio'?'maxAudios':'maxVideos';
  const allowed=libtv?['image','audio','video']:['image','audio','video'].filter(k=>limits?.[key(k)]!==0);
  const input=cleanStoryboardImageTags(preserveReferenceTags||value.bindingSourcePromptId||value.storyboardPublicationId||value.autoReferenceExclusions?.length?value:matchBasicReferences(value));validateCompiledBinding(input,[...new Set([...allowed,'audio'])]);
- const modelCapabilities=normalizeCapabilities({...caps,...model.capabilities,durations:model.durations,durationByResolution:model.durationByResolution,durationRange:durationPolicy.durationRange});
+ const declared=normalizeCapabilities(model.capabilities||model);
+ const modelCapabilities=normalizeCapabilities({...caps,...declared,durations:declared.durations,durationByResolution:declared.durationByResolution,durationRange:declared.durationRange});
  const candidateRefs=(input.references||[]).filter(r=>r.kind==='audio'||allowed.includes(r.kind));
  const hasAssetSlots=candidateRefs.some(r=>r.assetImageSlot);
  const prompt=projectStoryboardImageAliases(input.prompt,input.references||[],candidateRefs).prompt;

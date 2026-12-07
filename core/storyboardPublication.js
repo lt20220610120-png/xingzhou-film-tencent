@@ -3,6 +3,7 @@ import {compileEntryBinding} from './promptArtBinding.js';
 import {promptTimingMetadata} from './promptDisplay.js';
 import {savedStoryboardTiming,storyboardDurationMode,storyboardDurationPolicy,storyboardDurationSelection,storyboardEstimateIssue,storyboardRecommendationLimit} from './storyboardTiming.js';
 import {savedDurationEstimate} from './videoDurationMetadata.js';
+import {DURATION_REQUIRING_DECLARATION} from './modelCapabilities.js';
 
 export const storyboardShots=episode=>episode.storyboardPrompts||episode.prompts||[];
 export function storyboardPublicationPayload(snapshot,decisions,entries,{partial=false}={}){
@@ -22,23 +23,24 @@ export async function validateStoryboardSubmission({getProject,value,accountId,r
  if((shot.storyboardPublicationId||'')!==(value.storyboardPublicationId||''))throw Error('清单已发布新版本，请刷新项目');
  const timing=savedStoryboardTiming(episode,shot),estimate=savedDurationEstimate(timing),configuration=shot.generationConfig||{};
  const mode=storyboardDurationMode(configuration);
- if(estimate||mode!=='legacy'){
+ const seconds=Number(value.duration),legacyLong=mode==='legacy'&&(seconds>=DURATION_REQUIRING_DECLARATION||Number(configuration.duration)>=DURATION_REQUIRING_DECLARATION);
+ if(estimate||mode!=='legacy'||legacyLong){
   const issue=mode==='uniform'?'':storyboardEstimateIssue(timing);
   if(issue)throw Error(issue);
   // Authorization alone does not establish that a queued or old renderer is
   // still submitting the words covered by the latest estimate.
   if(value.originalPrompt!==shot.content)throw Error('分镜正文已变化，请刷新并核对时长');
-  const seconds=Number(value.duration);
-  if(mode==='legacy'||mode==='recommended'&&(estimate||configuration.durationAlignment==='ceil')){
+  if((mode==='legacy'&&estimate)||(mode==='recommended'&&(estimate||configuration.durationAlignment==='ceil'))){
    const maximum=mode==='recommended'?storyboardRecommendationLimit(timing):estimate.maxDurationSeconds;
    if(!Number.isInteger(seconds)||seconds<1||seconds>maximum)throw Error(`执行时长超出 ${maximum} 秒档限制`);
   }
-  if(mode==='legacy')return {references:value.references||[],storyboardVersionId:project.storyboardVersionId};
+  if(mode==='legacy'&&!legacyLong)return {references:value.references||[],storyboardVersionId:project.storyboardVersionId};
   if(['profileId','model','resolution'].some(key=>configuration[key]&&(key!=='resolution'||configuration[key]!=='固定')&&configuration[key]!==value[key]))throw Error('已保存的模型或分辨率已变化，请刷新核对时长');
   if(mode==='uniform'&&seconds!==Number(configuration.duration))throw Error('执行时长与已保存的时长不符，请刷新分镜');
   const caps=value.modelCapabilities||{};
   const policy=resolveDurationPolicy?await resolveDurationPolicy(value,configuration):storyboardDurationPolicy(caps,caps,value.resolution);
   const selection=storyboardDurationSelection({value:configuration,timing,policy,fallback:seconds});
+  if(legacyLong&&(selection.issue||seconds!==selection.duration))throw Error(selection.issue||'执行时长不符合当前模型支持的秒数，请刷新核对时长');
   if(mode==='uniform'&&selection.issue)throw Error(selection.issue);
   if(mode==='recommended'&&(selection.issue||seconds!==selection.duration))throw Error('执行时长与已保存的建议和当前模型档位不符，请重新按建议时长设置');
  }

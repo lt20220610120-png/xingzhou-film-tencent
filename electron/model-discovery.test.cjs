@@ -32,3 +32,20 @@ test('MaxForAI 与 9Y 从官方 models 列表识别当前和未来视频型号�
  const max=await discoverModels({endpoint:'https://maxforai.top/v1',apiKey:'key',purpose:'video'},async()=>Response.json({data:[{id:'FT-未来视频型号'},{id:'gpt-5.2'}]}));assert.equal(max.find(m=>m.id==='FT-未来视频型号').kind,'video');assert.equal(max.find(m=>m.id==='gpt-5.2').kind,'chat');
  const niney=await discoverModels({endpoint:'https://9yapi.shop/v1',apiKey:'key',purpose:'video'},async()=>Response.json({data:[{id:'官转wan3.0-标准版'},{id:'供应商新视频'}]}));assert.deepEqual(niney[0].capabilities.resolutions,['480p','720p','1080p']);assert.equal(niney[1].kind,'video');
 });
+test('happywan is a video name suggestion and respects explicit type and declared duration',async()=>{
+ const {discoveredModelKind}=await import('../core/modelCapabilities.js');
+ assert.equal(discoveredModelKind({id:'happywan'}),'video');
+ assert.equal(discoveredModelKind({id:'happywan',kind:'image'}),'image');
+ assert.equal(discoveredModelKind({id:'happywan',output_modalities:['text']}),'chat');
+ for(const endpoint of ['https://fixture.invalid/v1','https://maxforai.top/v1','https://9yapi.shop/v1']){
+  const discover=row=>discoverModels({endpoint,purpose:'video'},async()=>Response.json({data:[row]}));
+  const [suggested]=await discover({id:'happywan'});
+  assert.equal(suggested.kind,'video');
+  assert.equal(suggested.capabilities.durations?.includes(45)??false,false);
+  assert.equal((await discover({id:'happywan',type:'image'}))[0].kind,'image');
+  assert.equal((await discover({id:'happywan',output_modalities:['text']}))[0].kind,'chat');
+  const [continuous]=await discover({id:'happywan',duration:{minimum:1,maximum:60}});
+  assert.equal(continuous.capabilities.durations,undefined);
+  assert.deepEqual(continuous.capabilities.durationRange,{min:1,max:60});
+ }
+});

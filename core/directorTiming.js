@@ -1,6 +1,6 @@
 import { parseDirectorDialogues, countDialogueCharacters, unmarkedDirectorActionRanges } from './directorDialogue.js';
 import { describeDirectorActionTiming, estimateDirectorActionTimeline, DIRECTOR_ACTION_TIMING_REFERENCE } from './directorActionTiming.js';
-import { wholeSceneCompression, effectiveDirectorDurationLimit } from './directorDurationPolicy.js';
+import { wholeSceneCompression, wholeSceneCompressionLimit, effectiveDirectorDurationLimit, sumDirectorSeconds } from './directorDurationPolicy.js';
 
 export const DIRECTOR_SPEECH_CHARACTERS_PER_SECOND = 4;
 const slowRate = 3;
@@ -69,13 +69,19 @@ export const getDirectorSegmentTimingFacts = ({ sourceText, sourceStart = 0, sou
   const establishingSeconds = Number.isInteger(maxDurationSeconds) && maxDurationSeconds > 0 ? Math.min(2, maxDurationSeconds) : 2;
   const actionCues = allBeats.filter(beat => beat.sourceEnd > sourceStart && beat.sourceStart < end).map(beat => ({ ...beat, sourceStart: Math.max(sourceStart, beat.sourceStart), sourceEnd: Math.min(end, beat.sourceEnd), sourceQuote: source.slice(Math.max(sourceStart, beat.sourceStart), Math.min(end, beat.sourceEnd)), ...(onlyEstablishing && beat === allBeats[0] ? { category: 'establishing-only', seconds: establishingSeconds, typicalSeconds: [1, 2], bounded: true } : {}) }));
   const actionTimeline = estimateDirectorActionTimeline({ sourceText: source, actionCues, dialogues: speech });
+  const useExactTiming = maxDurationSeconds === 45;
+  if (useExactTiming) {
+    actionTimeline.actionSeconds = sumDirectorSeconds(actionTimeline.cues.filter(cue => cue.bounded).map(cue => cue.seconds));
+    actionTimeline.overlapSeconds = sumDirectorSeconds(actionTimeline.cues.map(cue => cue.overlapSeconds));
+  }
+  const performance = [speechCharacterCount / 4, actionTimeline.actionSeconds, -actionTimeline.overlapSeconds];
   return {
     sourceStart, sourceEnd: end, speechCharacterCount,
     speechSecondsAt4: round(speechCharacterCount / DIRECTOR_SPEECH_CHARACTERS_PER_SECOND),
     speechSecondsAt3: round(speechCharacterCount / slowRate),
     dialogues: speech, actionCues: actionTimeline.cues, actionTimeline,
     onlySpokenContent: hasOnlySpokenContent(source, sourceStart, end, records),
-    quickPerformanceSeconds: round(speechCharacterCount / 4 + actionTimeline.actionSeconds - actionTimeline.overlapSeconds),
+    quickPerformanceSeconds: useExactTiming ? sumDirectorSeconds(performance) : round(performance.reduce((total, seconds) => total + seconds, 0)),
   };
 };
 
@@ -99,7 +105,8 @@ export const validateDirectorSegmentTiming = ({ sourceText, sourceStart, sourceE
   // Allow only arithmetic/rounding variation, never an assumed speed of 6–8
   // Chinese characters per second to fit long original dialogue into a clip.
   const minimum = facts.speechSecondsAt4;
-  const capacitySeconds = wholeSceneCompression && maxDurationSeconds === 30 && sourceStart === 0 && sourceEnd === sourceText.length ? 35 : maxDurationSeconds === 0 ? effectiveDirectorDurationLimit(maxDurationSeconds) : maxDurationSeconds;
+  const capacitySeconds = wholeSceneCompression && sourceStart === 0 && sourceEnd === sourceText.length
+    ? wholeSceneCompressionLimit(maxDurationSeconds) : maxDurationSeconds === 0 ? effectiveDirectorDurationLimit(maxDurationSeconds) : maxDurationSeconds;
   if (minimum > capacitySeconds + 0.25) issue('SPEECH_CAPACITY_EXCEEDED', '原文可听台词按4字/秒已超过最高时长，需要在完整句子的边界继续细分，不能吞字或删除台词', { speechCharacterCount: facts.speechCharacterCount, speechSecondsAt4: minimum, maxDurationSeconds });
   if (finite(timing?.speechSeconds) && timing.speechSeconds + 0.5 < minimum) issue('SPEECH_TIMING_UNDERESTIMATED', '对白、内心OS及可听VO必须按原文口播字数计时；当前计划少计了语音时长', { claimedSpeechSeconds: timing.speechSeconds, speechCharacterCount: facts.speechCharacterCount, speechSecondsAt4: minimum });
   if (finite(timing?.speechSeconds) && timing.speechSeconds > facts.speechSecondsAt3 + 2) issue('SPEECH_TIMING_INFLATED', '不能把少量台词虚报为整条语音时长来凑满上限；按3~4字/秒重估，真实独立动作另计', { claimedSpeechSeconds: timing.speechSeconds, speechCharacterCount: facts.speechCharacterCount, speechSecondsAt3: facts.speechSecondsAt3 });
@@ -116,6 +123,8 @@ export const recalibrateScenePlanTimings = (candidate, { tape, maxDurationSecond
   } catch { return { candidate, changed: false, changes: [] }; }
   if (!Array.isArray(parsed?.segments) || !parsed.segments.every(segment => segment && typeof segment === 'object' && !Array.isArray(segment)) || !tape?.sourceText || !Array.isArray(tape.units)) return { candidate: parsed, changed: false, changes: [] };
   const units = new Map(tape.units.map(unit => [unit.id, unit]));
+  const useExactTiming = maxDurationSeconds === 45;
+  const add = useExactTiming ? sumDirectorSeconds : values => values.reduce((total, value) => total + value, 0);
   const dialogues=parseDirectorDialogues(tape.sourceText),visualBeats=extractDirectorVisualBeats(tape.sourceText);
   const changes = [];
   let sourceStart = 0;
@@ -139,9 +148,10 @@ export const recalibrateScenePlanTimings = (candidate, { tape, maxDurationSecond
         const unknownShare = realCues.length ? Math.max(minimumUnknown, previousTiming.actionSeconds * timeline.unknownBeatCount / realCues.length) : 0;
         // No △ evidence: retain genuine in-dialogue staging estimates, except
         // a scene made entirely of spoken text does not imply extra gestures.
-        const action = realCues.length ? timeline.actionSeconds + unknownShare : facts.actionCues.length || facts.onlySpokenContent ? 0 : previousTiming.actionSeconds;
-        timing.actionSeconds = round(action);
-        timing.overlapSeconds = round(Math.min(timing.speechSeconds, action, timeline.overlapSeconds + Math.min(unknownShare, previousTiming.overlapSeconds)));
+        const action = realCues.length ? add([timeline.actionSeconds, unknownShare]) : facts.actionCues.length || facts.onlySpokenContent ? 0 : previousTiming.actionSeconds;
+        const overlap = Math.min(timing.speechSeconds, action, add([timeline.overlapSeconds, Math.min(unknownShare, previousTiming.overlapSeconds)]));
+        timing.actionSeconds = useExactTiming ? action : round(action);
+        timing.overlapSeconds = useExactTiming ? overlap : round(overlap);
         if (!realCues.length && !facts.actionCues.length) timing.overlapSeconds = Math.min(timing.speechSeconds, action, previousTiming.overlapSeconds);
         if (!/(?:淡入|淡出|叠化|空镜).{0,12}\d+(?:\.\d+)?秒/.test(tape.sourceText.slice(sourceStart, sourceEnd))) timing.transitionSeconds = 0;
       }
@@ -154,7 +164,7 @@ export const recalibrateScenePlanTimings = (candidate, { tape, maxDurationSecond
   // one compact scene into a thirty-second clip plus a sliver.
   if (parsed.segments.length > 1 && sourceStart === tape.sourceText.length && Number.isInteger(maxDurationSeconds)) {
     const whole = getDirectorSegmentTimingFacts({ sourceText: tape.sourceText, maxDurationSeconds, dialogues, visualBeats });
-    const mergeLimit = maxDurationSeconds === 30 ? 35 : effectiveDirectorDurationLimit(maxDurationSeconds);
+    const mergeLimit = wholeSceneCompressionLimit(maxDurationSeconds);
     if (!whole.actionTimeline.unknownBeatCount && whole.quickPerformanceSeconds > 0 && whole.quickPerformanceSeconds <= mergeLimit) {
       const first = parsed.segments[0], last = parsed.segments.at(-1);
       parsed.segments = [{ ...last, startState: first.startState, timing: { speechSeconds: whole.speechSecondsAt4, actionSeconds: whole.actionTimeline.actionSeconds, overlapSeconds: whole.actionTimeline.overlapSeconds, transitionSeconds: 0 }, visualNotes: parsed.segments.flatMap(segment => segment.visualNotes || []), timingFacts: whole }];
@@ -163,13 +173,17 @@ export const recalibrateScenePlanTimings = (candidate, { tape, maxDurationSecond
   }
   if (parsed.segments.length === 1 && sourceStart === tape.sourceText.length) {
     const segment = parsed.segments[0], timing = segment.timing;
-    const naturalEstimatedSeconds = finite(timing?.speechSeconds) && finite(timing?.actionSeconds) && finite(timing?.overlapSeconds) && finite(timing?.transitionSeconds)
-      ? round(timing.speechSeconds + timing.actionSeconds - timing.overlapSeconds + timing.transitionSeconds) : NaN;
+    const values = [timing?.speechSeconds, timing?.actionSeconds, timing?.overlapSeconds, timing?.transitionSeconds];
+    let naturalEstimatedSeconds = NaN;
+    if (values.every(finite)) {
+      naturalEstimatedSeconds = add([timing.speechSeconds, timing.actionSeconds, -timing.overlapSeconds, timing.transitionSeconds]);
+      if (!useExactTiming) naturalEstimatedSeconds = round(naturalEstimatedSeconds);
+    }
     const compression = wholeSceneCompression({ naturalEstimatedSeconds, maxDurationSeconds, sourceEnd: sourceStart, sourceLength: tape.sourceText.length, segmentCount: 1 });
     if (compression) {
       segment.durationCompression = compression; segment.naturalEstimatedSeconds = naturalEstimatedSeconds;
-      segment.estimatedSeconds = 30; segment.recommendedDurationSeconds = 30;
-      changes.push({ wholeSceneCompressed: true, naturalEstimatedSeconds, targetDurationSeconds: 30 });
+      segment.estimatedSeconds = compression.targetDurationSeconds; segment.recommendedDurationSeconds = compression.targetDurationSeconds;
+      changes.push({ wholeSceneCompressed: true, naturalEstimatedSeconds, targetDurationSeconds: compression.targetDurationSeconds });
     }
   }
   return { candidate: parsed, changed: Boolean(changes.length), changes };

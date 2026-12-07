@@ -4,7 +4,7 @@ const {patchShot, mergeDirectorEpisodes} = require('../src/storyboard-merge.cjs'
 const {settingsFor} = require('../src/storyboard-settings.cjs');
 
 const estimate = (naturalSeconds, maxDurationSeconds = 30, version = '2.0.0') => {
-  const needsResegment = naturalSeconds > (maxDurationSeconds === 15 ? 18 : 35);
+  const needsResegment = naturalSeconds > {15:18,30:35,45:50}[maxDurationSeconds];
   const capacityStatus = needsResegment ? '超载需重分' : naturalSeconds > maxDurationSeconds ? '略偏紧' : '正常';
   return { version, status:'estimated', maxDurationSeconds, naturalSeconds,
     recommendedSeconds:needsResegment ? naturalSeconds : Math.min(naturalSeconds,maxDurationSeconds),
@@ -249,6 +249,7 @@ test('renderer and server agree on mixed timing versions including safe fallback
   const cloud = require('../src/prompt-duration.cjs');
   const candidates=[estimate(3),estimate(17,15),estimate(36),pending,{...estimate(7),status:'needs-review'},
     estimate(13,15,'3.0.0'),estimate(35,30,'3.0.0'),estimate(39,30,'3.0.0'),{...pending,version:'3.0.0'},
+    ...[45,46,50,51].map(seconds=>estimate(seconds,45,'3.0.0')),
     {...estimate(13,15,'3.0.0'),status:'needs-review'},
     {version:'2.0.0',status:'needs-review',maxDurationSeconds:30},{...estimate(8),recommendedSeconds:100},null];
   for(const durationEstimate of candidates){
@@ -256,4 +257,33 @@ test('renderer and server agree on mixed timing versions including safe fallback
     assert.deepEqual(cloud.promptTimingMetadata(row),renderer.promptTimingMetadata(row));
     assert.equal(cloud.recommendedPromptDuration(row),renderer.recommendedPromptDuration(row));
   }
+});
+
+test('45-second batch recommendations require supported executions within the cap', () => {
+  const initial=project(shot('1',estimate(18,45)),shot('2',estimate(44,45)),shot('3',estimate(48,45)));
+  const run=options=>patchShot(initial,apply(options))[0];
+  const rows=ep=>ep.storyboardPrompts.map(item=>item.generationConfig.duration);
+  assert.deepEqual(rows(run({supportedDurations:[20,30]})),[20,7,7]);
+  assert.deepEqual(rows(run({supportedDurations:[30,60]})),[30,7,7]);
+  assert.deepEqual(rows(run({supportedDurations:null,durationRange:{min:1,max:60}})),[18,44,45]);
+  assert.deepEqual(rows(run({supportedDurations:null,durationRange:{min:1,max:30}})),[18,7,7]);
+  assert.deepEqual(rows(run({supportedDurations:[18,44,45,60],durationRange:{min:1,max:30}})),[18,7,7]);
+  assert.deepEqual(rows(run({supportedDurations:[]})),[7,7,7]);
+  assert.deepEqual(rows(run({supportedDurations:null})),[18,44,7]);
+  assert.throws(()=>run({supportedDurations:undefined,recommendedDurations:{'3':45}}),{status:409});
+});
+
+test('legacy edition switching may archive a protected estimate with its original prompt', () => {
+  const {assertDurationSnapshotWrite}=require('../src/storyboard-duration-compatibility.cjs');
+  const [episode]=project(shot('1',estimate(48,45)));
+  const ordinary=shot('2',estimate(17));
+  const active={...episode,promptEditionId:'original:ep',promptEditions:[
+    {id:'original:ep'},{id:'other',work:{prompts:[ordinary]}},
+  ]};
+  const archived={...active,promptEditionId:'other',prompts:[ordinary],promptEditions:[
+    {id:'original:ep',work:{prompts:active.prompts}},{id:'other'},
+  ]};
+  assert.doesNotThrow(()=>assertDurationSnapshotWrite([active],[archived]));
+  assert.throws(()=>assertDurationSnapshotWrite([active],[{...archived,promptEditions:[{id:'original:ep'},{id:'other'}]}]),
+    {status:409,code:'STORYBOARD_DURATION_UPGRADE_REQUIRED'});
 });

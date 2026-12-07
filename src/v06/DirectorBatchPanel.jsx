@@ -1,8 +1,9 @@
 import React,{useState} from 'react';
 import {isDirectorBatchActive,MAX_DIRECTOR_SCENES_IN_FLIGHT} from '../../core/directorBatchGeneration.js';
 import {useRememberedState} from '../useRememberedState.js';
-import {DEFAULT_DIRECTOR_PACE,directorPaceLabel,effectiveDirectorDurationLimit,normalizeDirectorPace} from '../../core/directorDurationPolicy.js';
-import {normalizeVideoDurationLimit} from '../../core/videoDurationEstimator.js';
+import {DEFAULT_DIRECTOR_PACE,directorPaceLabel,normalizeDirectorPace} from '../../core/directorDurationPolicy.js';
+import {directorBatchCalibration} from '../../core/directorSceneBudget.js';
+import {normalizeVideoDurationLimit,VIDEO_DURATION_LIMITS} from '../../core/videoDurationMetadata.js';
 import {Dialog} from './GlobalTools.jsx';
 import {flushEditing} from '../editing.js';
 import {FormattedText} from '../components/FormattedText.jsx';
@@ -15,6 +16,7 @@ export function DirectorBatchPanel({project,accountId,skill,profile,estimateProf
  const defaultDuration=normalizeVideoDurationLimit(maxDurationSeconds);
  const [durationOverride,setDurationOverride]=useState(null);
  const batchDuration=durationOverride??defaultDuration;
+ const batchCalibration=directorBatchCalibration(calibration,batchDuration);
  const batchPace=normalizeDirectorPace(segmentationMode==='auto'?calibration?.pace:pace);
  const durationLabel=value=>value===0?'自动估算（单条最高35秒）':`最高 ${value} 秒`;
  const concurrency=Number.isInteger(settings.concurrency)&&settings.concurrency>0?Math.min(settings.concurrency,MAX_DIRECTOR_SCENES_IN_FLIGHT):'all';
@@ -23,7 +25,7 @@ export function DirectorBatchPanel({project,accountId,skill,profile,estimateProf
  const overloads=durationSummary.filter(row=>row.overload),overloadedPrompts=overloads.reduce((total,row)=>total+row.overload,0);
  const bookEstimate=estimateStatus&&!estimateStatus.episodeId?estimateStatus:null;
  const invoke=async operation=>{setError('');try{await operation();}catch(e){setError(e.message);}};
- const makePreview=(updates={})=>{flushEditing();return quickGeneration.previewBatch({project:quickGeneration.getCloudProject?.(project.id)||project,skill,profile,estimateProfileId,maxDurationSeconds:batchDuration,pace:batchPace,timingScale:segmentationMode==='auto'?calibration?.timingScale:undefined,concurrency,existingPolicy:policy,segmentationMode,...updates});};
+ const makePreview=(updates={})=>{flushEditing();return quickGeneration.previewBatch({project:quickGeneration.getCloudProject?.(project.id)||project,skill,profile,estimateProfileId,maxDurationSeconds:batchDuration,pace:batchPace,timingScale:segmentationMode==='auto'?batchCalibration?.timingScale:undefined,concurrency,existingPolicy:policy,segmentationMode,...updates});};
  const changeSettings=updates=>{setSettingsJson(JSON.stringify({concurrency,...updates}));setPreview(null);};
  const open=()=>{setDurationOverride(null);setOpened(true);setPreview(null);setError('');};
  const prepare=()=>invoke(async()=>{setPreparing(true);try{setPreview(await makePreview());}finally{setPreparing(false);}});
@@ -36,9 +38,9 @@ export function DirectorBatchPanel({project,accountId,skill,profile,estimateProf
   <p>{segmentationMode==='manual'?'沿用人工划分的集、场景和（1）（2）分段；每场一次运行所选完整 Skill，不重新拆分。没有分段标记的场景生成一条。':'沿用已划分的集与场景，各场自动分析视频分段后生成提示词。'}生成结果先保存本地，实时协作连接后自动同步给项目成员。</p>
   <div className="director-batch-heading"><div className="director-batch-purpose"><strong>整本提示词</strong><small>按场景并发生成，进度自动保存，中断后可继续。</small></div>
    <div className="director-batch-settings">
-    {segmentationMode==='auto'&&calibration&&<p className="director-batch-calibration">基准 {calibration.episodeTitle} · 场景 {calibration.sceneLabel} · {directorPaceLabel(batchPace)} · {calibration.totalEstimatedSeconds} 秒 / {Math.ceil(calibration.totalEstimatedSeconds/effectiveDirectorDurationLimit(batchDuration))} 条 · {durationLabel(batchDuration)}</p>}
+    {segmentationMode==='auto'&&batchCalibration&&<p className="director-batch-calibration">基准 {calibration.episodeTitle} · 场景 {calibration.sceneLabel} · {directorPaceLabel(batchPace)} · {Math.round(batchCalibration.totalEstimatedSeconds)} 秒 / {batchCalibration.targetCount} 条 · {durationLabel(batchDuration)}</p>}
     {segmentationMode==='auto'&&!calibration&&<p>请先在具体场景调整预估，再点「应用到全剧」。</p>}
-    <label><span>单条最高时长</span><select aria-label="整本最高视频时长" value={batchDuration} disabled={active||disabled||preparing} onChange={e=>{setDurationOverride(Number(e.target.value));setPreview(null);}}>{[15,30].map(n=><option key={n} value={n}>{n} 秒</option>)}</select></label>
+    <label><span>单条最高时长</span><select aria-label="整本最高视频时长" value={batchDuration} disabled={active||disabled||preparing} onChange={e=>{setDurationOverride(Number(e.target.value));setPreview(null);}}>{VIDEO_DURATION_LIMITS.map(n=><option key={n} value={n}>{n} 秒</option>)}</select></label>
     <label><span>场景并发</span><select aria-label="整本场景并发" value={concurrency} disabled={active||disabled||preparing} onChange={e=>changeSettings({concurrency:e.target.value==='all'?'all':Number(e.target.value)})}><option value="all">自动（最多 {MAX_DIRECTOR_SCENES_IN_FLIGHT} 场）</option>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>{n} 场</option>)}</select></label>
    <button className="secondary" disabled={disabled||active||sceneBusy||preparing||!skill||!profile||(segmentationMode==='auto'&&!calibration)} onClick={prepare}>{preparing?'读取整本分段…':'预览整本任务'}</button>
    </div>

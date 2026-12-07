@@ -8,8 +8,8 @@ const waitFor = async predicate => {
   throw new Error('test fixture never reached expected stage');
 };
 
-function makeFixture({ textHook, skillHook, saveHook, progressHook, groundedTiming=false, maxQualityAttempts=2 } = {}) {
-  const source = '1-1 景：书房 夜 内\n甲：先把灯关了。\n乙：已经关好了。';
+function makeFixture({ textHook, skillHook, saveHook, progressHook, groundedTiming=false, maxQualityAttempts=2,
+  source='1-1 景：书房 夜 内\n甲：先把灯关了。\n乙：已经关好了。' } = {}) {
   const episode = { id: 'episode', title: '第1集', kind: 'episode', content: source };
   const project = { id: 'project', style: '真人电影集', aspectRatio: '9:16', episodes: [episode] };
   const skill = { id: 'skill', name: 'generic-fixture', content: '按照用户指定编号生成镜头提示词。' };
@@ -103,6 +103,26 @@ test('grounded short scene is one real short segment rather than an inflated 30-
   const f=makeFixture({groundedTiming:true,textHook:async call=>call.type==='plan'?JSON.stringify({segments:[{end:{unitId:'u2'},timing:{speechSeconds:30,actionSeconds:7,overlapSeconds:0,transitionSeconds:0},startState:'灯亮',endState:'灯灭',boundary:'scene-end',visualNotes:[]}]}):undefined});
   const run=await f.controller.start(f.request);assert.equal(run.phase,'completed');
   assert.equal(run.plan.segments.length,1);assert.equal(run.plan.segments[0].recommendedDurationSeconds,3, 'ten spoken characters do not justify seven additional seconds of invented staging');
+});
+
+test('classic 45-second compression restores a completed original reply from an older checkpoint', async () => {
+  const source = `1-1 景：书房 夜 内\n甲：${'我'.repeat(188)}。`;
+  const f = makeFixture({ source, groundedTiming: true, textHook: (call, calls, candidate) => call.type === 'plan'
+    ? JSON.stringify({ segments: [{ ...candidate.segments[0], timing: { speechSeconds: 47, actionSeconds: 0, overlapSeconds: 0, transitionSeconds: 0 } }] })
+    : undefined });
+  const first = await f.controller.start({ ...f.request, maxDurationSeconds: 45 });
+  assert.equal(first.phase, 'completed');
+  assert.equal(first.plan.segments[0].durationCompression.naturalEstimatedSeconds, 47);
+  const restored = makeFixture({ source, groundedTiming: true });
+  const checkpoint = { ...first, processingVersion: 9, phase: 'needs-review', checks: { audited: false, ranges: {} } };
+  restored.records.set(first.id, JSON.parse(JSON.stringify(checkpoint)));
+  await restored.controller.restore();
+  const recovered = await restored.controller.resume(first.id);
+  assert.equal(recovered.phase, 'completed');
+  assert.equal(recovered.recoveredPaidPartition, true);
+  assert.deepEqual(recovered.plan.segments[0].durationCompression, first.plan.segments[0].durationCompression);
+  assert.deepEqual(recovered.promptIds, first.promptIds);
+  assert.equal(restored.calls.filter(call => call.type === 'skill' || call.type === 'plan').length, 0);
 });
 
 test('underfilled model beats are packed and committed without another paid planning call',async()=>{

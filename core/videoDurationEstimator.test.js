@@ -87,6 +87,8 @@ test('the semantic ledger carries decimal rounding over the four capacity bounda
  for(const [maxDurationSeconds,visual_seconds,naturalSeconds,capacityStatus,recommendedSeconds] of [
    [15,14.4,15,'正常',15],[15,14.40001,16,'略偏紧',15],[15,17.4,18,'略偏紧',15],[15,17.40001,19,'超载需重分',19],
    [30,29.4,30,'正常',30],[30,29.40001,31,'略偏紧',30],[30,34.4,35,'略偏紧',30],[30,34.40001,36,'超载需重分',36],
+   [45,44.4,45,'正常',45],[45,44.41,46,'略偏紧',45],
+   [45,49.4,50,'略偏紧',45],[45,49.41,51,'超载需重分',51],
  ]){
   const value=(await estimateVideoDurations({segments:[{id:'a',prompt:'连续完成动作'}],maxDurationSeconds,
    request:async()=>semanticResponse([semantic('a',[{visual_seconds}])])})).get('a');
@@ -179,4 +181,68 @@ test('reference-like numbering in a written reason does not become a prompt head
  const edited=markPromptTimingStale({...previous,content:'已改成十一行对白。'},{previous});
  assert.equal(edited.durationEstimate.status,'needs-review');
  assert.equal(recommendedPromptDuration(edited),null);
+});
+
+test('the same dense overlapping speech ledger has identical natural duration in all three tiers',async()=>{
+ const row=semantic('dense',[{visual_seconds:3},{turns:[{text:'你听我说。',pace:'very_fast',tight:true}],
+  parallel_speech:[[{text:'没时间了，快走！',pace:'fast',tight:true}]]},{visual_seconds:42.4}]);
+ const values=await Promise.all([15,30,45].map(maxDurationSeconds=>estimateVideoDurations({
+  segments:[{id:'dense',prompt:'两人同时抢话，再跑到街口。'}],maxDurationSeconds,request:async()=>semanticResponse([row]),
+ })));
+ const estimates=values.map(rows=>rows.get('dense'));
+ assert.deepEqual(estimates.map(e=>e.naturalSeconds),[48,48,48]);
+ assert.deepEqual(estimates[0].breakdown,estimates[2].breakdown);
+ assert.deepEqual(estimates[1].breakdown,estimates[2].breakdown);
+ assert.deepEqual(estimates.map(e=>[e.recommendedSeconds,e.capacityStatus]),[[48,'超载需重分'],[48,'超载需重分'],[45,'略偏紧']]);
+});
+
+test('a 21-clip estimate isolates truncation and timeouts, saves only complete rows and resumes missing clips',async()=>{
+ const items=Array.from({length:21},(_,i)=>({id:'clip-'+(i+1),prompt:'她推门走进庭院。'}));
+ const calls=[],saved=[];
+ const run=segments=>estimateVideoDurations({segments,maxDurationSeconds:45,timeoutMs:30,
+  onEstimates:async rows=>saved.push([...rows].map(([id,row])=>[id,row.status])),
+  request:async({messages})=>{
+   const ids=JSON.parse(messages[1].content).segments.map(x=>x.segment_id);
+   calls.push(ids);
+   if(calls.length===2){
+    const complete=ids.slice(0,-1).map(id=>JSON.stringify(semantic(id,[{visual_seconds:2}])));
+    throw Object.assign(Error('fixture'),{code:'OUTPUT_TRUNCATED',
+     partialText:'{"results":['+complete.join(',')+',{"segment_id":"'+ids.at(-1)+'","groups":[{"visual_seconds":2}'});
+   }
+   if(calls.length===3)return new Promise(()=>{});
+   return semanticResponse(ids.map(id=>semantic(id,[{visual_seconds:2}])));
+  }});
+ const first=await run(items);
+ const failures=items.filter(({id})=>first.get(id).status!=='estimated');
+ assert.deepEqual(calls.map(ids=>ids.length),[7,7,7]);
+ assert.deepEqual(failures.map(x=>x.id),items.slice(13).map(x=>x.id));
+ assert.equal(first.get(items[13].id).error.code,'OUTPUT_TRUNCATED');
+ assert.ok(items.slice(14).every(({id})=>first.get(id).error.code==='TIMEOUT'));
+ assert.equal(first.get(items[12].id).status,'estimated');
+ const resumed=await run(failures);
+ assert.equal(resumed.size,8);
+ assert.ok([...resumed.values()].every(row=>row.status==='estimated'&&row.maxDurationSeconds===45));
+ assert.deepEqual(calls.slice(3).flat(),failures.map(x=>x.id));
+ assert.equal(saved.flat().filter(([id,status])=>id===items[12].id&&status==='estimated').length,1);
+});
+
+test('45 second precise and historical metadata round-trip with the publication extractor',async()=>{
+ const {storyboardPublicationPayload}=await import('./storyboardPublication.js');
+ const {entryBindingSignature}=await import('./promptArtBinding.js');
+ const estimate=(await estimateVideoDurations({segments:[{id:'p',prompt:'她沿城墙前行。'}],maxDurationSeconds:45,
+  request:async()=>semanticResponse([semantic('p',[{visual_seconds:47.4}])])})).get('p');
+ const text='【基础设定】\n道具：无';
+ const precise=formatPromptTimingMetadata({durationEstimate:estimate});
+ const imported=extractPromptTimingMetadata(precise+'\n'+text);
+ assert.equal(imported.text,text);
+ assert.deepEqual(imported.timing.durationEstimate,estimate);
+ assert.equal(estimate.maxDurationSeconds,45);
+ const entry={...imported.timing,id:'p',label:'1-1-1',episode:1,sceneId:'1-1',sceneReady:true,prompt:text};
+ const snapshot={projectId:'project',entries:[entry],cards:[]};
+ const decisions={p:{signature:entryBindingSignature(snapshot,entry),confirmed:true,needs:[],speakers:[]}};
+ assert.deepEqual(storyboardPublicationPayload(snapshot,decisions,[entry]).prompts[0].durationEstimate,estimate);
+ const legacy=extractPromptTimingMetadata('行舟影视时长：建议=45秒；上限=45秒；状态=估算\n'+text);
+ assert.equal(legacy.text,text);
+ assert.equal(legacy.timing.maxDurationSeconds,45);
+ assert.equal(formatPromptTimingMetadata(legacy.timing),'行舟影视时长：建议=45秒；上限=45秒；状态=估算');
 });

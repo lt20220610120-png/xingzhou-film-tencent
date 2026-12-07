@@ -36,6 +36,7 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
   for(const [index,ep] of project.episodes.entries()){if(ep.kind==='setting'||ep.title==='设定和小传'||payload.scope!=='project'&&ep.id!==payload.episodeId)continue;for(const shot of ep.storyboardPrompts||ep.prompts||[]){const scene=String(shot.label||'').split('-').slice(0,2).join('-');if(payload.scope==='scene'&&scene!==payload.sceneId)continue;allowed.set(shot.id,{shot,ep,episode:inferDirectorEpisodeNumber(ep,index+1),scene});}}
   const matchesVersion=storyboardVideoMatcher(project),media=(await listMedia({projectId:project.id})).filter(matchesVersion),jobs=listJobs().filter(matchesVersion);
   const {savedStoryboardTiming,storyboardDurationMode,storyboardDurationSelection,storyboardEstimateIssue,storyboardTimingForDraft}=await import('../core/storyboardTiming.js');
+  const {DURATION_REQUIRING_DECLARATION}=await import('../core/modelCapabilities.js');
   const skipUnavailable=payload.skipUnavailable===true;
   const blockers=[];
   const items=payload.items.map(item=>{
@@ -78,7 +79,7 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
    const timing=storyboardTimingForDraft(savedStoryboardTiming(ep,shot),value);
    const issue=missingDurationMode(shot.generationConfig,value)?'分镜时长模式已变化，请刷新核对':mode==='uniform'?'':storyboardEstimateIssue(timing);
    if(issue)unavailable(item,issue);
-   else if(mode!=='legacy')needsModel.push({item,value,timing});
+   else if(mode!=='legacy'||Number(value.duration)>=DURATION_REQUIRING_DECLARATION)needsModel.push({item,value,timing});
   }
   if(!blockers.length&&needsModel.length){
    const {storyboardGenerationModel}=await import('../core/storyboardBatch.js');

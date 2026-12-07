@@ -1,12 +1,14 @@
 const {isDeepStrictEqual}=require('node:util');
 const {recommendedStoryboardTiming,promptTimingMetadata,validatedDurationEstimate,markStoryboardTimingStale}=require('./prompt-duration.cjs');
 const {storyboardTimingIdentity,usingDirectorStoryboardTiming}=require('../shared/storyboard-timing.cjs');
+const {normalizeVideoDurationLimit}=require('../shared/video-duration.cjs');
+const {protectedEstimate,upgradeRequired}=require('./storyboard-duration-compatibility.cjs');
 const keys=['profileId','model','ratio','duration','resolution','libtvMode','libtvParams','libtvSubmissionMode'];
 const fail=(message,status=400)=>{throw Object.assign(Error(message),{status});};
 const plain=value=>value&&typeof value==='object'&&!Array.isArray(value);
 const validSeconds=value=>Number.isFinite(value)&&value>0&&value<=3600;
 const validModelSeconds=value=>validSeconds(value)&&Number.isInteger(value);
-const maxRecommendedSeconds=timing=>timing?.durationEstimate?.maxDurationSeconds??(timing?.maxDurationSeconds>0&&timing.maxDurationSeconds<=15?15:30);
+const maxRecommendedSeconds=timing=>normalizeVideoDurationLimit(timing?.durationEstimate?.maxDurationSeconds??timing?.maxDurationSeconds);
 const commonSettings=({duration,durationAlignment,...settings})=>settings;
 const generationDefaults=(config,settings)=>({libtvMode:'auto',libtvParams:{},...(config?.libtvSubmissionMode?{libtvSubmissionMode:'auto'}:{}),...settings});
 function settingsFor(ep,label,shotId){
@@ -39,7 +41,7 @@ function timingForShot(ep,shot,proof){
 }
 
 function alignedSeconds(recommended,options,range,limit){
- const floor=Math.max(1,range?.min??1),ceiling=Math.min(limit??3600,range?.max??3600);
+ const floor=Math.max(1,range?.min??1),ceiling=Math.min(limit??3600,range?.max??(options===null?44:3600));
  const actual=options?Math.min(...options.filter(seconds=>seconds>=Math.max(recommended,floor)&&seconds<=ceiling)):Math.max(Math.ceil(recommended),floor);
  return actual<=ceiling?actual:null;
 }
@@ -51,7 +53,7 @@ function blockedTiming(timing,shot,modern){
  return null;
 }
 
-function applySettings(episodes,payload){
+function applySettings(episodes,payload,{protectLegacyDuration=false}={}){
  const value=payload.settings,scope=payload.scope,mode=payload.durationMode||'uniform',recommended=mode==='recommended';
  if(!['project','episode','scene'].includes(scope)||!['uniform','recommended'].includes(mode)||typeof payload.revision!=='string'||!payload.revision||payload.revision.length>128||!plain(value)||!['profileId','model','ratio','resolution'].every(k=>typeof value[k]==='string'&&value[k].trim())||(value.libtvParams!==undefined&&!plain(value.libtvParams))||(value.libtvMode!==undefined&&typeof value.libtvMode!=='string')||(!recommended&&!validSeconds(value.duration)))fail('请补全生成参数和应用范围');
  if(value.libtvSubmissionMode!==undefined&&!['auto','canvas'].includes(value.libtvSubmissionMode))fail('LibTV 提交方式无效');
@@ -60,7 +62,7 @@ function applySettings(episodes,payload){
  if(scope==='scene'&&!/^\d+-\d+$/.test(payload.sceneId||''))fail('场景编号无效');
  const modern=recommended&&(Object.hasOwn(payload,'supportedDurations')||Object.hasOwn(payload,'durationRange'));
  const options=payload.supportedDurations??null,range=payload.durationRange;
- if(modern&&((options!==null&&(!Array.isArray(options)||options.length===0||options.length>3600||!options.every(validModelSeconds)))
+ if(modern&&((options!==null&&(!Array.isArray(options)||options.length>3600||!options.every(validModelSeconds)))
   ||(range!==undefined&&(!plain(range)||!validModelSeconds(range.min)||!validModelSeconds(range.max)||range.min>range.max))))fail('模型支持的时长档位无效');
  if(recommended&&payload.includeManualDuration!==undefined&&typeof payload.includeManualDuration!=='boolean')fail('手调时长重置选项无效');
  const selected=episodes.filter(ep=>ep.kind!=='setting'&&ep.title!=='设定和小传'&&(scope==='project'||ep.id===payload.episodeId));
@@ -77,6 +79,10 @@ function applySettings(episodes,payload){
   const shots=ep.storyboardPrompts||ep.prompts||[],approved={},known={},timings=new Map(),report={applied:[],missing:[],unsupported:[],aligned:[],manual:[],blocked:[],skipped:[]},reset=[];
   if(recommended)for(const shot of shots.filter(inScope)){
    if(excluded.has(shot.id)){report.skipped.push(shot.id);continue;}
+   if(protectLegacyDuration&&(protectedEstimate(shot.durationEstimate)||protectedEstimate(recommendedStoryboardTiming(null,shot,ep.prompts)?.durationEstimate))){
+    if(Object.hasOwn(map,shot.id)||Object.hasOwn(sources,shot.id))throw upgradeRequired();
+    excluded.add(shot.id);report.skipped.push(shot.id);continue;
+   }
    const manual=shot.generationConfig?.durationManuallyAdjusted===true;
    if(manual&&!payload.includeManualDuration){report.manual.push(shot.id);continue;}
    const timing=timingForShot(ep,shot,sources[shot.id]),seconds=timing?.recommendedDurationSeconds;
@@ -90,7 +96,7 @@ function applySettings(episodes,payload){
    if(timing)timings.set(shot.id,timing);
    if(seconds===undefined){if(Object.hasOwn(map,shot.id))fail('建议时长缺少可核对来源',409);if(manual)report.manual.push(shot.id);report.missing.push(shot.id);continue;}
    known[shot.id]=seconds;
-   const actual=modern?alignedSeconds(seconds,options,range,maxRecommendedSeconds(timing)):Object.hasOwn(map,shot.id)?seconds:null;
+   const actual=modern?alignedSeconds(seconds,options,range,maxRecommendedSeconds(timing)):Object.hasOwn(map,shot.id)&&seconds<45?seconds:null;
    if(Object.hasOwn(map,shot.id)&&map[shot.id]!==actual)fail('建议时长与已保存来源或模型档位不一致，请刷新核对',409);
    if(actual===null){if(manual)report.manual.push(shot.id);report.unsupported.push(shot.id);continue;}
    approved[shot.id]=actual;report.applied.push({shotId:shot.id,seconds:actual});
