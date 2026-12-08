@@ -32,6 +32,11 @@ app.whenReady().then(async()=>{
   const press=(selector,label)=>until(`(() => { const control=[...document.querySelectorAll(${JSON.stringify(selector)})].find(node=>node.getClientRects().length&&!node.disabled&&(node.getAttribute('aria-label')===${JSON.stringify(label)}||node.textContent.trim()===${JSON.stringify(label)})); if (!control) return false; control.click(); return true; })()`);
   const selectDuration=(label,seconds)=>run(`(() => {const node=document.querySelector('select[aria-label="${label}"]');node.value='${seconds}';node.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   const escape=()=>run("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+  const openDirector=async query=>{
+   await window.loadURL(target+'scripts/fixtures/director-duration.html'+query);
+   await press('#app-sidebar button','导演工作台');
+   await until('document.querySelector(".quick-budget-readout")');
+  };
   await press('#app-sidebar button','导演工作台');
   await until('document.querySelector(\'.quick-scene-card\')?.getClientRects().length');
   await press('.quick-generation-controls button','生成');
@@ -123,14 +128,38 @@ app.whenReady().then(async()=>{
   assert.equal(refreshed.durationEstimate.recommendedSeconds,4);
   assert.match(refreshed.content,/500万，OK/);
   assert.deepEqual(await run('durationFixture.unexpected'),[]);
-  const boundaries=[['45.01',1],['50.00',1],['50.01',2],['95',3]];
-  for(const [seconds,count] of boundaries){
-   await window.loadURL(target+'scripts/fixtures/director-duration.html?boundary='+seconds);
-   await press('#app-sidebar button','导演工作台');
-   await until('document.querySelector(".quick-budget-readout")');
+  const boundaries={
+   15:[['15.00',1],['15.01',1],['17.50',1],['18.00',1],['18.001',2],['18.01',2],['35.00',3]],
+   30:[['30.00',1],['30.01',1],['32.00',1],['35.00',1],['35.001',2],['35.01',2],['65.00',3]],
+   45:[['45.00',1],['45.01',1],['50.00',1],['50.001',2],['50.01',2],['95.00',3]],
+  };
+  const assertCompactReference=async(cap,seconds)=>{
+   await press('.quick-source-tabs button','自动分段稿 · 1 段');
+   const label=`划分参考 ${cap} 秒 · 紧凑 · 自然 ${Number(seconds)} 秒`;
+   await until(`document.querySelector('.quick-plan-timing')?.textContent.includes(${JSON.stringify(label)})`);
+   for(const width of widths){
+    window.setContentSize(width,940);
+    await until(`innerWidth===${width}`);
+    const layout=await run(`(() => {
+      const label=document.querySelector('.quick-plan-timing span'),rail=label.parentElement;
+      const bounds=label.getBoundingClientRect(),railBounds=rail.getBoundingClientRect(),range=document.createRange();
+      range.selectNodeContents(label);
+      const text=range.getBoundingClientRect();
+      const lineTops=[...range.getClientRects()].map(rect=>rect.top);
+      return {visible:bounds.width>0&&bounds.left>=Math.max(0,railBounds.left)&&bounds.right<=Math.min(innerWidth,railBounds.right)+1
+        &&text.left>=bounds.left&&text.right<=bounds.right&&label.scrollWidth<=label.clientWidth+1,
+        oneLine:lineTops.length>0&&Math.max(...lineTops)-Math.min(...lineTops)<1};
+    })()`);
+    assert.deepEqual(layout,{visible:true,oneLine:true},`紧凑参考栏 ${width} / ${cap} / ${seconds}`);
+   }
+  };
+  for(const [tier,values] of Object.entries(boundaries))for(const [seconds,count] of values){
+   const cap=Number(tier),natural=Number(seconds),compact=count===1&&natural>cap;
+   const query=`?boundary=${seconds}&cap=${cap}`;
+   await openDirector(query);
    assert.equal(await run(`document.querySelector('select[aria-label="最高视频时长"]').value`),'30');
    await press('.quick-apply-calibration','应用到全剧');
-   await selectDuration('最高视频时长',45);
+   await selectDuration('最高视频时长',cap);
    await until(`document.querySelector('.quick-budget-readout')?.textContent.includes('预计 ${count} 条')`);
    for(const width of widths){
     window.setContentSize(width,940);
@@ -138,7 +167,7 @@ app.whenReady().then(async()=>{
     assert.ok(await run(`(() => {
       const cap=document.querySelector('select[aria-label="最高视频时长"]'), preview=document.querySelector('.quick-budget-readout');
       return [cap,preview].every(node=>{const rect=node.getBoundingClientRect();return rect.width>0&&rect.left>=0&&rect.right<=innerWidth&&node.scrollWidth<=node.clientWidth+1;});
-    })()`),`单场控件被裁切 ${width} / ${seconds}`);
+    })()`),`单场控件被裁切 ${width} / ${cap} / ${seconds}`);
     await press('.director-batch-launcher > button','一键生成整本提示词');
     await until(`document.querySelector('.director-batch-calibration')?.textContent.includes('/ ${count} 条')`);
     const layout=await run(`(() => {
@@ -146,30 +175,94 @@ app.whenReady().then(async()=>{
       const bounds=dialog.getBoundingClientRect();
       return {choices:[...cap.options].map(o=>o.value),value:cap.value,visible:[cap,preview].every(node=>{const rect=node.getBoundingClientRect();return rect.width>0&&rect.left>=bounds.left&&rect.right<=bounds.right&&node.scrollWidth<=node.clientWidth+1;})};
     })()`);
-    assert.deepEqual(layout,{choices:['15','30','45'],value:'45',visible:true},`${width} / ${seconds}`);
+    assert.deepEqual(layout,{choices:['15','30','45'],value:tier,visible:true},`${width} / ${cap} / ${seconds}`);
     await escape();
    }
    await press('.quick-generation-controls button','生成');
    await until(`[...durationFixture.runs.values()].some(row=>row.phase==='completed'&&row.plan?.segments.length===${count})`);
    await until(`document.querySelector('.quick-budget-readout')?.textContent.includes('已划分 ${count} 条')`);
    const savedPlan=await run('durationFixture.saved[0].episodes[0].quickScenePlans[0]');
-   assert.equal(savedPlan.editorialBudget.totalEstimatedSeconds,Number(seconds));
+   assert.equal(savedPlan.editorialBudget.totalEstimatedSeconds,natural);
    assert.equal(savedPlan.editorialBudget.targetCount,count);
+   assert.equal(savedPlan.editorialBudget.compact,compact);
    assert.equal(savedPlan.segments.map(s=>savedPlan.sourceText.slice(s.sourceStart,s.sourceEnd)).join(''),savedPlan.sourceText);
-   if(count===1){
-    assert.equal(savedPlan.segments[0].durationCompression.naturalEstimatedSeconds,Number(seconds));
-    await until(`document.querySelector('.duration-estimate-ready')?.textContent.includes('45 秒')&&document.querySelector('.duration-estimate-tight')?.textContent.includes('自然 48 秒')`);
+   if(compact){
+    const segment=savedPlan.segments[0],compression=segment.durationCompression;
+    assert.equal(segment.naturalEstimatedSeconds,natural);
+    assert.equal(segment.recommendedDurationSeconds,cap);
+    assert.equal(compression.naturalEstimatedSeconds,natural);
+    assert.equal(compression.targetDurationSeconds,cap);
+    assert.equal(compression.paceFactor,Math.round(natural/cap*10000)/10000);
+    assert.match(compression.kind,new RegExp(`\\b${cap}\\b`));
+    assert.deepEqual(await run('durationFixture.saved[0].episodes[0].prompts[0].durationCompression'),compression);
+   }else{
+    assert.ok(savedPlan.segments.every(segment=>segment.durationCompression===undefined));
    }
-   if(seconds==='50.00'){
-    await window.loadURL(target+'scripts/fixtures/director-duration.html?boundary='+seconds+'&reopen=1');
-    await press('#app-sidebar button','导演工作台');
+   if(natural===({15:18,30:35,45:50})[cap]){
+    await assertCompactReference(cap,seconds);
+    await openDirector(query+'&reopen=1');
     await until(`document.querySelector('.quick-budget-readout')?.textContent.includes('已划分 1 条')`);
-    await press('.quick-source-tabs button','自动分段稿 · 1 段');
-    await until(`document.querySelector('.quick-plan-timing')?.textContent.includes('自然 50 秒')`);
+    await assertCompactReference(cap,seconds);
     assert.deepEqual(await run('durationFixture.calls'),[]);
    }
    assert.deepEqual(await run('durationFixture.unexpected'),[]);
   }
+  await openDirector('?saved237=1');
+  const historical=await run('durationFixture.saved[0].episodes[0]');
+  assert.deepEqual(historical.prompts.map(row=>row.label),['1-1-1','1-1-2']);
+  assert.equal(historical.quickScenePlans[0].editorialBudget.totalEstimatedSeconds,32);
+  await until(`document.querySelector('.quick-budget-readout')?.textContent.includes('已划分 2 条')
+    &&document.querySelector('.director-stage')?.textContent.includes('旧版提示词，第 1 条。')
+    &&document.querySelector('.director-stage')?.textContent.includes('旧版提示词，第 2 条。')`);
+  assert.equal(await run(`[...document.querySelectorAll('.quick-run-warning')].some(node=>node.textContent.includes('设定已变化'))`),false);
+  assert.deepEqual(await run('durationFixture.calls'),[]);
+  await press('.quick-generation-controls button','生成');
+  await until(`[...durationFixture.runs.values()].some(row=>row.phase==='completed')
+    &&document.querySelector('.quick-budget-readout')?.textContent.includes('已划分 1 条')`);
+  const regenerated=await run('durationFixture.saved[0]');
+  assert.deepEqual(regenerated.episodes[0].prompts.map(row=>row.label),['1-1-1']);
+  assert.equal(regenerated.episodes[0].prompts[0].durationCompression.naturalEstimatedSeconds,32);
+  assert.equal(regenerated.episodes[0].quickScenePlans.length,2);
+  for(const old of historical.prompts)assert.ok(regenerated.promptHistory.some(row=>row.id===old.id&&row.label===old.label&&row.content===old.content));
+  await openDirector('?saved237=1&reopen=1');
+  await until(`document.querySelector('.quick-budget-readout')?.textContent.includes('已划分 1 条')`);
+  await assertCompactReference(30,32);
+  assert.deepEqual(await run('durationFixture.calls'),[]);
+
+  const staleNotice=`[...document.querySelectorAll('.quick-run-warning')].some(node=>node.textContent.includes('设定已变化'))`;
+  const openOldPace=async()=>{
+   await openDirector('?savedPace=1');
+   await until(`document.querySelector('.quick-budget-readout')?.textContent.includes('已划分 2 条')`);
+   assert.equal(await run(`document.querySelector('input[aria-label="短剧节奏梯度"]').value`),'-150');
+   assert.equal(await run(staleNotice),false);
+  };
+  await openOldPace();
+  assert.equal(await run('durationFixture.saved[0].episodes[0].quickScenePlans[0].editorialBudget.timingScale'),32/57.65);
+  await run(`document.querySelector('.director-pace-rail').dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true,cancelable:true}))`);
+  await until(staleNotice);
+  assert.equal(await run(`document.querySelector('input[aria-label="短剧节奏梯度"]').value`),'-145');
+  assert.deepEqual(await run('durationFixture.calls'),[]);
+
+  await openOldPace();
+  await run(`(() => {
+   const editor=document.querySelector('.quick-scene-textarea[contenteditable="true"]');
+   editor.focus();
+   editor.append(document.createElement('br'),document.createTextNode('△ 她等待两秒。'));
+   editor.dispatchEvent(new InputEvent('input',{bubbles:true}));
+   editor.blur();
+  })()`);
+  await until(staleNotice);
+  assert.deepEqual(await run('durationFixture.calls'),[]);
+
+  await openOldPace();
+  await press('.quick-generation-controls button','生成');
+  await until(`[...durationFixture.runs.values()].some(row=>row.phase==='completed')`);
+  const preciseRun=await run('[...durationFixture.runs.values()].find(row=>row.phase==="completed")');
+  assert.equal(preciseRun.snapshot.timingScale,0.55);
+  assert.equal(preciseRun.plan.editorialBudget.totalEstimatedSeconds,31.7075);
+  assert.equal(preciseRun.plan.segments.length,1);
+  assert.equal(await run(staleNotice),false);
+
   for(const kind of ['native','legacy']){
    await window.loadURL(target+'scripts/fixtures/director-duration.html?repair45='+kind);
    await press('#app-sidebar button','导演工作台');
@@ -199,7 +292,9 @@ app.whenReady().then(async()=>{
   console.log(JSON.stringify({widths,exactBatches:[3,1,1,1,3],partialResultsPersistBeforeRetry:true,deepSeekFastAndOtherProfilesUnchanged:true,preciseHiddenFailureTooltip:true,
    headerAlignmentAndPurple:true,progressSummaryAndCancellation:true,legacy35MappedTo30:true,manualCuts:true,staleManualEdit:true,keyboardTooltip:true,
    overloadKeepsFirstDraft:true,explicitResegmentAfterConfirmation:true,legacyV2ReadAndExplicitV3Reestimate:true,
-   exact45SecondBoundaries:boundaries,compressedSceneReopened:true,overload51AndResegment:['native','legacy'],paidCalls:0}));
+   exactSecondBoundaries:boundaries,compressedSceneReopened:[15,30,45],historicalV237PreservedThenRegenerated:true,
+   historicalCompactPace:{pace:-150,sourceAndPaceChangesDetected:true,newScale:0.55,newTotal:31.7075},
+   overload51AndResegment:['native','legacy'],paidCalls:0}));
  }catch(error){exit=1;console.error(error);}
  finally{
   window?.destroy();await server?.close();

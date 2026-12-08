@@ -21,7 +21,7 @@ function fixture(source, candidate, { maxDurationSeconds = 30 } = {}) {
     state = result.state;
     return result;
   };
-  const controller = createQuickGenerationController({legacyPromptReview:true,
+  const controllerDeps = {legacyPromptReview:true,
     groundedTiming: true, maxQualityAttempts: 1, getContext,
     checkpoints: {
       save: async ({ run }) => records.set(run.id, structuredClone(run)),
@@ -37,8 +37,9 @@ function fixture(source, candidate, { maxDurationSeconds = 30 } = {}) {
       return expectedLabels.map(label => preservedPrompts.find(prompt => prompt.label === label)?.content || `${label}\n本次新生成的完整提示词。`).join('\n\n');
     },
     commitProgress: run => commit(run, true), commitRun: run => commit(run, false),
-  });
-  return { request, controller, records, calls, get state() { return state; }, set state(value) { state = value; } };
+  };
+  const reopen = options=>createQuickGenerationController({...controllerDeps,...options});
+  return { request, controller:reopen(), reopen, records, calls, get state() { return state; }, set state(value) { state = value; } };
 }
 
 async function seedPartial(f, source, timings) {
@@ -122,6 +123,60 @@ test('new sixteen-beat model plan becomes four full clips before Skill and saves
  assert.deepEqual(f.state.directorProjects[0].episodes[0].prompts.map(p=>p.recommendedDurationSeconds),[30,30,30,6]);
  assert.equal(done.plan.segments.map(s=>done.plan.sourceText.slice(s.sourceStart,s.sourceEnd)).join(''),tape.sourceText);
  assert.equal(f.state.directorProjects[0].promptHistory.length,4);
+});
+
+for (const plannerFailed of [false,true]) {
+  test(`classic 15-second compact plan ${plannerFailed?'recovers locally':'recalibrates and merges'} and restores through the real store`,async()=>{
+    const source='1-1 景：屋内 日 内\n甲：'+'天'.repeat(36)+'。\n乙：'+'地'.repeat(36)+'。';
+    const tape=buildSceneSourceTape(source);
+    const candidate={segments:tape.units.map(unit=>({
+      end:{unitId:unit.id},timing:{speechSeconds:4,actionSeconds:0,overlapSeconds:0,transitionSeconds:0},
+      startState:'原文起点',endState:'原文终点',boundary:'换话',visualNotes:[],
+    }))};
+    const f=fixture(source,plannerFailed?null:candidate,{maxDurationSeconds:15});
+    const done=await f.controller.start(f.request);
+    assert.equal(done.phase,'completed',JSON.stringify(done.errors));
+    assert.deepEqual(done.plan.segments.map(item=>item.estimatedSeconds),[15]);
+    assert.equal(done.plan.segments[0].durationCompression.naturalEstimatedSeconds,18);
+    assert.equal(done.plan.segments[0].durationCompression.paceFactor,1.2);
+    if(plannerFailed)assert.equal(done.planRecovery.method,'source-timing-recovery');
+    else assert.ok(done.timingCalibration.changes.some(entry=>entry.wholeSceneMerged));
+
+    f.state.directorProjects[0].promptHistory=[];
+    Object.assign(f.state.directorProjects[0].episodes[0],{prompts:[],quickScenePlans:[],activeQuickScenePlanIds:{}});
+    f.records.set(done.id,JSON.parse(JSON.stringify(done)));
+    const reopened=f.reopen({editorialPlanning:true});
+    await reopened.restore();
+    const restored=await reopened.resume(done.id,{restoreOutput:true});
+    assert.deepEqual(restored.plan,done.plan);
+    assert.deepEqual(restored.promptIds,done.promptIds);
+    assert.deepEqual(f.state.directorProjects[0].episodes[0].prompts[0].durationCompression,done.plan.segments[0].durationCompression);
+    assert.deepEqual(f.calls,['plan','whole-scene','audit']);
+  });
+}
+
+test('production editorial controller resumes a legal unpaid classic checkpoint using its original partition',async()=>{
+  const source='1-1 景：屋内 日 内\n甲：'+'天'.repeat(44)+'。\n乙：'+'地'.repeat(44)+'。';
+  const seed=fixture(source,null,{maxDurationSeconds:15});
+  const tape=buildSceneSourceTape(source);
+  const candidate={segments:tape.units.map(unit=>({
+    end:{unitId:unit.id},timing:{speechSeconds:11,actionSeconds:0,overlapSeconds:0,transitionSeconds:0},
+    startState:'原文起点',endState:'原文终点',boundary:'换话',visualNotes:[],
+  }))};
+  const started=fixture(source,candidate,{maxDurationSeconds:15});
+  const first=await started.controller.start(started.request);
+  assert.equal(first.phase,'completed');
+  seed.records.set(first.id,JSON.parse(JSON.stringify({
+    ...first,phase:'paused',checks:{audited:false,ranges:{}},segmentDrafts:{},wholeSceneResponses:[],
+    wholeSceneOutput:'',processedWholeSceneResponseIndex:-1,
+  })));
+  const reopened=seed.reopen({editorialPlanning:true});
+  await reopened.restore();
+  const done=await reopened.resume(first.id);
+  assert.equal(done.phase,'completed',JSON.stringify(done.errors));
+  assert.deepEqual(done.plan,first.plan);
+  assert.deepEqual(done.promptIds,first.promptIds);
+  assert.deepEqual(seed.calls,['whole-scene','audit']);
 });
 
 test('version 7 partial paid partition stays immutable when source parsing reduces its estimated duration', async () => {
@@ -236,10 +291,10 @@ test('version 4 unfinished 30-plus-short-tail plan upgrades to the authorized si
 
 test('version 4 interrupted 15-second plan cannot reuse a half-sentence boundary and keeps its prior paid card unchanged', async () => {
   const finalSpeech = '现在这个危险的情况，先活过这七天再说。';
-  const source = `1-1 景：走廊 清晨 内\n甲：${'甲'.repeat(55)}。\n乙：${finalSpeech}`;
+  const source = `1-1 景：走廊 清晨 内\n甲：${'甲'.repeat(56)}。\n乙：${finalSpeech}`;
   const tape = buildSceneSourceTape(source), cut = tape.sourceText.indexOf('情况');
   const candidate = { segments: [
-    { end: { unitId: 'u1' }, timing: { speechSeconds: 13.75, actionSeconds: 0, overlapSeconds: 0, transitionSeconds: 0 }, startState: '甲交代', endState: '甲收句', boundary: '切乙', visualNotes: [] },
+    { end: { unitId: 'u1' }, timing: { speechSeconds: 14, actionSeconds: 0, overlapSeconds: 0, transitionSeconds: 0 }, startState: '甲交代', endState: '甲收句', boundary: '切乙', visualNotes: [] },
     { end: { unitId: 'u2' }, timing: { speechSeconds: 4.25, actionSeconds: 0, overlapSeconds: 0, transitionSeconds: 0 }, startState: '乙等待', endState: '乙说完整句', boundary: 'scene-end', visualNotes: [] },
   ] };
   const f = fixture(source, candidate, { maxDurationSeconds: 15 });

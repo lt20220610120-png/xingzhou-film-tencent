@@ -1,6 +1,7 @@
 import { parseStructuredJson, validateScenePlan } from './directorSegmentation.js';
 import { getDirectorSegmentTimingFacts, recalibrateScenePlanTimings } from './directorTiming.js';
 import { packScenePlan } from './directorPlanPacking.js';
+import { isStandardDirectorDuration, sumDirectorSeconds, wholeSceneCompression } from './directorDurationPolicy.js';
 
 // Accept a complete JSON object surrounded by commentary/fences, never guess
 // missing braces or rewrite quoted source anchors in a truncated response.
@@ -43,7 +44,9 @@ export function recoverScenePlan({ tape, maxDurationSeconds }) {
   const facts = getDirectorSegmentTimingFacts({ sourceText: tape.sourceText, maxDurationSeconds });
   const unknown = facts.actionCues.filter(cue => !cue.bounded);
   const unknownSeconds = unknown.reduce((n, cue) => n + Math.max(3, cue.minimumSeconds || 0), 0);
-  const actionSeconds = facts.actionTimeline.actionSeconds + unknownSeconds;
+  const useLocalCompression = isStandardDirectorDuration(maxDurationSeconds) && maxDurationSeconds !== 45;
+  const knownActionSeconds = facts.actionTimeline.actionSeconds;
+  const actionSeconds = useLocalCompression ? sumDirectorSeconds([knownActionSeconds, unknownSeconds]) : knownActionSeconds + unknownSeconds;
   const timing = { speechSeconds: facts.speechSecondsAt4, actionSeconds, overlapSeconds: facts.actionTimeline.overlapSeconds, transitionSeconds: 0 };
   // A static/source-only shot still has a visible performance, not zero time.
   if (timing.speechSeconds + timing.actionSeconds - timing.overlapSeconds <= 0) timing.actionSeconds = Math.min(2, maxDurationSeconds || 35);
@@ -54,7 +57,18 @@ export function recoverScenePlan({ tape, maxDurationSeconds }) {
     boundary: 'scene-end', visualNotes: [],
   }] };
   const options = { tape, maxDurationSeconds };
-  const rehearsed = maxDurationSeconds === 45 ? recalibrateScenePlanTimings(candidate, options).candidate : candidate;
+  let rehearsed = candidate;
+  if (maxDurationSeconds === 45) {
+    rehearsed = recalibrateScenePlanTimings(candidate, options).candidate;
+  } else if (useLocalCompression) {
+    const naturalEstimatedSeconds = sumDirectorSeconds([timing.speechSeconds, timing.actionSeconds, -timing.overlapSeconds, timing.transitionSeconds]);
+    const sourceLength = tape.sourceText.length;
+    const compression = wholeSceneCompression({ naturalEstimatedSeconds, maxDurationSeconds, sourceEnd: sourceLength, sourceLength, segmentCount: 1 });
+    if (compression) Object.assign(candidate.segments[0], {
+      naturalEstimatedSeconds, durationCompression: compression,
+      estimatedSeconds: compression.targetDurationSeconds, recommendedDurationSeconds: compression.targetDurationSeconds,
+    });
+  }
   const packed = packScenePlan(rehearsed, options);
   const result = validateScenePlan(packed.candidate, { tape, maxDurationSeconds, groundedTiming: true });
   return { ...result, candidate: packed.candidate, method: 'source-timing-recovery', estimatedUnknownActions: unknown.length };

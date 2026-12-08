@@ -93,8 +93,14 @@ export function directorPaceDescription(value) {
 
 // Keep the original 30-second marker readable in existing plans and checkpoints.
 export const WHOLE_SCENE_COMPRESSION_KIND = 'whole-scene-30-second-fast-pace';
-const compressionKinds = { 30: WHOLE_SCENE_COMPRESSION_KIND, 45: 'whole-scene-45-second-fast-pace' };
-export const wholeSceneCompressionLimit = selection => Object.hasOwn(compressionKinds, selection)
+const compressionKinds = {
+  15: 'whole-scene-15-second-fast-pace',
+  30: WHOLE_SCENE_COMPRESSION_KIND,
+  45: 'whole-scene-45-second-fast-pace',
+};
+
+export const isStandardDirectorDuration = selection => Number.isInteger(selection) && Object.hasOwn(compressionKinds, selection);
+export const wholeSceneCompressionLimit = selection => isStandardDirectorDuration(selection)
   ? maxNaturalDurationForLimit(selection) : effectiveDirectorDurationLimit(selection);
 
 export function wholeSceneCompression({ naturalEstimatedSeconds, maxDurationSeconds, sourceStart = 0, sourceEnd, sourceLength, segmentCount } = {}) {

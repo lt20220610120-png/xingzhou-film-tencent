@@ -2,29 +2,72 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSceneSourceTape } from './directorSegmentation.js';
 import { parseDirectorDialogues } from './directorDialogue.js';
-import { buildEditorialSceneFacts, createSceneDurationBudget, directorSceneCalibration, planEditorialScene, validateEditorialPlan, estimateSpokenPerformance } from './directorSceneBudget.js';
+import { buildEditorialSceneFacts, createSceneDurationBudget, directorSceneCalibration, directorBatchCalibration, planEditorialScene, validateEditorialPlan, estimateSpokenPerformance } from './directorSceneBudget.js';
 
-test('45-second calibrated and model plans use the exact whole-scene duration before counting clips', () => {
-  for (const [tail, extra, total, count] of [[5.01, 0, 45.01, 1], [10, 0, 50, 1], [10.01, 0, 50.01, 2], [10.001,0,50.001,2], [15, 40, 95, 3]]) {
-    const actions = [20, 20, tail, ...(extra ? [20, 20] : [])];
-    const tape = buildSceneSourceTape(actions.map(seconds => `△ 她等待 ${seconds} 秒。`).join('\n'));
-    const calibration = directorSceneCalibration(tape, { pace: 100, maxDurationSeconds: 45 });
-    assert.equal(calibration.targetCount, count);
-    for (const options of [{ timingScale: calibration.timingScale }, { assessment: { estimatedSceneSeconds: total } }]) {
-      const plan = planEditorialScene({ tape, maxDurationSeconds: 45, ...options });
-      assert.equal(plan.editorialBudget.totalEstimatedSeconds, total);
-      assert.equal(plan.editorialBudget.targetCount, count);
-      assert.equal(plan.segments.length, count);
-      assert.equal(plan.segments.map(clip => tape.sourceText.slice(clip.sourceStart, clip.sourceEnd)).join(''), tape.sourceText);
-      assert.ok(validateEditorialPlan(JSON.parse(JSON.stringify(plan)), tape, 45));
-      if (count === 1) {
-        const clip = plan.segments[0];
-        assert.equal(clip.recommendedDurationSeconds, 45);
-        assert.equal(clip.durationCompression.naturalEstimatedSeconds, total);
-        assert.equal(clip.durationCompression.paceFactor, Math.round(total / 45 * 10000) / 10000);
+test('all standard tiers count an unrounded budget the same in both previews and in planning', () => {
+  const cases = [
+    [15, [[15, 1], [15.01, 1], [17.5, 1], [18, 1], [18.001, 2], [18.01, 2], [35, 3]]],
+    [30, [[30, 1], [30.01, 1], [32, 1], [35, 1], [35.001, 2], [35.01, 2], [65, 3]]],
+    [45, [[45, 1], [45.01, 1], [50, 1], [50.001, 2], [50.01, 2], [95, 3]]],
+  ];
+  for (const [maxDurationSeconds, durations] of cases) {
+    for (const [total, count] of durations) {
+      const tape = buildSceneSourceTape(Array.from({length: 3}, (_, index) =>
+        `△ 她等待 ${index === 2 ? Number((total - 10).toFixed(3)) : 5} 秒。`).join('\n'));
+      const calibration = directorSceneCalibration(tape, { pace: 100, maxDurationSeconds });
+      assert.equal(calibration.totalEstimatedSeconds, total);
+      assert.equal(calibration.targetCount, count);
+      assert.equal(directorBatchCalibration(calibration, maxDurationSeconds).targetCount, count);
+      for (const options of [{ timingScale: calibration.timingScale }, { assessment: { estimatedSceneSeconds: total } }]) {
+        const plan = planEditorialScene({ tape, maxDurationSeconds, ...options });
+        assert.equal(plan.editorialBudget.totalEstimatedSeconds, total);
+        assert.equal(plan.editorialBudget.targetCount, count);
+        assert.equal(plan.segments.length, count);
+        assert.equal(plan.segments.map(clip => tape.sourceText.slice(clip.sourceStart, clip.sourceEnd)).join(''), tape.sourceText);
+        assert.ok(validateEditorialPlan(JSON.parse(JSON.stringify(plan)), tape, maxDurationSeconds));
+        if (count === 1 && total > maxDurationSeconds) {
+          const clip = plan.segments[0];
+          assert.equal(clip.recommendedDurationSeconds, maxDurationSeconds);
+          assert.equal(clip.naturalEstimatedSeconds, total);
+          assert.equal(clip.durationCompression.naturalEstimatedSeconds, total);
+          assert.equal(clip.durationCompression.paceFactor, Math.round(total / maxDurationSeconds * 10000) / 10000);
+          const invalid = structuredClone(plan);
+          delete invalid.segments[0].durationCompression;
+          assert.equal(validateEditorialPlan(invalid, tape, maxDurationSeconds), false);
+        } else {
+          assert.ok(plan.segments.every(segment => !segment.durationCompression));
+        }
       }
     }
   }
+});
+
+test('live planning applies the same safety boundaries when it accepts a different model estimate', () => {
+  for (const [maxDurationSeconds, boundary, clipCount] of [
+    [15, 18, 1], [15, 18.001, 2],
+    [30, 35, 1], [30, 35.001, 2],
+    [45, 50, 1], [45, 50.001, 2],
+  ]) {
+    const tape = buildSceneSourceTape(`△ 她等待 5 秒。\n△ 他停顿 ${maxDurationSeconds - 3} 秒。`);
+    const plan = planEditorialScene({ tape, maxDurationSeconds, strictModelCap: true, assessment: { estimatedSceneSeconds: boundary } });
+    assert.equal(plan.editorialBudget.estimateSource, 'model');
+    assert.equal(plan.editorialBudget.totalEstimatedSeconds, boundary);
+    assert.equal(plan.segments.length, clipCount);
+    assert.equal(plan.segments[0].durationCompression?.naturalEstimatedSeconds, clipCount === 1 ? boundary : undefined);
+    assert.ok(validateEditorialPlan(plan, tape, maxDurationSeconds));
+  }
+});
+
+test('historical automatic and custom selections keep their existing rules', () => {
+  const tape = buildSceneSourceTape('△ 她等待 19 秒。\n△ 他停顿 19 秒。');
+  const automatic = planEditorialScene({ tape, maxDurationSeconds: 0, timingScale: 1 });
+  assert.equal(automatic.editorialBudget.maxDurationSeconds, 35);
+  assert.equal(automatic.segments.length, 2);
+  const customTape = buildSceneSourceTape('△ 她等待 10 秒。\n△ 他停顿 10 秒。');
+  const custom = planEditorialScene({ tape: customTape, maxDurationSeconds: 20, assessment: { estimatedSceneSeconds: 22 } });
+  assert.equal(custom.segments.length, 1);
+  assert.equal(custom.segments[0].durationCompression, undefined);
+  assert.throws(() => planEditorialScene({ tape, maxDurationSeconds: 36 }), /0～35/);
 });
 
 test('an overloaded first draft can require multiple clips even when its 45-second plan predicted one', () => {
@@ -47,15 +90,15 @@ test('a calibrated reference near 45 seconds controls the budget of larger scene
   const plan=planEditorialScene({tape:double,maxDurationSeconds,pace:chosen.pace,timingScale:chosen.timingScale,assessment:{estimatedSceneSeconds:180}});
   assert.equal(plan.editorialBudget.totalEstimatedSeconds,chosen.totalEstimatedSeconds*2);
   assert.equal(plan.segments.length,3);
-  const reference=candidates.find(budget=>budget.totalEstimatedSeconds===30);
+  const reference=candidates.find(budget=>Math.round(budget.totalEstimatedSeconds)===30);
   assert.equal(reference.targetCount,1);
   const changedCap=directorSceneCalibration(anchor,{pace:reference.pace,maxDurationSeconds:15});
-  assert.equal(changedCap.totalEstimatedSeconds,30);
+  assert.equal(changedCap.totalEstimatedSeconds,reference.totalEstimatedSeconds);
   assert.equal(changedCap.timingScale,reference.timingScale);
   assert.equal(changedCap.targetCount,2);
   const twice=planEditorialScene({tape:double,maxDurationSeconds,pace:reference.pace,timingScale:reference.timingScale});
-  assert.equal(twice.editorialBudget.totalEstimatedSeconds,60);
-  assert.equal(twice.segments.length,2);
+  assert.equal(twice.editorialBudget.totalEstimatedSeconds,reference.totalEstimatedSeconds*2);
+  assert.equal(twice.segments.length,Math.ceil(twice.editorialBudget.totalEstimatedSeconds/30));
   assert.ok(validateEditorialPlan(twice,double,maxDurationSeconds));
 });
 import { manorScene, englishManorScene } from './directorSceneBudget.fixtures.js';
@@ -92,8 +135,8 @@ test('fixed scene budget: 50 seconds uses 2 clips; 70 uses 3 regardless of propo
   }
 });
 
-test('32/33 second single performance may compact into 30; 35/38 seconds require two', () => {
-  for (const [total, count] of [[32,1],[33,1],[35,2],[38,2]]) {
+test('32/33/35 seconds may compact into 30; 38 seconds requires two', () => {
+  for (const [total, count] of [[32,1],[33,1],[35,1],[38,2]]) {
     assert.equal(createSceneDurationBudget({ facts:{referenceSeconds:total,speechSeconds:total,explicitActionSeconds:0},maxDurationSeconds:30,assessment:{estimatedSceneSeconds:total} }).targetCount, count);
   }
 });

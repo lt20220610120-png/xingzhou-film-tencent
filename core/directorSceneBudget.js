@@ -1,9 +1,10 @@
 import { parseDirectorDialogues } from './directorDialogue.js';
 import { extractDirectorVisualBeats } from './directorTiming.js';
 import { assertDirectorTimingScale, effectiveDirectorDurationLimit, resolveDirectorPaceProfile, DEFAULT_DIRECTOR_PACE, MIN_DIRECTOR_PACE,
-  scaleDirectorSeconds, sumDirectorSeconds, wholeSceneCompression, wholeSceneCompressionLimit, validWholeSceneCompression } from './directorDurationPolicy.js';
+  scaleDirectorSeconds, sumDirectorSeconds, isStandardDirectorDuration, wholeSceneCompression, wholeSceneCompressionLimit, validWholeSceneCompression } from './directorDurationPolicy.js';
 
-export const EDITORIAL_PLAN_VERSION = 1;
+const LEGACY_EDITORIAL_PLAN_VERSION = 1;
+export const EDITORIAL_PLAN_VERSION = 2;
 const round = n => Math.round(n * 100) / 100;
 const warn = (code, message, segmentIndex) => ({ code, message, ...(segmentIndex ? { segmentIndex } : {}) });
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
@@ -115,7 +116,7 @@ export function buildEditorialSceneFacts(tape, options = {}) {
 
 export function directorSceneClipCount(total, selection, { calibrated = true } = {}) {
   const limit = effectiveDirectorDurationLimit(selection);
-  const compact = selection === 45
+  const compact = isStandardDirectorDuration(selection)
     ? total > limit && total <= wholeSceneCompressionLimit(selection)
     : !calibrated && total > limit && total <= limit * 1.1 && total < limit + 5;
   return { targetCount: Math.max(1, Math.ceil((compact ? limit : total) / limit)), compact };
@@ -126,7 +127,7 @@ export function createSceneDurationBudget({ facts, maxDurationSeconds, assessmen
   const paceProfile = resolveDirectorPaceProfile(pace ?? facts?.pace ?? DEFAULT_DIRECTOR_PACE);
   const warnings = [];
   const scale=assertDirectorTimingScale(timingScale);
-  const exact = maxDurationSeconds === 45;
+  const exact = isStandardDirectorDuration(maxDurationSeconds);
   const reference = exact ? facts.unroundedReferenceSeconds ?? facts.referenceSeconds : facts.referenceSeconds;
   const calibrated=scale!==undefined || paceProfile.pace<-100;
   if(calibrated){
@@ -187,7 +188,7 @@ export function directorSceneCalibration(tape,{pace,maxDurationSeconds}){
 
 export function directorBatchCalibration(calibration, maxDurationSeconds) {
   if (!calibration) return null;
-  const exact = maxDurationSeconds === 45;
+  const exact = isStandardDirectorDuration(maxDurationSeconds);
   const totalEstimatedSeconds = (exact ? calibration.unroundedTotalEstimatedSeconds : calibration.legacyTotalEstimatedSeconds) ?? calibration.totalEstimatedSeconds;
   const timingScale = (exact ? calibration.unroundedTimingScale : calibration.legacyTimingScale) ?? calibration.timingScale;
   return { totalEstimatedSeconds, timingScale, ...directorSceneClipCount(totalEstimatedSeconds,maxDurationSeconds) };
@@ -243,7 +244,8 @@ export function planEditorialScene({ tape, maxDurationSeconds, assessment, pace,
   if (!tape?.sourceText?.trim()) throw new Error('当前场景没有可分段正文');
   const budget = createSceneDurationBudget({ facts, maxDurationSeconds, assessment, pace: pace ?? facts.pace, timingScale, strictModelCap });
   if(Number.isInteger(minimumSegments))budget.targetCount=Math.max(budget.targetCount,minimumSegments);
-  if(maxDurationSeconds===45&&budget.targetCount>1)budget.compact=false;
+  const standard = isStandardDirectorDuration(maxDurationSeconds);
+  if (standard && budget.targetCount > 1) budget.compact = false;
   const source = tape.sourceText, positions = cutPositions(tape, facts);
   const warnings = [...budget.warnings];
   const count = Math.min(budget.targetCount, positions.length - 1);
@@ -282,9 +284,9 @@ export function planEditorialScene({ tape, maxDurationSeconds, assessment, pace,
   const segments = ends.map((endIndex, index) => {
     const sourceStart = positions[startIndex], sourceEnd = positions[endIndex];
     const fullScene = sourceStart === 0 && sourceEnd === source.length;
-    const natural = maxDurationSeconds===45&&fullScene ? budget.totalEstimatedSeconds : round(seconds(startIndex, endIndex) || budget.totalEstimatedSeconds);
+    const natural = standard && fullScene ? budget.totalEstimatedSeconds : round(seconds(startIndex, endIndex) || budget.totalEstimatedSeconds);
     const target = Math.max(1, Math.min(budget.maxDurationSeconds, Math.ceil(natural)));
-    const durationCompression = maxDurationSeconds===45&&budget.compact
+    const durationCompression = standard && budget.compact
       ? wholeSceneCompression({naturalEstimatedSeconds:natural,maxDurationSeconds,sourceStart,sourceEnd,sourceLength:source.length,segmentCount:ends.length}) : null;
     if (!durationCompression && natural > budget.maxDurationSeconds * 1.1) warnings.push(warn('PACE_REVIEW', '本段完整表演较密集，已生成提示词；可调整节奏或人工分段。', index + 1));
     if (sourceEnd < source.length && boundaryCost(source, facts, sourceEnd, new Set()) >= 16) {
@@ -310,20 +312,24 @@ export function planEditorialScene({ tape, maxDurationSeconds, assessment, pace,
  * range, duration-target or fixed-count integrity. No word-rate rejection. */
 export function validateEditorialPlan(plan, tape, maxDurationSeconds) {
   const budget = plan?.editorialBudget;
-  if (budget?.version !== EDITORIAL_PLAN_VERSION || !Array.isArray(plan.segments) || !plan.segments.length
+  const current = budget?.version === EDITORIAL_PLAN_VERSION;
+  if ((!current && budget?.version !== LEGACY_EDITORIAL_PLAN_VERSION) || !Array.isArray(plan.segments) || !plan.segments.length
     || !Number.isFinite(budget.totalEstimatedSeconds) || budget.totalEstimatedSeconds <= 0
     || budget.actualCount !== plan.segments.length || budget.targetCount < budget.actualCount
     || budget.maxDurationSeconds !== effectiveDirectorDurationLimit(maxDurationSeconds)) return false;
-  if (maxDurationSeconds === 45) {
+  // Editorial v1 only recorded whole-scene compression for the 45-second tier.
+  // Keep the saved counts for its unmarked 15- and 30-second plans.
+  const supportsCompression = current ? isStandardDirectorDuration(maxDurationSeconds) : maxDurationSeconds === 45;
+  if (supportsCompression) {
     const expected = directorSceneClipCount(budget.totalEstimatedSeconds,maxDurationSeconds);
     if (!Number.isInteger(budget.targetCount) || budget.targetCount < expected.targetCount
       || budget.compact !== (expected.compact && budget.targetCount === 1)) return false;
   }
   let end = 0;
   for (const segment of plan.segments) {
-    const compressed = maxDurationSeconds === 45 && budget.compact === true && budget.targetCount === 1
+    const compressed = supportsCompression && budget.compact === true && budget.targetCount === 1
       && validWholeSceneCompression(segment,{maxDurationSeconds,sourceLength:tape.sourceText.length,segmentCount:plan.segments.length,naturalEstimatedSeconds:budget.totalEstimatedSeconds});
-    if (maxDurationSeconds === 45 && budget.compact === true && !compressed
+    if (supportsCompression && budget.compact === true && !compressed
       || (segment.durationCompression || segment.naturalEstimatedSeconds !== undefined) && !compressed) return false;
     if (segment.sourceStart !== end || !Number.isInteger(segment.sourceEnd) || segment.sourceEnd <= end || segment.sourceEnd > tape.sourceText.length
       || !Number.isFinite(segment.editorialEstimatedSeconds) || segment.editorialEstimatedSeconds <= 0

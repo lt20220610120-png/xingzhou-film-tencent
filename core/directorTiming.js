@@ -1,6 +1,6 @@
 import { parseDirectorDialogues, countDialogueCharacters, unmarkedDirectorActionRanges } from './directorDialogue.js';
 import { describeDirectorActionTiming, estimateDirectorActionTimeline, DIRECTOR_ACTION_TIMING_REFERENCE } from './directorActionTiming.js';
-import { wholeSceneCompression, wholeSceneCompressionLimit, effectiveDirectorDurationLimit, sumDirectorSeconds } from './directorDurationPolicy.js';
+import { wholeSceneCompression, wholeSceneCompressionLimit, effectiveDirectorDurationLimit, isStandardDirectorDuration, sumDirectorSeconds } from './directorDurationPolicy.js';
 
 export const DIRECTOR_SPEECH_CHARACTERS_PER_SECOND = 4;
 const slowRate = 3;
@@ -69,7 +69,7 @@ export const getDirectorSegmentTimingFacts = ({ sourceText, sourceStart = 0, sou
   const establishingSeconds = Number.isInteger(maxDurationSeconds) && maxDurationSeconds > 0 ? Math.min(2, maxDurationSeconds) : 2;
   const actionCues = allBeats.filter(beat => beat.sourceEnd > sourceStart && beat.sourceStart < end).map(beat => ({ ...beat, sourceStart: Math.max(sourceStart, beat.sourceStart), sourceEnd: Math.min(end, beat.sourceEnd), sourceQuote: source.slice(Math.max(sourceStart, beat.sourceStart), Math.min(end, beat.sourceEnd)), ...(onlyEstablishing && beat === allBeats[0] ? { category: 'establishing-only', seconds: establishingSeconds, typicalSeconds: [1, 2], bounded: true } : {}) }));
   const actionTimeline = estimateDirectorActionTimeline({ sourceText: source, actionCues, dialogues: speech });
-  const useExactTiming = maxDurationSeconds === 45;
+  const useExactTiming = isStandardDirectorDuration(maxDurationSeconds);
   if (useExactTiming) {
     actionTimeline.actionSeconds = sumDirectorSeconds(actionTimeline.cues.filter(cue => cue.bounded).map(cue => cue.seconds));
     actionTimeline.overlapSeconds = sumDirectorSeconds(actionTimeline.cues.map(cue => cue.overlapSeconds));
@@ -123,7 +123,7 @@ export const recalibrateScenePlanTimings = (candidate, { tape, maxDurationSecond
   } catch { return { candidate, changed: false, changes: [] }; }
   if (!Array.isArray(parsed?.segments) || !parsed.segments.every(segment => segment && typeof segment === 'object' && !Array.isArray(segment)) || !tape?.sourceText || !Array.isArray(tape.units)) return { candidate: parsed, changed: false, changes: [] };
   const units = new Map(tape.units.map(unit => [unit.id, unit]));
-  const useExactTiming = maxDurationSeconds === 45;
+  const useExactTiming = isStandardDirectorDuration(maxDurationSeconds);
   const add = useExactTiming ? sumDirectorSeconds : values => values.reduce((total, value) => total + value, 0);
   const dialogues=parseDirectorDialogues(tape.sourceText),visualBeats=extractDirectorVisualBeats(tape.sourceText);
   const changes = [];
@@ -161,7 +161,7 @@ export const recalibrateScenePlanTimings = (candidate, { tape, maxDurationSecond
     sourceStart = sourceEnd;
   }
   // Model boundaries must not destroy simultaneous action/voiceover and turn
-  // one compact scene into a thirty-second clip plus a sliver.
+  // one compact scene into a full clip plus a sliver.
   if (parsed.segments.length > 1 && sourceStart === tape.sourceText.length && Number.isInteger(maxDurationSeconds)) {
     const whole = getDirectorSegmentTimingFacts({ sourceText: tape.sourceText, maxDurationSeconds, dialogues, visualBeats });
     const mergeLimit = wholeSceneCompressionLimit(maxDurationSeconds);

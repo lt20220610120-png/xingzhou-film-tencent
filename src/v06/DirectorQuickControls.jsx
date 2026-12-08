@@ -1,7 +1,7 @@
 import {FormattedText} from '../components/FormattedText.jsx';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { isQuickRunActive } from '../../core/directorQuickGeneration.js';
-import { DEFAULT_DIRECTOR_PACE, MIN_DIRECTOR_PACE, directorPaceLabel, normalizeDirectorPace, resolveDirectorPaceProfile } from '../../core/directorDurationPolicy.js';
+import { DEFAULT_DIRECTOR_PACE, MIN_DIRECTOR_PACE, directorPaceLabel, normalizeDirectorPace, resolveDirectorPaceProfile, validWholeSceneCompression } from '../../core/directorDurationPolicy.js';
 import { buildSceneSourceTape } from '../../core/directorSegmentation.js';
 import { directorSceneCalibration } from '../../core/directorSceneBudget.js';
 import { VIDEO_DURATION_LIMITS } from '../../core/videoDurationMetadata.js';
@@ -79,10 +79,15 @@ export function DirectorQuickProgress({run,sceneText='',maxDurationSeconds=30,pa
     } catch { return null; }
   }, [sceneText, maxDurationSeconds, pace, calibration]);
 
-  const planMatchesCurrentSettings = Boolean(run?.plan?.editorialBudget && !stale && (run.plan.pace ?? run.plan.editorialBudget.pace ?? DEFAULT_DIRECTOR_PACE) === normalizeDirectorPace(pace) && run.plan.maxDurationSeconds === maxDurationSeconds);
-  const shownSeconds = planMatchesCurrentSettings ? Math.round(run.plan.editorialBudget.totalEstimatedSeconds) : liveEstimate && Math.round(liveEstimate.totalEstimatedSeconds);
-  const shownCount = planMatchesCurrentSettings ? run.plan.segments.length : liveEstimate?.targetCount;
-  const shownTier = planMatchesCurrentSettings ? resolveDirectorPaceProfile(run.plan.pace ?? run.plan.editorialBudget.pace ?? pace).tierLabel : liveEstimate?.paceLabel;
+  const plan=run?.plan;
+  const savedPace=plan?.pace ?? plan?.editorialBudget?.pace ?? DEFAULT_DIRECTOR_PACE;
+  const planMatchesCurrentSettings=Boolean(plan && !stale && savedPace===normalizeDirectorPace(pace) && plan.maxDurationSeconds===maxDurationSeconds);
+  const savedSeconds=planMatchesCurrentSettings && (plan.editorialBudget?.totalEstimatedSeconds
+    ?? plan.segments.reduce((total,segment)=>total+(segment.naturalEstimatedSeconds ?? segment.estimatedSeconds),0));
+  const estimateSeconds=savedSeconds || liveEstimate?.totalEstimatedSeconds;
+  const shownSeconds=Number.isFinite(estimateSeconds) ? Math.round(estimateSeconds) : null;
+  const shownCount=planMatchesCurrentSettings ? plan.segments.length : liveEstimate?.targetCount;
+  const shownTier=planMatchesCurrentSettings ? resolveDirectorPaceProfile(savedPace).tierLabel : liveEstimate?.paceLabel;
 
   return <div className="quick-auto-progress">
     <div className="quick-progress-bar">
@@ -105,7 +110,13 @@ export function DirectorQuickProgress({run,sceneText='',maxDurationSeconds=30,pa
     {!!run?.auditWarnings?.length&&<details className="quick-run-warning"><summary>提示词已展示，有 {run.auditWarnings.length} 项核对提醒</summary>{run.auditWarnings.map((item,i)=><p key={i}>{item.segmentIndex?`第 ${item.segmentIndex} 条：`:''}{item.message}</p>)}</details>}
     {(stale||run?.phase==='stale')&&<p className="quick-run-warning">原文或节奏/上限设定已变化，点击“生成”按当前节奏重新划分（上方显示实时预计秒数）。</p>}
     {(error||run?.errors?.[0]?.message)&&<p role="alert" className="quick-run-warning">{error||run.errors[0].message}</p>}
-    {run?.plan&&sourceView==='plan'&&<div className="quick-plan-timing">{run.plan.segments.map(s=><span key={s.id}>（{s.index}）划分参考 {s.recommendedDurationSeconds} 秒{s.durationCompression?.targetDurationSeconds===45?` · 紧凑 · 自然 ${s.naturalEstimatedSeconds} 秒`:''}</span>)}</div>}
+    {plan&&sourceView==='plan'&&<div className="quick-plan-timing">{plan.segments.map(segment=>{
+      const compact=validWholeSceneCompression(segment,{
+        maxDurationSeconds:plan.maxDurationSeconds,sourceLength:plan.sourceText?.length,
+        segmentCount:plan.segments.length,naturalEstimatedSeconds:segment.naturalEstimatedSeconds,
+      });
+      return <span key={segment.id}>（{segment.index}）划分参考 {segment.recommendedDurationSeconds} 秒{compact?` · 紧凑 · 自然 ${Number(segment.naturalEstimatedSeconds.toFixed(3))} 秒`:''}</span>;
+    })}</div>}
     {run&&run.phase!=='completed'&&Object.values(run.segmentDrafts||{}).some(d=>d.prompt?.content)&&<details className="quick-draft-preview"><summary>查看本轮草稿与核对内容</summary>{Object.entries(run.segmentDrafts).map(([id,d])=>d.prompt?.content&&<FormattedText key={id} text={d.prompt.content}/>)}</details>}
     {!!run?.previousDrafts?.length&&<details className="quick-draft-preview"><summary>查看更新前保留的草稿</summary>{run.previousDrafts.map((d,i)=><FormattedText key={i} text={d.prompt.content}/>)}</details>}
   </div>;

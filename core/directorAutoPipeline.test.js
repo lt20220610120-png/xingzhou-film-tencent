@@ -50,7 +50,8 @@ test('whole scene endpoint retains a long scene in one saved prompt and reports 
  assert.match(f.requests.skill.input,/分镜比例和字段完全遵循所选 Skill/);
  const cards=promptsForScene(f.state.directorProjects[0].episodes[0].prompts,'1-1');
  assert.equal(cards.length,1);
- assert.equal(cards[0].recommendedDurationSeconds,run.plan.editorialBudget.totalEstimatedSeconds);
+ assert.equal(Number.isInteger(run.plan.editorialBudget.totalEstimatedSeconds),false);
+ assert.equal(cards[0].recommendedDurationSeconds,Math.ceil(run.plan.editorialBudget.totalEstimatedSeconds));
 });
 
 test('automatic planning outage falls back locally then generates visible prompts with selected pace and durations',async()=>{

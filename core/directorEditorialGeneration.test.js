@@ -4,6 +4,7 @@ import { createQuickGenerationController } from './directorQuickGeneration.js';
 import { commitQuickSceneRun } from './directorQuickStore.js';
 import {commitDirectorResegment} from './directorDurationWorkflow.js';
 import { manorScene, englishManorScene } from './directorSceneBudget.fixtures.js';
+import { durationCapacity, RESEGMENT_DURATION_REASON, VIDEO_DURATION_ESTIMATOR_VERSION } from './videoDurationMetadata.js';
 
 function fixture({ source=manorScene, planner, skill, audit, estimateScene,maxDurationSeconds=32 }={}) {
   let state={accountId:'a',skills:[{id:'s',name:'custom',content:'按括号输出一一对应的编号视频提示词。'}],
@@ -29,6 +30,82 @@ const bulkTiming=(segments,maxDurationSeconds,overload)=>new Map(segments.map(({
  needsResegment:overload&&index===0,capacityStatus:overload&&index===0?'超载需重分':'正常',
  breakdown:{speechSeconds:overload&&index===0?33:8,nonparallelActionSeconds:0,pauseBufferSeconds:3},reason:overload&&index===0?'模拟；需重新划分片段并重新生成提示词。':'模拟',
 }]));
+
+for (const [limit,natural,overload] of [[15,17,19],[30,32,36],[45,47,51]]) {
+ for (const splittable of [true,false]) {
+  test(`compact ${limit}-second draft retains its overload history when resegment ${splittable?'succeeds':'lacks a natural cut'}`,async()=>{
+   const scene = splittable ? `△等待8秒。\n△等待${natural-8}秒。` : `△等待${natural}秒。`;
+   let timingPasses=0;
+   const f=fixture({source:`2-1 景：办公室 日 内\n${scene}`,maxDurationSeconds:limit,
+    planner:()=>JSON.stringify({estimatedSceneSeconds:natural}),
+    skill:payload=>payload.expectedLabels.map(label=>`${label}\n${timingPasses ? '重分正文' : '首次正文'}`).join('\n\n'),
+    estimateScene:async({segments,maxDurationSeconds})=>{
+     const naturalSeconds=timingPasses++===0?overload:10;
+     return new Map(segments.map(({id})=>[id,{
+      version:VIDEO_DURATION_ESTIMATOR_VERSION,status:'estimated',maxDurationSeconds,naturalSeconds,
+      ...durationCapacity(naturalSeconds,maxDurationSeconds),
+      breakdown:{speechSeconds:0,nonparallelActionSeconds:naturalSeconds-1,pauseBufferSeconds:1},
+      reason:naturalSeconds===overload?RESEGMENT_DURATION_REASON:'模拟估时。',
+     }]));
+    },
+   });
+   const controller=createQuickGenerationController(f.deps);
+   const first=await controller.start(f.context());
+   assert.equal(first.phase,'completed',JSON.stringify(first.errors));
+   assert.equal(first.plan.editorialBudget.compact,true);
+   assert.equal(first.plan.segments.length,1);
+   assert.equal(first.plan.segments[0].durationCompression.naturalEstimatedSeconds,natural);
+   const original=structuredClone(f.state.directorProjects[0].episodes[1].prompts[0]);
+   assert.equal(original.durationEstimate.naturalSeconds,overload);
+   assert.equal(original.durationEstimate.capacityStatus,'超载需重分');
+
+   const reopened=createQuickGenerationController(f.deps);
+   await reopened.restore();
+   const restored=await reopened.resume(first.id,{restoreOutput:true});
+   assert.deepEqual(restored.plan,first.plan);
+   assert.deepEqual(restored.promptIds,first.promptIds);
+   const repaired=await reopened.resegment(first.id);
+   const project=f.state.directorProjects[0],episode=project.episodes[1];
+   assert.equal(repaired.phase,'completed',JSON.stringify(repaired.errors));
+   assert.deepEqual(project.promptHistory.find(prompt=>prompt.id===original.id),original);
+   if (splittable) {
+    assert.equal(repaired.durationRepair.error,undefined);
+    assert.equal(repaired.plan.editorialBudget.compact,false);
+    assert.equal(repaired.plan.segments.length,2);
+    assert.ok(repaired.plan.segments.every(segment=>!segment.durationCompression&&segment.naturalEstimatedSeconds===undefined));
+    assert.ok(episode.prompts.every(prompt=>!prompt.durationCompression&&prompt.content.includes('重分正文')));
+    assert.deepEqual(repaired.previousPlans,[first.plan]);
+    assert.equal(f.calls.filter(call=>call.type==='skill').length,2);
+   } else {
+    assert.match(repaired.errors[0].message,/可用切点不足/);
+    assert.match(repaired.durationRepair.error,/已保留首次提示词/);
+    assert.deepEqual(repaired.plan,first.plan);
+    assert.deepEqual(f.records.get(first.id).durationEstimates,first.durationEstimates);
+    assert.deepEqual(episode.prompts,[original]);
+    assert.equal(episode.activeQuickScenePlanIds['2-1'],first.plan.id);
+    assert.equal(f.calls.filter(call=>call.type==='skill').length,1);
+   }
+  });
+ }
+}
+
+test('a resegment with one usable cut keeps the original when the replacement budget requires three clips',async()=>{
+ const speech=(speaker,text)=>`${speaker}：${text.repeat(132)}。`;
+ const source=`2-1 景：办公室 日 内\n${speech('甲','天')}${speech('乙','地')}`;
+ let planCalls=0;
+ const f=fixture({source,maxDurationSeconds:30,
+  planner:()=>JSON.stringify({estimatedSceneSeconds:++planCalls===1?32:80}),
+  estimateScene:async({segments,maxDurationSeconds})=>bulkTiming(segments,maxDurationSeconds,planCalls===1),
+ });
+ const first=await f.controller.start(f.context());
+ assert.equal(first.phase,'completed');
+ assert.equal(first.plan.segments.length,1);
+ const repaired=await f.controller.resegment(first.id);
+ assert.match(repaired.durationRepair.error,/已保留首次提示词/);
+ assert.deepEqual(repaired.plan,first.plan);
+ assert.deepEqual(repaired.durationEstimates,first.durationEstimates);
+ assert.equal(f.calls.filter(call=>call.type==='skill').length,1);
+});
 
 test('overload saves the first body, and only an explicit resegment generates a new draft',async()=>{
  const batchSizes=[];let f;

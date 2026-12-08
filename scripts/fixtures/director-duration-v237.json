@@ -1,0 +1,436 @@
+{
+  "sourceCommit": "dbe4594",
+  "project": {
+    "id": "fixture-director-v237",
+    "name": "隔离估时剧本",
+    "masterScript": "第一集\n1-1 客厅 日 内\n△ 她等待 10 秒。\n△ 他等待 10 秒。\n△ 她等待 10 秒。\n△ 他等待 2 秒。",
+    "episodes": [
+      {
+        "id": "fixture-episode",
+        "number": 1,
+        "title": "第1集",
+        "content": "第一集\n1-1 客厅 日 内\n△ 她等待 10 秒。\n△ 他等待 10 秒。\n△ 她等待 10 秒。\n△ 他等待 2 秒。",
+        "prompts": [
+          {
+            "id": "37b88537-5341-43ce-a77a-41eaa03ced0f",
+            "label": "1-1-1",
+            "content": "1-1-1\n旧版提示词，第 1 条。",
+            "sourceText": "第一集\n1-1 客厅 日 内\n△ 她等待 10 秒。\n△ 他等待 10 秒。",
+            "skillId": "fixture-skill",
+            "skillName": "隔离导演 Skill",
+            "profileId": "director-fixture",
+            "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+            "promptEditionId": "original:fixture-director-v237",
+            "generationComplete": true,
+            "generationMode": "quick",
+            "segmentationMode": "auto",
+            "generationRunId": "fixture-v237-run",
+            "segmentationPlanId": "plan-fixture-v237-run",
+            "segmentId": "plan-fixture-v237-run-segment-1",
+            "sourceHash": "1e88552fae999d6912865b88d2bb9f270089cb7d5a799f9ab99f85ac9524fcab",
+            "maxDurationSeconds": 30,
+            "estimatedSeconds": 20,
+            "recommendedDurationSeconds": 20,
+            "durationStatus": "estimated",
+            "timingRulesVersion": 2,
+            "createdAt": "2026-12-08T02:44:31.079Z",
+            "editorialEstimatedSeconds": 20,
+            "sceneEstimatedSeconds": 32,
+            "pace": 100,
+            "sceneAuditStatus": "warning",
+            "sceneAuditWarnings": [
+              {
+                "code": "SAME_SPEAKER_TRANSITION",
+                "message": "相邻片段含同一人物连续表演，建议用已有细节特写或换观察对象承接。",
+                "segmentIndex": 1
+              }
+            ]
+          },
+          {
+            "id": "92715eb0-2c17-4cfe-b09d-649edcc26950",
+            "label": "1-1-2",
+            "content": "1-1-2\n旧版提示词，第 2 条。",
+            "sourceText": "\n△ 她等待 10 秒。\n△ 他等待 2 秒。",
+            "skillId": "fixture-skill",
+            "skillName": "隔离导演 Skill",
+            "profileId": "director-fixture",
+            "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+            "promptEditionId": "original:fixture-director-v237",
+            "generationComplete": true,
+            "generationMode": "quick",
+            "segmentationMode": "auto",
+            "generationRunId": "fixture-v237-run",
+            "segmentationPlanId": "plan-fixture-v237-run",
+            "segmentId": "plan-fixture-v237-run-segment-2",
+            "sourceHash": "1e88552fae999d6912865b88d2bb9f270089cb7d5a799f9ab99f85ac9524fcab",
+            "maxDurationSeconds": 30,
+            "estimatedSeconds": 12,
+            "recommendedDurationSeconds": 12,
+            "durationStatus": "estimated",
+            "timingRulesVersion": 2,
+            "createdAt": "2026-12-08T02:44:31.079Z",
+            "editorialEstimatedSeconds": 12,
+            "sceneEstimatedSeconds": 32,
+            "pace": 100,
+            "sceneAuditStatus": "saved"
+          }
+        ],
+        "activeSceneGenerationRuns": {
+          "1-1": {
+            "runId": "fixture-v237-run",
+            "createdAt": "2026-12-08T00:00:00.000Z"
+          }
+        },
+        "manualSceneReplies": [
+          {
+            "id": "fixture-v237-run:response:d4b37b97-9e98-48d4-bd38-c9a3c296ba77:0",
+            "sceneLabel": "1-1",
+            "output": "1-1-1\n旧版提示词，第 1 条。\n\n1-1-2\n旧版提示词，第 2 条。",
+            "complete": true,
+            "createdAt": "2026-12-08T02:44:31.078Z"
+          }
+        ],
+        "quickScenePlans": [
+          {
+            "version": 1,
+            "sourceSnapshot": "第一集\n1-1 客厅 日 内\n△ 她等待 10 秒。\n△ 他等待 10 秒。\n△ 她等待 10 秒。\n△ 他等待 2 秒。",
+            "sourceText": "第一集\n1-1 客厅 日 内\n△ 她等待 10 秒。\n△ 他等待 10 秒。\n△ 她等待 10 秒。\n△ 他等待 2 秒。",
+            "sceneHeader": "",
+            "maxDurationSeconds": 30,
+            "editorialBudget": {
+              "version": 1,
+              "totalEstimatedSeconds": 32,
+              "maxDurationSeconds": 30,
+              "pace": 100,
+              "paceTier": "normal",
+              "paceLabel": "正常",
+              "targetCount": 2,
+              "compact": false,
+              "estimateSource": "calibrated",
+              "timingScale": 1,
+              "referenceSeconds": 32,
+              "rationale": "",
+              "actualCount": 2
+            },
+            "planningWarnings": [
+              {
+                "code": "SAME_SPEAKER_TRANSITION",
+                "message": "相邻片段含同一人物连续表演，建议用已有细节特写或换观察对象承接。",
+                "segmentIndex": 1
+              }
+            ],
+            "translationPairs": [],
+            "segments": [
+              {
+                "id": "plan-fixture-v237-run-segment-1",
+                "index": 1,
+                "sourceStart": 0,
+                "sourceEnd": 38,
+                "estimatedSeconds": 20,
+                "recommendedDurationSeconds": 20,
+                "editorialEstimatedSeconds": 20,
+                "startState": "继承本场原文及上一段人物、位置、持物和光源状态。",
+                "endState": "以本段原文完成后的状态为准，不提前演出下一段。",
+                "boundary": {
+                  "type": "editorial-cut",
+                  "evidence": "第一集\n1-1 客厅 日 内\n△ 她等待 10 秒。\n△ 他等待 10 秒。"
+                },
+                "visualNotes": [
+                  "优先已有特写、换人或换观察对象衔接；保留全部原话，不新增剧情。"
+                ]
+              },
+              {
+                "id": "plan-fixture-v237-run-segment-2",
+                "index": 2,
+                "sourceStart": 38,
+                "sourceEnd": 61,
+                "estimatedSeconds": 12,
+                "recommendedDurationSeconds": 12,
+                "editorialEstimatedSeconds": 12,
+                "startState": "继承本场原文及上一段人物、位置、持物和光源状态。",
+                "endState": "以本段原文完成后的状态为准，不提前演出下一段。",
+                "boundary": {
+                  "type": "scene-end",
+                  "evidence": "\n△ 她等待 10 秒。\n△ 他等待 2 秒。"
+                },
+                "visualNotes": [
+                  "优先已有特写、换人或换观察对象衔接；保留全部原话，不新增剧情。"
+                ]
+              }
+            ],
+            "id": "plan-fixture-v237-run",
+            "sceneLabel": "1-1",
+            "pace": 100,
+            "sourceHash": "1e88552fae999d6912865b88d2bb9f270089cb7d5a799f9ab99f85ac9524fcab",
+            "settingsHash": "cfec41b67b5ba3229b932bc7fe9bc4c91a3429e687d103ef67015c06820ab918",
+            "skillHash": "8d213cac2205c248ec5cd29b189115a0b10852c625b023670efc245341eb3f88",
+            "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+            "rulesVersion": 1,
+            "createdAt": "2026-12-08T02:44:31.076Z"
+          }
+        ],
+        "activeQuickScenePlanIds": {
+          "1-1": "plan-fixture-v237-run"
+        }
+      }
+    ],
+    "lastUsedSkillId": "fixture-skill",
+    "promptHistory": [
+      {
+        "id": "37b88537-5341-43ce-a77a-41eaa03ced0f",
+        "label": "1-1-1",
+        "content": "1-1-1\n旧版提示词，第 1 条。",
+        "sourceText": "第一集\n1-1 客厅 日 内\n△ 她等待 10 秒。\n△ 他等待 10 秒。",
+        "skillId": "fixture-skill",
+        "skillName": "隔离导演 Skill",
+        "profileId": "director-fixture",
+        "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+        "promptEditionId": "original:fixture-director-v237",
+        "generationComplete": true,
+        "generationMode": "quick",
+        "segmentationMode": "auto",
+        "generationRunId": "fixture-v237-run",
+        "segmentationPlanId": "plan-fixture-v237-run",
+        "segmentId": "plan-fixture-v237-run-segment-1",
+        "sourceHash": "1e88552fae999d6912865b88d2bb9f270089cb7d5a799f9ab99f85ac9524fcab",
+        "maxDurationSeconds": 30,
+        "estimatedSeconds": 20,
+        "recommendedDurationSeconds": 20,
+        "durationStatus": "estimated",
+        "timingRulesVersion": 2,
+        "createdAt": "2026-12-08T02:44:31.079Z",
+        "editorialEstimatedSeconds": 20,
+        "sceneEstimatedSeconds": 32,
+        "pace": 100,
+        "sceneAuditStatus": "warning",
+        "sceneAuditWarnings": [
+          {
+            "code": "SAME_SPEAKER_TRANSITION",
+            "message": "相邻片段含同一人物连续表演，建议用已有细节特写或换观察对象承接。",
+            "segmentIndex": 1
+          }
+        ]
+      },
+      {
+        "id": "92715eb0-2c17-4cfe-b09d-649edcc26950",
+        "label": "1-1-2",
+        "content": "1-1-2\n旧版提示词，第 2 条。",
+        "sourceText": "\n△ 她等待 10 秒。\n△ 他等待 2 秒。",
+        "skillId": "fixture-skill",
+        "skillName": "隔离导演 Skill",
+        "profileId": "director-fixture",
+        "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+        "promptEditionId": "original:fixture-director-v237",
+        "generationComplete": true,
+        "generationMode": "quick",
+        "segmentationMode": "auto",
+        "generationRunId": "fixture-v237-run",
+        "segmentationPlanId": "plan-fixture-v237-run",
+        "segmentId": "plan-fixture-v237-run-segment-2",
+        "sourceHash": "1e88552fae999d6912865b88d2bb9f270089cb7d5a799f9ab99f85ac9524fcab",
+        "maxDurationSeconds": 30,
+        "estimatedSeconds": 12,
+        "recommendedDurationSeconds": 12,
+        "durationStatus": "estimated",
+        "timingRulesVersion": 2,
+        "createdAt": "2026-12-08T02:44:31.079Z",
+        "editorialEstimatedSeconds": 12,
+        "sceneEstimatedSeconds": 32,
+        "pace": 100,
+        "sceneAuditStatus": "saved"
+      }
+    ],
+    "updatedAt": "2026-12-08T02:44:31.079Z"
+  },
+  "paceProject": {
+    "id": "fixture-director-v237-pace",
+    "name": "隔离估时剧本",
+    "masterScript": "第一集\n1-1 客厅 日 内\n△ 她等待 29.3 秒。\n△ 他等待 28.35 秒。",
+    "episodes": [
+      {
+        "id": "fixture-episode",
+        "number": 1,
+        "title": "第1集",
+        "content": "第一集\n1-1 客厅 日 内\n△ 她等待 29.3 秒。\n△ 他等待 28.35 秒。",
+        "prompts": [
+          {
+            "id": "ba909ec6-6219-43b7-af72-6fcb16a04488",
+            "label": "1-1-1",
+            "content": "1-1-1\n旧版超紧凑提示词，第 1 条。",
+            "sourceText": "第一集\n1-1 客厅 日 内\n△ 她等待 29.3 秒。",
+            "skillId": "fixture-skill",
+            "skillName": "隔离导演 Skill",
+            "profileId": "director-fixture",
+            "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+            "promptEditionId": "original:fixture-director-v237-pace",
+            "generationComplete": true,
+            "generationMode": "quick",
+            "segmentationMode": "auto",
+            "generationRunId": "fixture-v237-pace-run",
+            "segmentationPlanId": "plan-fixture-v237-pace-run",
+            "segmentId": "plan-fixture-v237-pace-run-segment-1",
+            "sourceHash": "93796fa973c1355bc8ab5d3b679eab0ca317d7e47d7f5e92755f134ac349ded5",
+            "maxDurationSeconds": 30,
+            "estimatedSeconds": 17,
+            "recommendedDurationSeconds": 17,
+            "durationStatus": "estimated",
+            "timingRulesVersion": 2,
+            "createdAt": "2026-12-08T02:49:57.670Z",
+            "editorialEstimatedSeconds": 16.26,
+            "sceneEstimatedSeconds": 32,
+            "pace": -150,
+            "sceneAuditStatus": "warning",
+            "sceneAuditWarnings": [
+              {
+                "code": "SCENE_CAPACITY_CALIBRATED",
+                "message": "按场景标定容量划分；表演参考约 57.65 秒。若无法在建议时长内完整演出，请调整容量或增加分段。"
+              },
+              {
+                "code": "SAME_SPEAKER_TRANSITION",
+                "message": "相邻片段含同一人物连续表演，建议用已有细节特写或换观察对象承接。",
+                "segmentIndex": 1
+              }
+            ]
+          },
+          {
+            "id": "cd8c4900-7241-451f-ac7e-2c49dc31759d",
+            "label": "1-1-2",
+            "content": "1-1-2\n旧版超紧凑提示词，第 2 条。",
+            "sourceText": "\n△ 他等待 28.35 秒。",
+            "skillId": "fixture-skill",
+            "skillName": "隔离导演 Skill",
+            "profileId": "director-fixture",
+            "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+            "promptEditionId": "original:fixture-director-v237-pace",
+            "generationComplete": true,
+            "generationMode": "quick",
+            "segmentationMode": "auto",
+            "generationRunId": "fixture-v237-pace-run",
+            "segmentationPlanId": "plan-fixture-v237-pace-run",
+            "segmentId": "plan-fixture-v237-pace-run-segment-2",
+            "sourceHash": "93796fa973c1355bc8ab5d3b679eab0ca317d7e47d7f5e92755f134ac349ded5",
+            "maxDurationSeconds": 30,
+            "estimatedSeconds": 16,
+            "recommendedDurationSeconds": 16,
+            "durationStatus": "estimated",
+            "timingRulesVersion": 2,
+            "createdAt": "2026-12-08T02:49:57.670Z",
+            "editorialEstimatedSeconds": 15.74,
+            "sceneEstimatedSeconds": 32,
+            "pace": -150,
+            "sceneAuditStatus": "warning",
+            "sceneAuditWarnings": [
+              {
+                "code": "SCENE_CAPACITY_CALIBRATED",
+                "message": "按场景标定容量划分；表演参考约 57.65 秒。若无法在建议时长内完整演出，请调整容量或增加分段。"
+              }
+            ]
+          }
+        ],
+        "activeSceneGenerationRuns": {
+          "1-1": {
+            "runId": "fixture-v237-pace-run",
+            "createdAt": "2026-12-08T00:00:00.000Z"
+          }
+        },
+        "manualSceneReplies": [
+          {
+            "id": "fixture-v237-pace-run:response:cff852fd-0105-49ac-aa7d-d44b3c6868b6:0",
+            "sceneLabel": "1-1",
+            "output": "1-1-1\n旧版超紧凑提示词，第 1 条。\n\n1-1-2\n旧版超紧凑提示词，第 2 条。",
+            "complete": true,
+            "createdAt": "2026-12-08T02:49:57.670Z"
+          }
+        ],
+        "quickScenePlans": [
+          {
+            "version": 1,
+            "sourceSnapshot": "第一集\n1-1 客厅 日 内\n△ 她等待 29.3 秒。\n△ 他等待 28.35 秒。",
+            "sourceText": "第一集\n1-1 客厅 日 内\n△ 她等待 29.3 秒。\n△ 他等待 28.35 秒。",
+            "sceneHeader": "",
+            "maxDurationSeconds": 30,
+            "editorialBudget": {
+              "version": 1,
+              "totalEstimatedSeconds": 32,
+              "maxDurationSeconds": 30,
+              "pace": -150,
+              "paceTier": "calibrated",
+              "paceLabel": "场景校准",
+              "targetCount": 2,
+              "compact": false,
+              "estimateSource": "calibrated",
+              "timingScale": 0.5550737207285342,
+              "referenceSeconds": 57.65,
+              "rationale": "",
+              "actualCount": 2
+            },
+            "planningWarnings": [
+              {
+                "code": "SCENE_CAPACITY_CALIBRATED",
+                "message": "按场景标定容量划分；表演参考约 57.65 秒。若无法在建议时长内完整演出，请调整容量或增加分段。"
+              },
+              {
+                "code": "SAME_SPEAKER_TRANSITION",
+                "message": "相邻片段含同一人物连续表演，建议用已有细节特写或换观察对象承接。",
+                "segmentIndex": 1
+              }
+            ],
+            "translationPairs": [],
+            "segments": [
+              {
+                "id": "plan-fixture-v237-pace-run-segment-1",
+                "index": 1,
+                "sourceStart": 0,
+                "sourceEnd": 28,
+                "estimatedSeconds": 17,
+                "recommendedDurationSeconds": 17,
+                "editorialEstimatedSeconds": 16.26,
+                "startState": "继承本场原文及上一段人物、位置、持物和光源状态。",
+                "endState": "以本段原文完成后的状态为准，不提前演出下一段。",
+                "boundary": {
+                  "type": "editorial-cut",
+                  "evidence": "第一集\n1-1 客厅 日 内\n△ 她等待 29.3 秒。"
+                },
+                "visualNotes": [
+                  "优先已有特写、换人或换观察对象衔接；保留全部原话，不新增剧情。"
+                ]
+              },
+              {
+                "id": "plan-fixture-v237-pace-run-segment-2",
+                "index": 2,
+                "sourceStart": 28,
+                "sourceEnd": 43,
+                "estimatedSeconds": 16,
+                "recommendedDurationSeconds": 16,
+                "editorialEstimatedSeconds": 15.74,
+                "startState": "继承本场原文及上一段人物、位置、持物和光源状态。",
+                "endState": "以本段原文完成后的状态为准，不提前演出下一段。",
+                "boundary": {
+                  "type": "scene-end",
+                  "evidence": "\n△ 他等待 28.35 秒。"
+                },
+                "visualNotes": [
+                  "优先已有特写、换人或换观察对象衔接；保留全部原话，不新增剧情。"
+                ]
+              }
+            ],
+            "id": "plan-fixture-v237-pace-run",
+            "sceneLabel": "1-1",
+            "pace": -150,
+            "sourceHash": "93796fa973c1355bc8ab5d3b679eab0ca317d7e47d7f5e92755f134ac349ded5",
+            "settingsHash": "0af121e94f1aa05fa674fdf564616922cef292a375439fb10f1bbde7e62f2e2b",
+            "skillHash": "8d213cac2205c248ec5cd29b189115a0b10852c625b023670efc245341eb3f88",
+            "profileHash": "2c30242da118bc51b26a140288530ee213bb3cad0a12ab077a8d44529822d83c",
+            "rulesVersion": 1,
+            "createdAt": "2026-12-08T02:49:57.667Z"
+          }
+        ],
+        "activeQuickScenePlanIds": {
+          "1-1": "plan-fixture-v237-pace-run"
+        }
+      }
+    ],
+    "lastUsedSkillId": "fixture-skill",
+    "updatedAt": "2026-12-08T02:49:57.670Z"
+  }
+}

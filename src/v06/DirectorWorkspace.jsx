@@ -52,7 +52,8 @@ import { DirectorBatchPanel } from './DirectorBatchPanel.jsx';
 import { buildSceneSourceTape, renderNumberedScene } from '../../core/directorSegmentation.js';
 import { isQuickRunActive } from '../../core/directorQuickGeneration.js';
 import { reconcileDirectorEpisodes } from '../../core/directorEpisodeReconcile.js';
-import { directorSceneInput,directorSettingsHash,publicModelConfiguration,sha256Text } from '../../core/directorQuickStore.js';
+import { publicModelConfiguration,sha256Text } from '../../core/directorQuickStore.js';
+import { DIRECTOR_CALIBRATION_VERSION,directorSceneGenerationMatches,restoreDirectorCalibration } from '../../core/directorCalibration.js';
 import {reconcileDirectorMasterDraft,refreshDirectorCollaboration} from '../../core/directorCollaborationRefresh.js';
 import {registerEditor,flushEditing,queueDraft,readQueuedDraft} from '../editing.js';
 import {DirectorVersions} from './DirectorVersions.jsx';
@@ -386,21 +387,20 @@ function EpisodeDirector({ project, episode, episodeNumber, state, setState, api
   const appliedCalibration=React.useMemo(()=>{
     let saved;
     try{saved=JSON.parse(appliedCalibrationJson);}catch{return null;}
-    if(!saved||saved.unroundedTotalEstimatedSeconds!==undefined)return saved;
-    const referenceEpisode=project.episodes.find(row=>row.id===saved.episodeId);
-    if(!referenceEpisode)return saved;
-    const source=directorSceneInput(project,referenceEpisode,saved.sceneLabel);
-    const reference=directorSceneCalibration(buildSceneSourceTape(source),{pace:saved.pace,maxDurationSeconds:45});
-    if(!reference||reference.legacyTotalEstimatedSeconds!==saved.totalEstimatedSeconds||reference.legacyTimingScale!==saved.timingScale)return saved;
-    const {unroundedTimingScale,unroundedTotalEstimatedSeconds}=reference;
-    return {...saved,unroundedTimingScale,unroundedTotalEstimatedSeconds};
+    return restoreDirectorCalibration(saved,project);
   },[appliedCalibrationJson,project]);
   const appliedPreview=directorBatchCalibration(appliedCalibration,quickSettings.maxDurationSeconds);
+  const matchesAppliedCalibration=appliedCalibration?.episodeId===episode.id
+    && appliedCalibration.sceneLabel===currentScene && appliedCalibration.pace===quickSettings.pace
+    && (!appliedCalibration.sourceHash||appliedCalibration.sourceHash===sha256Text(currentSceneContent))
+    && appliedPreview?.timingScale===calibration?.timingScale
+    && appliedPreview?.totalEstimatedSeconds===calibration?.totalEstimatedSeconds;
   const applyCalibration=()=>{
     if(!calibration||!currentScene)return;
-    const {legacyTimingScale:timingScale,legacyTotalEstimatedSeconds:totalEstimatedSeconds,unroundedTimingScale,unroundedTotalEstimatedSeconds}=calibration;
-    setAppliedCalibrationJson(JSON.stringify({sceneLabel:currentScene,episodeId:episode.id,episodeTitle:episode.title,
-      pace:quickSettings.pace,timingScale,totalEstimatedSeconds,unroundedTimingScale,unroundedTotalEstimatedSeconds}));
+    const {timingScale,totalEstimatedSeconds}=calibration;
+    setAppliedCalibrationJson(JSON.stringify({version:DIRECTOR_CALIBRATION_VERSION,sceneLabel:currentScene,
+      episodeId:episode.id,episodeTitle:episode.title,sourceHash:sha256Text(currentSceneContent),
+      pace:quickSettings.pace,timingScale,totalEstimatedSeconds}));
   };
   const [sourceView,setSourceView]=useState('source');
   const manualOutputRevision=(episode.manualSceneReplies||[]).length;
@@ -459,7 +459,10 @@ function EpisodeDirector({ project, episode, episodeNumber, state, setState, api
     }
     return [...scenes.values()];
   },[project.episodes]);
-  const autoStale=Boolean(autoRun?.plan&&(autoRun.plan.sourceSnapshot!==currentSceneContent||autoRun.plan.settingsHash!==directorSettingsHash({project,episode,maxDurationSeconds:quickSettings.maxDurationSeconds,pace:quickSettings.pace,timingScale:autoRun.plan.editorialBudget?.timingScale===undefined?undefined:calibration?.timingScale})));
+  const savedGeneration=autoRun?.plan ?? autoRun?.snapshot;
+  const autoStale=Boolean(savedGeneration&&!directorSceneGenerationMatches(savedGeneration,{
+    project,episode,source:currentSceneContent,maxDurationSeconds:quickSettings.maxDurationSeconds,pace:quickSettings.pace,
+  }));
   const autoSceneText=autoRun?.plan?renderNumberedScene(autoRun.plan,{sceneHeader:autoRun.plan.sceneHeader,sourceText:autoRun.plan.sourceText}):'';
   const runAutoScene=async()=>{
     setAutoError('');
@@ -795,7 +798,7 @@ function EpisodeDirector({ project, episode, episodeNumber, state, setState, api
                     </button>
                   </div>
                 </div>
-                {quickSettings.segmentationMode==='auto'&&<DirectorQuickProgress run={autoRun} sceneText={currentSceneContent} maxDurationSeconds={quickSettings.maxDurationSeconds} pace={quickSettings.pace} calibration={calibration} applied={appliedCalibration?.episodeId===episode.id&&appliedCalibration?.sceneLabel===currentScene&&appliedCalibration?.pace===quickSettings.pace&&appliedPreview?.timingScale===calibration?.timingScale&&appliedPreview?.totalEstimatedSeconds===calibration?.totalEstimatedSeconds} onApply={applyCalibration} onStop={()=>quickGeneration.stop(localRun.id).catch(e=>setAutoError(e.message))} onResume={resumeAutoScene} sourceView={sourceView} onSourceViewChange={setSourceView} stale={autoStale} error={autoError||quickGeneration?.restoreError} />}
+                {quickSettings.segmentationMode==='auto'&&<DirectorQuickProgress run={autoRun} sceneText={currentSceneContent} maxDurationSeconds={quickSettings.maxDurationSeconds} pace={quickSettings.pace} calibration={calibration} applied={matchesAppliedCalibration} onApply={applyCalibration} onStop={()=>quickGeneration.stop(localRun.id).catch(e=>setAutoError(e.message))} onResume={resumeAutoScene} sourceView={sourceView} onSourceViewChange={setSourceView} stale={autoStale} error={autoError||quickGeneration?.restoreError} />}
                 {quickSettings.segmentationMode==='manual'&&manualOutputs.length>0&&<details className="quick-draft-preview quick-manual-replies" key={`${currentScene}:${manualOutputRevision}`}><summary>查看已保存的整场原始回包（{manualOutputs.length} 次）</summary>{manualOutputs.map((reply,index)=><FormattedText key={index} text={reply.output}/>)}</details>}
                 {quickSettings.segmentationMode==='manual'&&manualRun&&<div className="quick-run-status" role="status"><span>本轮 {manualRun.prompts?.length||0}/{manualRun.expectedLabels?.length||0} 条 · {({generating:'生成中',auditing:'Agent逐段复核中',estimating:'精准估时中','ready-to-commit':'保存中',completed:'已完成',paused:'已暂停',failed:'已中断，正文保留','needs-review':'复核需处理',stale:'原文或批次已变化'})[manualRun.phase]||manualRun.phase}</span>{isQuickRunActive(manualRun)?<button onClick={()=>quickGeneration.stopManualScene?.(manualRun.id)}>停止</button>:['paused','failed'].includes(manualRun.phase)?<button onClick={()=>quickGeneration.resumeManualScene?.(manualRun.id).catch(e=>setAutoError(e.message))}>继续未完成部分</button>:null}</div>}
                 {quickSettings.segmentationMode==='manual'&&autoError&&<p role="alert" className="quick-run-warning">{autoError}</p>}

@@ -6,6 +6,26 @@ import { buildSceneTimingFacts, getDirectorSegmentTimingFacts, recalibrateSceneP
 const segment = (unitId, seconds, extra = {}) => ({ end: { unitId }, timing: { speechSeconds: seconds, actionSeconds: 0, overlapSeconds: 0, transitionSeconds: 0 }, startState: '原文起态', endState: '原文终态', boundary: { type: 'speaker-change', evidence: '原文换话' }, visualNotes: [], ...extra });
 const speech = count => '好'.repeat(count);
 
+test('classic 15-second rehearsal merges natural turns only within the unrounded buffer', () => {
+  for (const seconds of [8, 8.001]) {
+    const tape = buildSceneSourceTape(`△等待${seconds}秒。\n△等待10秒。`);
+    const candidate = { segments: tape.units.map(unit => segment(unit.id, 0, {
+      timing: { speechSeconds: 0, actionSeconds: 5, overlapSeconds: 0, transitionSeconds: 0 },
+    })) };
+    const calibrated = recalibrateScenePlanTimings(candidate, { tape, maxDurationSeconds: 15 });
+    const result = validateScenePlan(calibrated.candidate, { tape, maxDurationSeconds: 15, groundedTiming: true });
+    assert.equal(result.ok, true, JSON.stringify(result.issues));
+    if (seconds === 8) {
+      assert.equal(result.plan.segments.length, 1);
+      assert.equal(result.plan.segments[0].estimatedSeconds, 15);
+      assert.equal(result.plan.segments[0].durationCompression.naturalEstimatedSeconds, 18);
+    } else {
+      assert.deepEqual(result.plan.segments.map(row => row.estimatedSeconds), [8.001, 10]);
+      assert.ok(result.plan.segments.every(row => !row.durationCompression));
+    }
+  }
+});
+
 test('unmarked actor actions retain the same visual timing as marked actions without becoming speech', () => {
   const plain = '人：甲、乙\n乙：好。\n甲抬手推开门，转身走进屋。';
   const marked = plain.replace('甲抬手', '△甲抬手');

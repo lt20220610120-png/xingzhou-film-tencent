@@ -26,6 +26,21 @@ const trimmedRange=(sourceText,start,end)=>{
   while(end>start&&/\s/u.test(sourceText[end-1]))end--;
   return {sourceStart:start,sourceEnd:end};
 };
+const classicPlanCandidate=(plan,tape)=>({segments:plan.segments.map(segment=>{
+  const offset=segment?.sourceEnd;
+  const unit=tape.units.find(unit=>unit.end===offset)||tape.units.find(unit=>unit.start<offset&&unit.end>offset);
+  const end=unit?{unitId:unit.id,...(unit.end===offset?{}:{prefix:unit.text.slice(0,offset-unit.start)})}:null;
+  return {...segment,end};
+})});
+const canResumeClassicPlan=(plan,tape,maxDurationSeconds)=>{
+  if(plan.sourceText!==tape.sourceText||plan.sceneHeader!==tape.sceneHeader||!Array.isArray(plan.segments))return false;
+  const checked=validateScenePlan(classicPlanCandidate(plan,tape),{tape,maxDurationSeconds});
+  return checked.ok&&checked.plan.segments.every((segment,index)=>{
+    const saved=plan.segments[index];
+    return segment.sourceStart===saved.sourceStart&&segment.estimatedSeconds===saved.estimatedSeconds
+      &&segment.recommendedDurationSeconds===saved.recommendedDurationSeconds;
+  });
+};
 // Old plan offsets refer to its canonical text before harmless import markers
 // were removed. Map those positions to the new tape; repeated lines must retain
 // their own paid performances instead of borrowing the first equal string.
@@ -161,11 +176,11 @@ export function createQuickGenerationController({getContext,executeText,executeS
       const tape=buildSceneSourceTape(run.snapshot.sourceSnapshot);
       const sourceFor=segment=>({text:tape.sourceText.slice(segment.sourceStart,segment.sourceEnd),sourceText:tape.sourceText,sourceStart:segment.sourceStart,sourceEnd:segment.sourceEnd});
       if(editorialPlanning){
-        // Existing paid partitions are immutable history. Failed pre-generation
-        // plans can be rebuilt; never delete/repartition paid cards on upgrade.
+        // Keep saved partitions and paid work intact. Only an invalid classic
+        // plan with no paid result can return to planning on continuation.
         const hasPaidWork=Object.values(run.segmentDrafts||{}).some(d=>d?.prompt?.content)
           || (run.wholeSceneResponses||[]).some(r=>r?.output?.trim());
-        if(!run.plan?.editorialBudget&&!hasPaidWork&&run.plan){
+        if(run.plan&&!run.plan.editorialBudget&&!hasPaidWork&&!canResumeClassicPlan(run.plan,tape,run.snapshot.maxDurationSeconds)){
           run.previousPlans=[...(run.previousPlans||[]),clone(run.plan)];
           run.nextPlanId=`plan-${run.id}-editorial-${uid()}`;
           run.plan=null;run.lastPlanningOutput='';run.planIssues=[];run.planQualityFailures=0;
@@ -196,7 +211,7 @@ export function createQuickGenerationController({getContext,executeText,executeS
             run.editorialAssessment=assessment;await persist(run);
           }
           const plan=planEditorialScene({tape,maxDurationSeconds:run.snapshot.maxDurationSeconds,pace:run.snapshot.pace,timingScale:run.snapshot.timingScale,strictModelCap:true,assessment,facts,minimumSegments:run.durationRepair?.minimumSegments});
-          if(run.durationRepair&&plan.segments.length<=run.durationRepair.originalPrompts.length)throw error('可用切点不足，已保留首次提示词，请人工重分','NEEDS_REVIEW');
+          if(run.durationRepair&&plan.segments.length<plan.editorialBudget.targetCount)throw error('可用切点不足，已保留首次提示词，请人工重分','NEEDS_REVIEW');
           const planId=run.nextPlanId||`plan-${run.id}`;
           run.plan={...plan,id:planId,sceneLabel:run.snapshot.sceneLabel,pace:run.snapshot.pace,
             sourceHash:run.snapshot.sourceHash,settingsHash:run.snapshot.settingsHash,skillHash:run.snapshot.skillHash,profileHash:run.snapshot.profileHash,
@@ -220,10 +235,7 @@ export function createQuickGenerationController({getContext,executeText,executeS
       run.segmentQualityFailures={};run.wholeSceneQualityFailures=0;run.wholeSceneIssues=[];run.auditRepairIndexes=[];run.auditRepairAttempts={};run.auditWarnings=[];run.checks={audited:false,ranges:{}};
         run.planQualityFailures=0;run.planIssues=[];
         if(groundedTiming&&run.plan){
-          const candidate={segments:run.plan.segments.map(segment=>{
-            const unit=tape.units.find(unit=>unit.end===segment.sourceEnd)||tape.units.find(unit=>unit.start<segment.sourceEnd&&unit.end>segment.sourceEnd);
-            return {...segment,end:unit?{unitId:unit.id,...(unit.end===segment.sourceEnd?{}:{prefix:unit.text.slice(0,segment.sourceEnd-unit.start)})}:null};
-          })};
+          const candidate=classicPlanCandidate(run.plan,tape);
           const calibrated=recalibrateScenePlanTimings(candidate,{tape,maxDurationSeconds:run.snapshot.maxDurationSeconds}).candidate;
           const packed=packScenePlan(calibrated,{tape,maxDurationSeconds:run.snapshot.maxDurationSeconds,optimizeUnderfilled:'segment-count'});
           const checked=validateScenePlan(packed.candidate,{tape,maxDurationSeconds:run.snapshot.maxDurationSeconds,groundedTiming:true});

@@ -1,22 +1,28 @@
 import {createInitialState} from '../../core/projectStore.js';
 import {manorScene} from '../../core/directorSceneBudget.fixtures.js';
+import savedV237 from './director-duration-v237.json';
 
 const account={id:'duration-fixture',username:'fixture',roles:['director'],activeRole:'director'};
 const params=new URLSearchParams(location.search);
-const boundary=params.get('boundary'),repair45=params.get('repair45'),custom=Boolean(boundary||repair45);
+const boundary=params.get('boundary'),repair45=params.get('repair45'),oldPace=params.has('savedPace');
+const savedProject=oldPace?savedV237.paceProject:params.has('saved237')?savedV237.project:null;
+const historical=Boolean(savedProject);
+const custom=Boolean(boundary||repair45||historical);
+const cap=Number(params.get('cap')||45),total=historical?32:boundary?Number(boundary):48;
 const auto=params.has('auto')||custom;
 const legacy=params.has('legacy');
-const customActions=boundary==='95'?[30,30,30,5]:boundary?[20,20,Number(boundary)-40]:[12,12,12,12];
-const customScene=`第一集\n1-1 客厅 日 内\n${customActions.map((seconds,index)=>`△ ${index%2?'他':'她'}等待 ${Number(seconds.toFixed(2))} 秒。`).join('\n')}`;
-const text=custom?customScene:auto?`第一集\n${manorScene.replace('场景 2-1','场景 1-1')}`:'第一集\n1-1 客厅 日 内\n（1）\n- 她掏出手机。\n【内心独白：现在终于确定了。】\n（2）\n乙：我在门外等你。\n（3）\n- 她出门，转身看向楼梯。';
+const baseAction=Math.floor(total/4);
+const customActions=[baseAction,baseAction,baseAction,Number((total-3*baseAction).toFixed(3))];
+const customScene=`第一集\n1-1 客厅 日 内\n${customActions.map((seconds,index)=>`△ ${index%2?'他':'她'}等待 ${seconds} 秒。`).join('\n')}`;
+const text=historical?savedProject.masterScript:custom?customScene:auto?`第一集\n${manorScene.replace('场景 2-1','场景 1-1')}`:'第一集\n1-1 客厅 日 内\n（1）\n- 她掏出手机。\n【内心独白：现在终于确定了。】\n（2）\n乙：我在门外等你。\n（3）\n- 她出门，转身看向楼梯。';
 const oldPrompt={id:'legacy-clip',label:'1-1-1',content:'1-1-1\n角色说：我需要500万，OK？',durationSourceScript:'角色说：我需要500万，OK？',generationMode:'quick',
  durationEstimate:{version:'2.0.0',status:'estimated',maxDurationSeconds:30,naturalSeconds:9,recommendedSeconds:9,capacityStatus:'正常',needsResegment:false,
   breakdown:{speechSeconds:5,nonparallelActionSeconds:3,pauseBufferSeconds:1},reason:'旧版静态记录。'}};
 const episode={id:'fixture-episode',number:1,title:'第1集',content:text,prompts:legacy?[oldPrompt]:[]};
-const project={id:custom?`fixture-director-${boundary||repair45}`:'fixture-director',name:'隔离估时剧本',masterScript:text,episodes:[episode],lastUsedSkillId:'fixture-skill'};
+const project=savedProject||{id:custom?`fixture-director-${cap}-${boundary||repair45}`:'fixture-director',name:'隔离估时剧本',masterScript:text,episodes:[episode],lastUsedSkillId:'fixture-skill'};
 const savedKey=`fixture-projects:${project.id}`,runsKey=`fixture-runs:${project.id}`;
 const reopening=custom&&params.has('reopen');
-const savedProjects=reopening?JSON.parse(sessionStorage.getItem(savedKey)||'null'):null;
+const savedProjects=reopening?JSON.parse(sessionStorage.getItem(savedKey)||'null'):historical?[project]:null;
 const profiles=['director-fixture','estimator-fixture'].map((id,index)=>({id,name:index?'独立估时':'导演模型',model:index?'mimo-v2.6-pro':'cn:deepseek-v4.1-flash',endpoint:'https://example.invalid/v1',apiKey:'mock'}));
 const state={...createInitialState(),apiProfiles:profiles,activeApiId:profiles[0].id,directorProjects:savedProjects||[project],skills:[{id:'fixture-skill',name:'隔离导演 Skill',content:'执行完整导演正文。'}]};
 const calls=[],runs=new Map(reopening?JSON.parse(sessionStorage.getItem(runsKey)||'[]'):[]);
@@ -28,7 +34,9 @@ localStorage.setItem(`xz-director-last-project:${account.id}`,project.id);
 localStorage.setItem(`xz-director-last-pane:${account.id}`,episode.id);
 localStorage.setItem(`xz-director-mode:${account.id}:${project.id}`,'quick');
 if(!reopening){
- localStorage.setItem(`xz-director-quick-settings:${account.id}:${project.id}`,JSON.stringify({segmentationMode:auto?'auto':'manual',maxDurationSeconds:custom?30:35}));
+ localStorage.setItem(`xz-director-quick-settings:${account.id}:${project.id}`,JSON.stringify({
+  segmentationMode:auto?'auto':'manual',maxDurationSeconds:custom?30:35,...(oldPace?{pace:-150}:{}),
+ }));
  localStorage.removeItem(`xz-director-calibration:${account.id}:${project.id}`);
 }
 
@@ -41,7 +49,8 @@ async function model(payload){
   if(legacy)return {ok:true,output:JSON.stringify({results:[{segment_id:input.segments[0].segment_id,groups:[{turns:[{text:'我需要500万，OK？',pace:'normal'}]}],reason:'正常说话。'}]})};
   if(custom){
    const overloaded=repair45==='native'&&number===1||repair45==='legacy'&&number===2;
-   const results=input.segments.map((row,index)=>({segment_id:row.segment_id,groups:[{visual_seconds:overloaded&&!index?50.4:boundary&&Number(boundary)<=50?47.4:10.4}]}));
+   const natural=historical?32:boundary&&total>cap&&total<=({15:18,30:35,45:50})[cap]?Math.min(total,cap+3):11;
+   const results=input.segments.map((row,index)=>({segment_id:row.segment_id,groups:[{visual_seconds:overloaded&&!index?50.4:natural-0.6}]}));
    return {ok:true,output:JSON.stringify({results})};
   }
   if(auto)return {ok:true,output:JSON.stringify({results:input.segments.map((row,index)=>({segment_id:row.segment_id,groups:[{visual_seconds:number===1&&!index?35.4:10.4}]}))})};
@@ -52,7 +61,7 @@ async function model(payload){
   return {ok:true,output:`\`\`\`json\n${JSON.stringify({results})}\n\`\`\``};
  }
  if(auto&&payload.taskId?.startsWith('director-quick-')){
-  if(payload.taskId.includes('-plan-')){calls.push({kind:'plan'});return {ok:true,output:JSON.stringify({estimatedSceneSeconds:boundary?Number(boundary):custom?48:45,timingRationale:'测试按动作过程连续表演'})};}
+  if(payload.taskId.includes('-plan-')){calls.push({kind:'plan'});return {ok:true,output:JSON.stringify({estimatedSceneSeconds:custom?total:45,timingRationale:'测试按动作过程连续表演'})};}
   if(payload.taskId.includes('-skill-')){
    const labels=request.match(/外层编号各自独占一行：([\d、-]+)。/u)?.[1].split('、');
    if(!labels)throw Error('隔离夹具未收到固定编号');
