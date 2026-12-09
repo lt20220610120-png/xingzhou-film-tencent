@@ -101,7 +101,7 @@ const shot=(id,label)=>({id,label,content:'固定内容 '+label,durationSourceSc
 });
 const makeProject=(id,edition)=>({id,storyboardVersionId:edition||undefined,storageMode:'cloud',myRole:'producer',
  episodes:[
-  {id:'ep1',title:'第 1 集',episodeNumber:1,content:'1-1 客厅 日 内\n甲：测试。\n1-2 门口 日 外\n乙：测试。',storyboardPrompts:[shot('s0','1-1-1'),shot('s1','1-1-2'),shot('s2','1-2-1')]},
+  {id:'ep1',title:'第 1 集',episodeNumber:1,content:'1-1 客厅 日 内\n甲：测试。\n1-2 门口 日 外\n乙：测试。',storyboardPrompts:[shot('s0','1-1-1'),shot('s1','1-1-2'),shot('s2','1-2-1'),shot('legacy-scene','1-1')]},
   {id:'ep2',title:'第 2 集',episodeNumber:2,content:'2-1 客厅 日 内\n甲：测试续集。',storyboardPrompts:[shot('s3','2-1-1')]},
  ],
 });
@@ -243,12 +243,16 @@ async function verifyStoryboard(win,local){
   node.dispatchEvent(new Event('input',{bubbles:true}));return true;
  },prompt,draft);
  await select(card('s1')+' select[aria-label="时长"]','10');
+ await select(account(card('legacy-scene')),'slot-d');
+ await select(card('legacy-scene')+' select[aria-label="时长"]','10');
  await select('select[aria-label="批量生成范围"]','scene');
  const recommended=await apply('按建议时长设置','scene');
  assert.ok(recommended.excludedShotIds.includes('s1'));
+ assert.ok(!recommended.excludedShotIds.includes('legacy-scene'),'场景级历史编号不属于云端跳过范围');
  await mention('.storyboard-timing-notice','已跳过未保存分镜');
  await cardAccount('s0','slot-b');
  await cardAccount('s1','slot-c');
+ await cardAccount('legacy-scene','slot-d');
  assert.equal(await run(selector=>document.querySelector(selector).value,prompt),draft);
  assert.equal(await run(selector=>document.querySelector(selector+' button[aria-label="移除隔离参考图"]')===null,card('s1')),true);
  assert.equal(current().episodes[0].storyboardPrompts.find(shot=>shot.id==='s1').generationConfig.references.length,1);
