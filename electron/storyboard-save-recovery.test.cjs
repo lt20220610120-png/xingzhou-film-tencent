@@ -50,3 +50,29 @@ test('45-second collaboration protocol accompanies duration-changing writes from
  ]);
  assert.equal(input.storyboardDurationProtocol,999);
 });
+
+test('storyboard sharing removes local LibTV billing fields from settings, saves, and publication',async()=>{
+ const routing={libtvSlotId:'local-slot',libtvIdentity:'local-space',libtvOwnerKey:'local-owner',
+  libtvAccountId:'local-account',libtvProjectId:'local-canvas',libtvSpaceName:'private-space-name',libtvScope:{libtvSlotId:'local-slot'}};
+ const form={prompt:'含本机槽位字样的正文 local-slot',model:'video',references:[{id:'ref1',name:'参考图'}]};
+ const {storyboardSaveUpdates}=await import('../core/promptAssetUsage.js');
+ const edits=storyboardSaveUpdates({...form,...routing});
+ const {prompt:content,...generationConfig}=form;
+ assert.deepEqual(edits,{content,generationConfig});
+ const calls=[];
+ const service=createCollabService(()=>({token:'fixture',account:{id:'u'}}),{
+  callGateway:async(action,body)=>{calls.push({action,body});return {};},
+ });
+ const settings={model:'video',libtvMode:'mixed2video',libtvSubmissionMode:'canvas'};
+ const shared={projectId:'p',storyboardDurationProtocol:1};
+ const shot={id:'s',content,generationConfig};
+ await service.patchStoryboard({projectId:'p',operation:'settings',settings:{...settings,...routing},...routing});
+ await service.patchStoryboard({projectId:'p',base:{...shot,...routing,generationConfig:{...generationConfig,...routing}},
+  updates:{...edits,...routing,generationConfig:{...generationConfig,...routing}},...routing});
+ await service.patchStoryboard({projectId:'p',operation:'publish',prompts:[{...shot,...routing,generationConfig:{...generationConfig,...routing}}]});
+ assert.deepEqual(calls,[
+  {action:'storyboard-patch',body:{...shared,operation:'settings',settings}},
+  {action:'storyboard-patch',body:{...shared,base:shot,updates:{content,generationConfig}}},
+  {action:'storyboard-patch',body:{...shared,operation:'publish',prompts:[shot]}},
+ ]);
+});

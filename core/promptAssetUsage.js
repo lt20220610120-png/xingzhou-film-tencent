@@ -3,6 +3,7 @@ import {numberedReferences} from './generationReferences.js';
 import {compileEntryBinding,entryBindingSignature} from './promptArtBinding.js';
 import {auditedBindingNeeds} from './scenePromptAssignments.js';
 import {selectBindingVersion} from './promptBindingVersions.js';
+import {withoutStoryboardBilling} from './storyboardBillingPrivacy.js';
 
 export function assetPromptUsage(binding,asset){
  const sceneIds=asset.sceneIds||[],snapshot=binding?.snapshot;
@@ -83,7 +84,7 @@ export function canRefreshStoryboardBinding(draft,shot){
  return value.referenceBindingMode==='confirmed'&&JSON.stringify((value.references||[]).map(r=>r.id))===JSON.stringify(value.bindingExpectedReferences);
 }
 export function storyboardSaveUpdates(value){
- const {prompt,...generationConfig}=value;
+ const {prompt,...generationConfig}=withoutStoryboardBilling(value);
  if(value.referenceBindingMode==='confirmed'&&typeof value.bindingSourcePrompt!=='string')throw Error('缺少关联来源提示词，请重新载入本条素材');
  if(value.referenceBindingMode==='storyboard'||value.referenceBindingMode==='confirmed'&&prompt!==value.bindingCompiledPrompt)return {content:prompt,generationConfig:{...generationConfig,referenceBindingMode:'storyboard',bindingIssue:''}};
  const linkedPreview=value.referenceBindingMode==='pending'&&typeof value.bindingSourcePrompt==='string'&&prompt===value.bindingCompiledPrompt;

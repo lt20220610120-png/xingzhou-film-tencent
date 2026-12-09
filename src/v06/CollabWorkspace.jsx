@@ -43,7 +43,7 @@ import {readCollabNavigation,rememberCollabNavigation} from '../../core/collabNa
 import {createCloudCache} from '../../core/cloudCache.js';
 import {useAssetImageActivity} from './useAssetImageActivity.js';
 import {libtvScope,libtvSlotLabel} from '../../core/libtvSlotSelection.js';
-import {LibTVSlotSelect,useAssetImageModel} from './LibTVSlotSelect.jsx';
+import {LibTVSlotSelect,useProjectAssetImageModel,useProjectAssetImageRoutes} from './LibTVSlotSelect.jsx';
 import {ModelSelect,useWindowModel} from './ModelSelect.jsx';
 import {autoReferences} from '../../core/generationReferences.js';
 import {StoryboardWorkbench} from './StoryboardWorkbench.jsx';
@@ -499,7 +499,7 @@ async function saveGeneratedAssetImage({api,project,asset,accountId,episode,guar
   return attached;
 }
 
-function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, generating = false, onGenerateImage, beforeGenerate, accountId, refId, setRefId, refAsset }) {
+function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, generating = false, onGenerateImage, beforeGenerate, accountId, refId, setRefId, refAsset, imageRoutes }) {
   const workspaceActive=useWorkspaceActive();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -510,7 +510,7 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
   const [renewedImages, setRenewedImages] = useState({});
   const recordRenewedImage = updated => setRenewedImages(current => ({...current, [updated.id]: updated}));
   useEffect(() => { setSelectedImageId(''); setPreviewImage(''); setLocalImages([]); setRenewedImages({}); }, [asset.id]);
-  const {profiles:imageProfiles,id:profileId,choose:setProfileId,profile,selection:imageSelection}=useAssetImageModel(api,state,`asset-image:${project.id}:${asset.id}`,accountId,true);
+  const {profiles:imageProfiles,id:profileId,choose:setProfileId,profile,recoveryProfile,selection:imageSelection}=useProjectAssetImageModel(api,state,imageRoutes,asset.id);
   const formats = imageModelFormats(profile);
   const [preferredSize, setSize] = useState(IMAGE_FORMATS[0].size);
   const size = formats.some(f=>f.size===preferredSize)?preferredSize:formats[0].size;
@@ -534,8 +534,9 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
       setDispatchLabel(libtvDispatchLabel(job)||({queued:'官网排队中',running:'官网生成中','awaiting-confirmation':'官网待确认'}[job.remoteStatus])||'');
     });
   },[api,busy,generating,profile?.provider,asset.id,project.id,accountId]);
-  const pendingImage = readAssetImageRecovery(project.id, asset.id,accountId);
-  const legacyReceipt=accountId&&!pendingImage&&readAssetImageRecovery(project.id,asset.id);
+  const storedImage=readAssetImageRecovery(project.id,asset.id,accountId);
+  const pendingImage=matchingAssetImageRecovery(storedImage,recoveryProfile);
+  const legacyReceipt=accountId&&!storedImage&&readAssetImageRecovery(project.id,asset.id);
   const hasUnownedRecovery=Boolean(legacyReceipt);
   const [,bumpNoticeRevision]=useState(0);
   const notice=readAssetImageNotice(project.id,asset.id,accountId);
@@ -559,7 +560,7 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
   const generate = async (options) => {
     const recoverOnly=Boolean(pendingImage)||options?.recoverLegacy===true;
     if (generating || busy || !canEdit) return;
-    if (!profile && !recoverOnly) { setError(imageSelection.enabled?'请核对 LibTV 账号并重新选择可用型号。':'请先在画布或 API 配置中添加图片生成接口'); return; }
+    if (!profile && (!recoverOnly||options?.startOriginal)) { setError(imageSelection.enabled?'请核对 LibTV 账号并重新选择可用型号。':'请先在画布或 API 配置中添加图片生成接口'); return; }
     if(!recoverOnly&&referenceRequired&&!refAsset&&!explicitlyNoReference){setError(missingAssetImageReferenceMessage(asset));return;}
     setError(''); setBusy(true);
     try {
@@ -571,7 +572,7 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
         if (attached?.url) { setLocalImages((current) => [...current.filter((item) => item.id !== attached.id), attached]); setSelectedImageId(attached.id); }
       }
       else {
-        const generated = await requestAssetImage(api, project.id, asset.id, { profileId:profile?.profileId||profile?.id,protocol: profile?.protocol, provider: profile?.provider, libtvOwnerKey:profile?.libtvOwnerKey,...(profile?.provider==='libtv'?libtvScope(profile):{}), endpoint: profile?.endpoint, apiKey: profile?.apiKey, model: profile?.model, prompt, size, references: assetImageReferences(refAsset) },{recoveryOnly:recoverOnly,accountId,startOriginal:options?.startOriginal,profiles:state.mediaProfiles});
+        const generated = await requestAssetImage(api, project.id, asset.id, { profileId:profile?.profileId||profile?.id,protocol: profile?.protocol, provider: profile?.provider, libtvOwnerKey:profile?.libtvOwnerKey,...(profile?.provider==='libtv'?libtvScope(profile):{}), endpoint: profile?.endpoint, apiKey: profile?.apiKey, model: profile?.model, prompt, size, references: assetImageReferences(refAsset) },{recoveryOnly:recoverOnly,accountId,batchChannel:true,startOriginal:options?.startOriginal,profiles:state.mediaProfiles});
         const attached = generated?.filePath ? await api.collabAttachGeneratedAssetImage({ projectId: project.id, assetId: asset.id, episode: asset.first_episode || 0, filePath: generated.filePath, accountId }) : null;
         if (attached) { clearAssetImageRecovery(project.id, asset.id,accountId); setLocalImages(current=>[...current.filter(item=>item.id!==attached.id),attached]); setSelectedImageId(attached.id); }
         await refresh();
@@ -692,7 +693,7 @@ function AssetImageBox({ project, asset, assets, api, state, refresh, canEdit, g
 /* ================================================================
  * 每行资产工作区：身份信息 → 描述编辑 → 生图框
  * ================================================================ */
-function AssetDetail({ project, asset, assets, api, state, refresh, canEdit, generating = false, onGenerateImage, draftStore, accountId }) {
+function AssetDetail({ project, asset, assets, api, state, refresh, canEdit, generating = false, onGenerateImage, draftStore, accountId, imageRoutes }) {
   const workspaceActive=useWorkspaceActive();
   const [revisionModelId,setRevisionModelId,revisionProfile]=useWindowModel(`asset-revision:${project.id}:${asset.id}`,state.apiProfiles||[],state.activeApiId);
   const prefixed = asset.description ?? '';
@@ -812,7 +813,7 @@ function AssetDetail({ project, asset, assets, api, state, refresh, canEdit, gen
         {revisionJob?.status==='conflict'&&<div className="collab-notice" role="status">{revisionJob.error}<button type="button" className="secondary" disabled={!canEdit||modifying} onClick={()=>{edit(revisionJob.description);void save().catch(()=>{});}}>采用 AI 结果</button></div>}
         {saveError && <div className="collab-error" role="alert">{saveError}</div>}
       </section>
-      <AssetImageBox project={project} asset={{ ...asset, description: draft }} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit && !modifying} generating={generating} onGenerateImage={onGenerateImage} beforeGenerate={save} accountId={accountId} refId={refId} setRefId={setRefId} refAsset={refAsset} />
+      <AssetImageBox project={project} asset={{ ...asset, description: draft }} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit && !modifying} generating={generating} onGenerateImage={onGenerateImage} beforeGenerate={save} accountId={accountId} refId={refId} setRefId={setRefId} refAsset={refAsset} imageRoutes={imageRoutes} />
       {workspaceActive && modifyOpen && createPortal(<div className="veil" onMouseDown={(event) => !modifying && event.target === event.currentTarget && setModifyOpen(false)}>
         <div className="modal collab-modify-prompt-modal" role="dialog" aria-modal="true" aria-label="AI 修改提示词">
           <h2>AI 修改提示词</h2><ModelSelect profiles={state.apiProfiles||[]} value={revisionModelId} onChange={setRevisionModelId} disabled={modifying} label="修改提示词模型"/>
@@ -993,7 +994,8 @@ function AssetQuickNav({ entries, locator, rail = false }) {
 export function ArtSection({ project, assets, api, state, refresh, canEdit, draftStore, onProjectChange, accountId, onOpenReview, onReferencePreferenceChange, onImageAttached }) {
   const workspaceActive=useWorkspaceActive();
   const {data:promptBinding}=useProjectPromptBinding({api,project,assets,accountId,localSources:state.directorProjects});
-  const {profiles:batchProfiles,id:batchProfileId,choose:setBatchProfileId,profile:batchProfile,selection:batchSelection}=useAssetImageModel(api,state,`batch-image:${project.id}`,accountId);
+  const imageRoutes=useProjectAssetImageRoutes(state,accountId,project.id);
+  const {profiles:batchProfiles,id:batchProfileId,choose:setBatchProfileId,profile:batchProfile,selection:batchSelection}=useProjectAssetImageModel(api,state,imageRoutes);
   const analysisProfiles=state.apiProfiles||[];
   const [analysisModelId,setAnalysisModelId,analysisProfile]=useWindowModel(`analysis:${project.id}`,analysisProfiles,state.activeApiId);
   const artNav={accountId,projectId:project.id,section:'art'};
@@ -1093,7 +1095,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
   }, [episode, assets]);
   const onGenerateImage=({asset,profile,prompt,size,references=[],recoveryOnly=false,startOriginal})=>
     activity.runSingle(asset.id,async guard=>{
-      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId,startOriginal,profiles:state.mediaProfiles});
+      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId,batchChannel:true,startOriginal,profiles:state.mediaProfiles});
       onImageAttached(project.id,accountId,asset.id,image);
       return image;
     });
@@ -1206,7 +1208,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
       <div className="collab-art-body art-workbench-rows">
         {list.map((selected, index) => <article ref={locator.register(selected.id)} tabIndex={-1} key={selected.id} className={`art-workbench-row ${batchSelectedIds.includes(selected.id) ? 'is-selected' : ''}`} aria-label={selected.name}>
           <AssetIdentity asset={selected} assets={assets} promptBinding={promptBinding} index={index} checked={batchSelectedIds.includes(selected.id)} onToggle={!canEdit||referencePreference.busy||assetSkipsReferenceImage(selected)?undefined:()=>setBatchSelectedIds(current=>current.includes(selected.id)?current.filter(id=>id!==selected.id):[...current,selected.id])} generating={generatingAssetIds.has(selected.id)} referencePreference={referencePreference.change} referencePreferenceDisabled={referencePreference.busy} />
-          <AssetDetail key={selected.id} project={project} asset={selected} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit&&!referencePreference.busy} generating={generatingAssetIds.has(selected.id)} onGenerateImage={onGenerateImage} draftStore={draftStore} accountId={accountId} />
+          <AssetDetail key={selected.id} project={project} asset={selected} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit&&!referencePreference.busy} generating={generatingAssetIds.has(selected.id)} onGenerateImage={onGenerateImage} draftStore={draftStore} accountId={accountId} imageRoutes={imageRoutes} />
         </article>)}
         {!list.length && <div className="collab-empty small">{search ? '没有找到匹配的资产' : `本集没有${ASSET_CATEGORIES[category]}资产`}</div>}
       </div>
@@ -1225,7 +1227,8 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
   const syncPanel=<>{analysisJob?.notice&&<p className="collab-notice">{analysisJob.notice}</p>}{analysisJob?.error&&<div className="collab-error">{analysisJob.error}</div>}<AnalysisSyncDetails job={analysisJob}/></>;
   const [category, setCategory] = useState('character');
   const [search, setSearch] = useState('');
-  const {profiles:batchProfiles,id:batchProfileId,choose:setBatchProfileId,profile:batchProfile,selection:batchSelection}=useAssetImageModel(api,state,`batch-image:${project.id}`,accountId);
+  const imageRoutes=useProjectAssetImageRoutes(state,accountId,project.id);
+  const {profiles:batchProfiles,id:batchProfileId,choose:setBatchProfileId,profile:batchProfile,selection:batchSelection}=useProjectAssetImageModel(api,state,imageRoutes);
   const [batchSelectedIds,setBatchSelectedIds]=useState([]);
   const previousBatchAssets=useRef({scope:'',assets:[]});
   const [batchBusy,setBatchBusy]=useState(false);
@@ -1275,7 +1278,7 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
 
   const onGenerateImage=({asset,profile,prompt,size,references=[],recoveryOnly=false,startOriginal})=>
     activity.runSingle(asset.id,async guard=>{
-      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId,startOriginal,profiles:state.mediaProfiles});
+      const image=await saveGeneratedAssetImage({api,project,asset,profile,prompt,size,references,recoveryOnly,guard,accountId,batchChannel:true,startOriginal,profiles:state.mediaProfiles});
       onImageAttached(project.id,accountId,asset.id,image);
       return image;
     });
@@ -1404,12 +1407,12 @@ export function AssetsSection({ project, assets, api, state, refresh, canEdit, d
               <AssetIdentity asset={selected} assets={assets} promptBinding={promptBinding} index={groupIndex} checked={selectedIds.includes(selected.id)} onToggle={!canEdit||batchBusy||referencePreference.busy||showArchived||assetSkipsReferenceImage(selected)?undefined:()=>toggleAsset(selected.id)} generating={generatingAssetIds.has(selected.id)} referencePreference={referencePreference.change} referencePreferenceDisabled={batchBusy||referencePreference.busy}>
                 <nav className="character-outfit-picker" aria-label={`${group.base} 服装选择`}>{group.variants.map((variant, index) => <button type="button" key={variant.id} aria-pressed={selected.id === variant.id} onClick={() => setOutfits((current) => ({ ...current, [group.base]: variant.id }))}><span>{String(index + 1).padStart(2, '0')}</span><b>{variant.variant || '基础形象'}{assetSkipsReferenceImage(variant)?' · 无需参考图':selectedIds.includes(variant.id)?' · 已选':''}</b>{generatingAssetIds.has(variant.id) && <Loader2 size={12} className="spin" />}</button>)}</nav>
               </AssetIdentity>
-              <AssetDetail key={selected.id} project={project} asset={selected} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit&&!referencePreference.busy} generating={generatingAssetIds.has(selected.id)} onGenerateImage={onGenerateImage} draftStore={draftStore} accountId={accountId} />
+              <AssetDetail key={selected.id} project={project} asset={selected} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit&&!referencePreference.busy} generating={generatingAssetIds.has(selected.id)} onGenerateImage={onGenerateImage} draftStore={draftStore} accountId={accountId} imageRoutes={imageRoutes} />
             </article>
           </section>;
         }) : list.map((selected, index) => <article ref={locator.register(selected.id)} tabIndex={-1} key={selected.id} className={`art-workbench-row ${selectedIds.includes(selected.id)?'is-selected':''}`} aria-label={selected.name}>
           <AssetIdentity asset={selected} assets={assets} promptBinding={promptBinding} index={index} checked={selectedIds.includes(selected.id)} onToggle={!canEdit||batchBusy||referencePreference.busy||showArchived||assetSkipsReferenceImage(selected)?undefined:()=>toggleAsset(selected.id)} generating={generatingAssetIds.has(selected.id)} referencePreference={referencePreference.change} referencePreferenceDisabled={batchBusy||referencePreference.busy} />
-          <AssetDetail key={selected.id} project={project} asset={selected} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit&&!referencePreference.busy} generating={generatingAssetIds.has(selected.id)} onGenerateImage={onGenerateImage} draftStore={draftStore} accountId={accountId} />
+          <AssetDetail key={selected.id} project={project} asset={selected} assets={assets} api={api} state={state} refresh={refresh} canEdit={canEdit&&!referencePreference.busy} generating={generatingAssetIds.has(selected.id)} onGenerateImage={onGenerateImage} draftStore={draftStore} accountId={accountId} imageRoutes={imageRoutes} />
         </article>)}
         {!list.length && <div className="collab-empty small">{search ? '没有找到匹配的资产' : propFiltering&&!eligibleAssets.length?(bindingLoading?'正在读取道具关联…':'没有符合关联数量条件的道具'):onlyMissing?'当前分类暂无待生成资产':`暂无${ASSET_CATEGORIES[category]}资产`}</div>}
       </div>

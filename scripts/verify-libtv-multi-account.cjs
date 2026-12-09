@@ -34,6 +34,9 @@ app.whenReady().then(async()=>{
   const modelChoice=await run(()=>[...document.querySelector('#asset select').options].find(o=>o.text==='image-slot-2').value);
   await choose('#asset select',modelChoice);await click('提交资产');
   const first=await run(()=>libtvQA.submitted[0]);assert.equal(first.libtvIdentity,'identity-2');assert.equal(first.model,'image-slot-2');
+  await run(()=>libtvQA.disconnect('slot-2'));
+  await wait(()=>document.querySelector('#asset')?.textContent.includes('请在连接设置核对 LibTV 账号与空间'));
+  assert(await run(()=>[...document.querySelectorAll('#asset button')].find(button=>button.textContent==='提交资产')?.disabled));
   await click('生成视频');await wait(()=>libtvQA.submitted.length===2);
   const second=await run(()=>libtvQA.submitted[1]);assert.equal(second.libtvSlotId,'slot-1');assert.equal(second.model,'video-slot-1');
   await click('管理账号');await wait(()=>document.querySelector('[aria-label="管理 LibTV 账号"]')?.options.length===5);
@@ -46,7 +49,7 @@ app.whenReady().then(async()=>{
   assert.equal(await run(()=>libtvQA.submitted.length),2);
   await click('下载');await wait(()=>document.querySelector('.generation-cleanup-notice')?.textContent.includes('已按 LibTV 规则下载带水印结果'));
   assert.equal(await run(()=>libtvQA.exported.libtvJobId),'libtv-job');
-  console.log(JSON.stringify({widths:[1280,1600,1920],singleMinimal:true,slots:5,parallelSelections:true,unavailableModelBlocked:true,copied:true,explicitBrowser:true,noPaidCalls:true}));
+  console.log(JSON.stringify({widths:[1280,1600,1920],singleMinimal:true,slots:5,parallelSelections:true,unavailableModelBlocked:true,cachedDisconnectedAccountBlocked:true,copied:true,explicitBrowser:true,noPaidCalls:true}));
  }catch(e){console.error(e);code=1;}
  finally{win?.destroy();await server?.close();await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200}).catch(()=>{});app.exit(code);}
 });

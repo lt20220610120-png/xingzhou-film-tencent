@@ -4,7 +4,7 @@ import {LibTVConnection} from '../../src/v06/LibTVConnection.jsx';
 import {GenerationResults} from '../../src/v06/GenerationResults.jsx';
 import {GenerationComposer} from '../../src/v06/GenerationComposer.jsx';
 import {saveLibTVProfiles} from '../../core/libtv.js';
-import {LibTVSlotSelect,useAssetImageModel} from '../../src/v06/LibTVSlotSelect.jsx';
+import {LibTVSlotSelect,useProjectAssetImageModel,useProjectAssetImageRoutes} from '../../src/v06/LibTVSlotSelect.jsx';
 import {invalidateLibTVReads} from '../../src/v06/libtvReads.js';
 import '../../src/styles.css';
 import '../../src/canvas.css';
@@ -31,8 +31,13 @@ function Fixture(){
  const [state,setState]=useState(()=>saveLibTVProfiles({},directory('slot-1')));
  const [value,setValue]=useState({prompt:'合成镜头',references:[],model:'video-slot-1'});
  const [management,show]=useState(false);
- const image=useAssetImageModel(api,state,'fixture','user',true);
+ const imageRoutes=useProjectAssetImageRoutes(state,'user','fixture');
+ const image=useProjectAssetImageModel(api,state,imageRoutes,'asset');
  qa.resize=count=>{qa.slots=Array.from({length:count},(_,i)=>slot(i+1));invalidateLibTVReads(api);};
+ qa.disconnect=id=>{
+  qa.slots=qa.slots.map(slot=>slot.libtvSlotId===id?{...slot,quota:{state:'disconnected'}}:slot);
+  invalidateLibTVReads(api,{group:'slots',preserve:true});
+ };
  return <><button onClick={()=>show(!management)}>管理账号</button>{management&&<LibTVConnection state={state} setState={setState} api={api} onClose={()=>show(false)}/>}
  <section id="asset"><select aria-label="资产模型" value={image.id} onChange={e=>image.choose(e.target.value)}>{!image.profile&&<option value={image.id}>请重新选择模型</option>}{image.profiles.map(p=><option key={p.id} value={p.id}>{p.model}</option>)}</select>
  <LibTVSlotSelect selection={image.selection} missingModel={!image.profile}/><button disabled={!image.profile} onClick={()=>qa.submitted.push(image.profile)}>提交资产</button></section>

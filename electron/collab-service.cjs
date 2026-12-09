@@ -157,7 +157,8 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
       const expectedToken=session().token||'';
       const expectedAccount=String(session().account?.id||session().id||'');
       const sameSession=()=>String(session().token||'')===String(expectedToken)&&String(session().account?.id||session().id||'')===expectedAccount;
-      p=await shareStoryboardAudio(p,expectedToken,sameSession);
+      const {shareableStoryboardPatch}=await import('../core/storyboardBillingPrivacy.js');
+      p=await shareStoryboardAudio(shareableStoryboardPatch(p),expectedToken,sameSession);
       if(!sameSession())throw Error('账号已变化，分镜保存已停止');
       try {
         const result=await send('storyboard-patch',p,expectedToken);

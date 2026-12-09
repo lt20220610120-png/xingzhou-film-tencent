@@ -1,4 +1,6 @@
-import {storyboardWorkspaceProject} from '../../core/storyboardWorkspaces.js';
+import {storyboardVersionKey,storyboardWorkspaceProject} from '../../core/storyboardWorkspaces.js';
+import {applyStoryboardLibTVAccount,readStoryboardLibTVAccounts,setStoryboardLibTVShot,setStoryboardLibTVTop,storyboardLibTVAccountsKey,storyboardLibTVShot,writeStoryboardLibTVAccounts} from '../../core/storyboardLibTVAccounts.js';
+import {withoutStoryboardBilling} from '../../core/storyboardBillingPrivacy.js';
 import {useWorkspacePolling} from './useWorkspacePolling.js';
 import {promptMaterialRow} from '../../core/promptMaterialStatus.js';
 import StoryboardMaterialHint from './StoryboardMaterialHint.jsx';
@@ -39,6 +41,8 @@ import {projectReferenceCandidates, removeGenerationReference, generationReferen
 import {useStoryboardVideoImport} from './useStoryboardVideoImport.js';
 import {JianyingDraftExport} from './JianyingDraftExport.jsx';
 
+const storyboardBillingChanged='xz-storyboard-billing-changed';
+
 function readStoryboardDraft(key){
  try{const stored=readQueuedDraft(key);return stored.found?stored.value:JSON.parse(localStorage.getItem(key)||'null');}catch{return null;}
 }
@@ -52,11 +56,12 @@ function GenerationWorkbenchTools({scopeKey,settings,progress,children}){
  return <section className="storyboard-generation-tools" aria-label="生成设置"><button type="button" className="storyboard-tools-toggle" aria-expanded={open} aria-controls="storyboard-generation-tools-content" onClick={toggle}><span className="storyboard-tools-title"><i><SlidersHorizontal size={16}/></i>生成设置</span>{!open&&<span className="storyboard-tools-summary">{settings?.model?`${settings.model} · ${settings.duration} 秒默认`:'展开配置默认参数'}</span>}{progress&&<span className="storyboard-tools-progress">{progress.running?'批量处理中':'批量进度'} {progress.percent}%</span>}<ChevronDown size={16} className={open?'expanded':''}/></button><div id="storyboard-generation-tools-content" className="storyboard-tools-content" hidden={!open}>{children}</div></section>;
 }
 
-export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state,canEdit,refresh,loadMedia,results=[],onDelete,onProjectChange,promptBinding,accountId,defaults,bindingLoading=false,bindingReadError='',onOpenReview,captureReferenceScroll}) {
+export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state,canEdit:editPermission,settingsBusy=false,libtvAccount,refresh,loadMedia,results=[],onDelete,onProjectChange,promptBinding,accountId,defaults,bindingLoading=false,bindingReadError='',onOpenReview,captureReferenceScroll}) {
+ const canEdit=editPermission&&!settingsBusy;
  const materialEntry=promptBinding?.snapshot?.entries?.find(e=>e.id===(shot.sourcePromptId||shot.id)||e.label===shot.label&&e.prompt===(shot.sourceContent||shot.content));
  const material=materialEntry&&promptMaterialRow(promptBinding,materialEntry);
  const storageKey=storyboardDraftKey(project.id,shot,accountId);
- const editable=value=>({...value,referenceBindingMode:'storyboard',bindingIssue:'',storyboardPublicationId:shot.storyboardPublicationId||''});
+ const editable=value=>({...withoutStoryboardBilling(value),referenceBindingMode:'storyboard',bindingIssue:'',storyboardPublicationId:shot.storyboardPublicationId||''});
  const baseFor=row=>({content:row.content,generationConfig:row.generationConfig,durationEstimate:row.durationEstimate});
  const read=()=>readStoryboardDraft(storageKey);
  const sceneReferences=()=>projectReferenceCandidates(assets,media,project.id,epNumber,scene,{assetImageSlots:true,includeEmptyAssetSlots:true});
@@ -67,11 +72,11 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   const source=editable(linked?.referenceBindingMode==='pending'&&!linked.references?.length&&cleaned.references?.length?cleaned:linked||cleaned);
   const value=format(source);
   const needsSave=linked&&(JSON.stringify(value.references)!==JSON.stringify(shot.generationConfig?.references||[])||value.bindingCompiledPrompt!==shot.generationConfig?.bindingCompiledPrompt||value.prompt!==shot.content);
-  return {...entry,value,presentationOnly:true,linkedMaterialIssues:linked?.pendingMedia||[],dirty:canEdit&&(entry.dirty||cleaned!==entry.value||needsSave||source!==value)};
+  return {...entry,value,presentationOnly:true,linkedMaterialIssues:linked?.pendingMedia||[],dirty:editPermission&&(entry.dirty||cleaned!==entry.value||needsSave||source!==value)};
  };
  const cloudDraft=()=>cleanDraft({value:{...shot.generationConfig,prompt:shot.content||'',references:shot.generationConfig?.references||sceneReferences()},base:baseFor(shot),dirty:false});
  const initial=()=>{
-  const saved=canEdit&&read();
+  const saved=editPermission&&read();
   if(!saved?.dirty)return cloudDraft();
   const stored=rebaseLocalStoryboardDraft(rebaseStoryboardDefaultsDraft(saved,shot,defaults),shot,project);
   const value=cleanStoryboardImageTags(applyStoryboardDefaults(cleanStoryboardReferenceValue(stored.value,project.id),defaults,shot.id));
@@ -90,10 +95,10 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
  useEffect(()=>{
   const old=rebaseLocalStoryboardDraft(rebaseStoryboardDefaultsDraft(current.current,shot,defaults),shot,project);
   const value=applyStoryboardDefaults(old.value,defaults,shot.id);
-  const next=!canEdit||!old.dirty||old.presentationOnly?cloudDraft():value===old.value?old:{...old,value};
+  const next=!editPermission||!old.dirty||old.presentationOnly?cloudDraft():value===old.value?old:{...old,value};
   current.current=next;setDraft(next);
-  if(canEdit&&old.dirty&&!old.presentationOnly&&value!==old.value)queueDraft(storageKey,next);
- },[shot,assets,media,scene,epNumber,promptBinding,defaults,canEdit]);
+  if(editPermission&&old.dirty&&!old.presentationOnly&&value!==old.value)queueDraft(storageKey,next);
+ },[shot,assets,media,scene,epNumber,promptBinding,defaults,editPermission]);
  const change=value=>{
   if(!canEdit)return;
   setSceneImportNotice('');
@@ -218,7 +223,7 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   </div>
   <div className="storyboard-save-actions"><span ref={setNoticeTarget} className="storyboard-notice-slot"/>
   <JianyingDraftExport key={accountId} api={api} label="导出本镜头剪映草稿" selection={{projectId:project.id,storyboardVersionId:project.storyboardVersionId,episode:epNumber,shotId:shot.id}}/>
-  <button disabled={!canEdit||(!draft.dirty&&!audioNeedsShare)||saving} onClick={save}><Save size={14}/>{saving?'保存中…':'保存分镜'}</button><button className="danger" disabled={!canEdit||saving} onClick={()=>onDelete(shot)}><Trash2 size={14}/>删除分镜</button></div></header>{(sceneImportNotice||sceneImportError)&&<p className="storyboard-scene-import-status" role={sceneImportError?"alert":"status"}>{sceneImportError||sceneImportNotice}</p>}<GenerationComposer api={api} accountId={accountId} state={state} referenceViewport promptHeadingAccessory={hint&&<StoryboardMaterialHint label={hint.label} issues={hint.issues} count={readyReferenceCount} entryLabel={materialEntry?.label||shot.label} onLocate={onOpenReview&&materialEntry?()=>onOpenReview(materialEntry):undefined}/>} onAssetSlotEmpty={refreshAssets} bindingNoticeTarget={noticeTarget} timing={timing} estimating={estimating} onReestimate={reestimate} preserveReferenceTags value={{...draft.value,references:referencePreviews}} onChange={change} disabled={!canEdit} onPick={kind=>setPicker(kind||'image')} onSubmit={async input=>{
+  <button disabled={!canEdit||(!draft.dirty&&!audioNeedsShare)||saving} onClick={save}><Save size={14}/>{saving?'保存中…':'保存分镜'}</button><button className="danger" disabled={!canEdit||saving} onClick={()=>onDelete(shot)}><Trash2 size={14}/>删除分镜</button></div></header>{(sceneImportNotice||sceneImportError)&&<p className="storyboard-scene-import-status" role={sceneImportError?"alert":"status"}>{sceneImportError||sceneImportNotice}</p>}<GenerationComposer api={api} accountId={accountId} state={state} libtvAccount={libtvAccount} referenceViewport promptHeadingAccessory={hint&&<StoryboardMaterialHint label={hint.label} issues={hint.issues} count={readyReferenceCount} entryLabel={materialEntry?.label||shot.label} onLocate={onOpenReview&&materialEntry?()=>onOpenReview(materialEntry):undefined}/>} onAssetSlotEmpty={refreshAssets} bindingNoticeTarget={noticeTarget} timing={timing} estimating={estimating} onReestimate={reestimate} preserveReferenceTags value={{...draft.value,references:referencePreviews}} onChange={change} disabled={!canEdit} onPick={kind=>setPicker(kind||'image')} onSubmit={async input=>{
   change({...current.current.value,prompt:input.originalPrompt,references:[...normalizeGenerationReferences(current.current.value.references||[]),...input.references.filter(r=>!normalizeGenerationReferences(current.current.value.references||[]).some(old=>generationReferenceKey(old)===generationReferenceKey(r)))],model:input.model,profileId:input.profileId,ratio:input.ratio,duration:input.duration,resolution:input.resolution,autoReferenceOrder:input.autoReferenceOrder,autoReferenceSignature:input.autoReferenceSignature,autoReferenceExclusions:input.autoReferenceExclusions});
   if(!await save())throw new Error('分镜尚未保存，请先处理保存提示');
   const unresolved=assets.filter(a=>{const name=referenceName(a.name);return !assetSkipsReferenceImage(a)&&(input.originalPrompt.includes(`@${name}`)||input.originalPrompt.includes(`@【${name}】`))&&!input.references.some(r=>r.assetId===a.id);});
@@ -239,9 +244,31 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
  const [resolvedSettings,setResolvedSettings]=useState(null),[timingNotice,setTimingNotice]=useState(''),[batchStatus,setBatchStatus]=useState(null);
  const [manualResetScope,setManualResetScope]=useState(null);
  const [defaultState,setDefaultState]=useState(()=>({scope:defaultsScope,value:readStoryboardDefaults(scope)})),[defaultForm,setDefaultForm]=useState(()=>readStoryboardDefaults(scope)?.settings||{}),[defaultsError,setDefaultsError]=useState(''),[applying,setApplying]=useState(false);
+ const applyLock=useRef(false);
+ const billingKey=storyboardLibTVAccountsKey(accountId,project.id,storyboardVersionKey(project.storyboardVersionId));
+ const [billingState,setBillingState]=useState(()=>({key:billingKey,value:readStoryboardLibTVAccounts(billingKey)}));
+ const billingRef=useRef(billingState),activeView=useRef(null);
+ const currentBilling=billingState.key===billingKey?billingState.value:readStoryboardLibTVAccounts(billingKey);
+ const updateBilling=change=>{
+  const fallback=billingRef.current.key===billingKey?billingRef.current.value:{};
+  const previous=readStoryboardLibTVAccounts(billingKey,undefined,fallback);
+  const value=change(previous);
+  writeStoryboardLibTVAccounts(billingKey,value);
+  window.dispatchEvent(new CustomEvent(storyboardBillingChanged,{detail:{key:billingKey,value}}));
+ };
+ useLayoutEffect(()=>{
+  const sync=({detail})=>{
+   if(detail?.key!==billingKey)return;
+   billingRef.current=detail;
+   setBillingState(detail);
+  };
+  window.addEventListener(storyboardBillingChanged,sync);
+  return()=>window.removeEventListener(storyboardBillingChanged,sync);
+ },[billingKey]);
+ const libtvTop={selected:currentBilling.top??'',choose:id=>updateBilling(value=>setStoryboardLibTVTop(value,id))};
+ const billingSlot=settings=>(state.mediaProfiles||[]).some(profile=>profile.id===settings.profileId&&profile.provider==='libtv')?libtvTop.selected:'';
  const legacyDefaults=defaultState.scope===defaultsScope?defaultState.value:readStoryboardDefaults(scope);
  useEffect(()=>{setDefaultState({scope:defaultsScope,value:readStoryboardDefaults(scope)});setDefaultForm(readStoryboardDefaults(scope)?.settings||{});setDefaultsError('');},[defaultsScope]);
- const applyDefaults=async(settings,target)=>{if(applying)return;setApplying(true);setDefaultsError('');setTimingNotice('');try{const saved=await api.collabPatchStoryboard({workspaceVersionId:project.storyboardVersionId,projectId:project.id,operation:'settings',scope:target,episodeId:episode?.id,sceneId:currentScene,settings,revision:crypto.randomUUID()});onProjectChange(saved);setDefaultForm(settings);}catch(e){setDefaultsError(e.message);}finally{setApplying(false);}};
  const episodes=useMemo(()=>normalizeStoryboardEpisodes(project.episodes).filter(e=>e.kind!=='setting'&&e.title!=='设定和小传'),[project.episodes]);
  const navScope={accountId,projectId:project.id,section:'storyboard'};
  const [selection,setSelection]=useState(()=>{
@@ -264,13 +291,33 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
  const labels=[...new Set((parsed.length?parsed.map(s=>s.label):shots.map(p=>String(p.label||'').split('-').slice(0,2).join('-'))).filter(label=>label.startsWith(epNumber+'-')&&/^\d+-\d+$/.test(label)))];
  if(!labels.length)labels.push(`${epNumber}-1`);
  const currentScene=labels.includes(scene)?scene:labels[0];
+ const viewKey=JSON.stringify([episode?.id,currentScene]);
+ useLayoutEffect(()=>{
+  activeView.current={billingKey,viewKey};
+  return()=>{activeView.current=null;};
+ },[billingKey,viewKey]);
  const defaults=episode?.storyboardDefaultSettings?.scenes?.[currentScene]||episode?.storyboardDefaultSettings?.global||legacyDefaults;
  useEffect(()=>{if(defaults?.settings)setDefaultForm(defaults.settings);},[episode?.id,currentScene,defaults?.revision]);
+ const applyDefaults=async(settings,target)=>{
+  if(!canEdit||applyLock.current)return;
+  applyLock.current=true;setApplying(true);setDefaultsError('');setTimingNotice('');
+  const location={target,episodeId:episode?.id,sceneId:currentScene,slotId:billingSlot(settings)};
+  try{
+   const saved=await api.collabPatchStoryboard({workspaceVersionId:project.storyboardVersionId,projectId:project.id,operation:'settings',scope:target,episodeId:location.episodeId,sceneId:location.sceneId,settings,revision:crypto.randomUUID()});
+   updateBilling(value=>applyStoryboardLibTVAccount(value,location));
+   if(activeView.current?.billingKey===billingKey){
+    onProjectChange(saved);
+    if(activeView.current.viewKey===viewKey)setDefaultForm(settings);
+   }
+  }catch(e){setDefaultsError(e.message);}
+  finally{applyLock.current=false;setApplying(false);}
+ };
  const applyRecommended=async(target,includeManualDuration=false)=>{
-  if(applying||!resolvedSettings)return;setApplying(true);setDefaultsError('');setTimingNotice('');setManualResetScope(null);
+  if(!canEdit||applyLock.current||!resolvedSettings?.profileId)return;applyLock.current=true;setApplying(true);setDefaultsError('');setTimingNotice('');setManualResetScope(null);
   try{
    const recommendedDurations={},recommendedDurationSources={},excludedShotIds=[];
-   const {supportedDurations,durationRange,libtvScope:billingScope,...settings}=resolvedSettings,policy={supportedDurations,durationRange};
+   const {supportedDurations,durationRange,...settings}=withoutStoryboardBilling(resolvedSettings),policy={supportedDurations,durationRange};
+   const location={target,episodeId:episode?.id,sceneId:currentScene,slotId:billingSlot(settings)};
    const selected=episodes.filter(ep=>target==='project'||ep.id===episode?.id).flatMap(ep=>storyboardShots(ep).filter(shot=>target!=='scene'||String(shot.label||'').startsWith(currentScene+'-')).map(shot=>({ep,shot})));
    const labelsById=new Map(selected.map(({shot})=>[shot.id,shot.label||shot.id]));
    for(const {ep,shot} of selected){
@@ -288,14 +335,30 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
    }
    const revision=crypto.randomUUID();
    const saved=await api.collabPatchStoryboard({workspaceVersionId:project.storyboardVersionId,projectId:project.id,operation:'settings',scope:target,episodeId:episode?.id,sceneId:currentScene,durationMode:'recommended',recommendedDurations,recommendedDurationSources,excludedShotIds,supportedDurations,durationRange,includeManualDuration,settings,revision});
+   const savedEpisodes=normalizeStoryboardEpisodes(storyboardWorkspaceProject(saved,project.storyboardVersionId).episodes);
+   const reportRows=savedEpisodes.flatMap(ep=>{
+    const row=target==='scene'?ep.storyboardDefaultSettings?.scenes?.[currentScene]:ep.storyboardDefaultSettings?.global;
+    return row?.revision===revision&&row.recommendedDurationReport?[{ep,report:row.recommendedDurationReport}]:[];
+   });
+   const skippedByEpisode=new Map(reportRows.map(({ep,report})=>[ep.id,new Set(report.skipped)]));
+   const excluded=new Set(excludedShotIds);
+   const skippedLocations=new Map();
+   for(const {ep,shot} of [...selected,...reportRows.flatMap(({ep})=>storyboardShots(ep).map(shot=>({ep,shot})))]) {
+    if(!excluded.has(shot.id)&&!skippedByEpisode.get(ep.id)?.has(shot.id))continue;
+    const sceneId=String(shot.label||'').split('-').slice(0,2).join('-');
+    skippedLocations.set(JSON.stringify([ep.id,sceneId,shot.id]),{episodeId:ep.id,sceneId,shotId:shot.id});
+   }
+   updateBilling(value=>applyStoryboardLibTVAccount(value,{...location,skipped:[...skippedLocations.values()]}));
+   if(activeView.current?.billingKey!==billingKey)return;
    onProjectChange(saved);
-   const reports=(saved.episodes?storyboardWorkspaceProject(saved,project.storyboardVersionId).episodes:[]).flatMap(ep=>{const row=target==='scene'?ep.storyboardDefaultSettings?.scenes?.[currentScene]:ep.storyboardDefaultSettings?.global;return row?.revision===revision&&row.recommendedDurationReport?[row.recommendedDurationReport]:[];});
+   if(activeView.current.viewKey!==viewKey)return;
+   const reports=reportRows.map(({report})=>report);
    const count=key=>reports.reduce((total,report)=>total+(report[key]?.length||0),0);
    const manual=count('manual'),pending=count('missing')+count('blocked');
    const skipped=reports.flatMap(report=>(report.skipped||[]).map(id=>labelsById.get(id)||id));
    setTimingNotice([`已按建议设置 ${count('applied')} 条`,count('aligned')?`${count('aligned')} 条已贴齐模型档位`:'',manual?`已保护 ${manual} 条手调时长`:'',pending?`${pending} 条待估时或重分`:'',count('unsupported')?`${count('unsupported')} 条当前模型无法容纳，请更换模型或处理时长`:'',skipped.length?`已跳过未保存分镜 ${skipped.join('、')}`:''].filter(Boolean).join(' · '));
    if(manual&&!includeManualDuration)setManualResetScope({target,episodeId:episode?.id,sceneId:currentScene});
-  }catch(e){setDefaultsError(String(e.message).replace(/^Error invoking remote method '[^']+': Error: /,''));}finally{setApplying(false);}
+  }catch(e){setDefaultsError(String(e.message).replace(/^Error invoking remote method '[^']+': Error: /,''));}finally{applyLock.current=false;setApplying(false);}
  };
  const resetManualDurations=async()=>{
   const target=manualResetScope;
@@ -386,7 +449,7 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
   <div className="collab-episode-grid">{episodes.map(ep=><button className="collab-episode-card" key={ep.id} onClick={()=>navigate(ep.id)}><b>{ep.title}</b><small>{ep.content?.slice(0,70)}</small><span>{storyboardShots(ep).length} 条分镜</span></button>)}</div>
   {!episodes.length&&<p className="generation-empty">当前项目尚无分集，请在导演工作台完善项目后，点击左下角刷新云端数据。</p>}
  </section>;
- return <><GenerationWorkbenchTools scopeKey={JSON.stringify([accountId,project.id])} settings={resolvedSettings} progress={batchStatus}><GenerationComposer settingsOnly accountId={accountId} onSettingsResolved={setResolvedSettings} api={api} state={state} value={defaultForm} onChange={setDefaultForm} disabled={!canEdit||applying} onApplySettings={settings=>applyDefaults(settings,'project')} onApplySceneSettings={settings=>applyDefaults(settings,'scene')} onApplyEpisodeSettings={settings=>applyDefaults(settings,'episode')}/>{defaultsError&&<p className="collab-error" role="alert">{defaultsError}</p>}{timingNotice&&<p className="storyboard-timing-notice" role="status">{timingNotice}{manualResetScope?.episodeId===episode?.id&&manualResetScope?.sceneId===currentScene&&<button className="ghost" type="button" disabled={applying||!canEdit} onClick={resetManualDurations}>重置手调时长</button>}</p>}<StoryboardBatchPanel onStatusChange={setBatchStatus} onRecommended={applyRecommended} settingsBusy={applying} api={api} project={project} accountId={accountId} episodeId={episode.id} sceneId={currentScene} settings={resolvedSettings} assets={assets} media={media} binding={promptBinding} canEdit={canEdit} onProjectChange={onProjectChange}/></GenerationWorkbenchTools><div className="collab-storyboard">
+ return <><GenerationWorkbenchTools scopeKey={JSON.stringify([accountId,project.id])} settings={resolvedSettings} progress={batchStatus}><GenerationComposer settingsOnly libtvAccount={libtvTop} accountId={accountId} onSettingsResolved={setResolvedSettings} api={api} state={state} value={defaultForm} onChange={setDefaultForm} disabled={!canEdit||applying} onApplySettings={settings=>applyDefaults(settings,'project')} onApplySceneSettings={settings=>applyDefaults(settings,'scene')} onApplyEpisodeSettings={settings=>applyDefaults(settings,'episode')}/>{defaultsError&&<p className="collab-error" role="alert">{defaultsError}</p>}{timingNotice&&<p className="storyboard-timing-notice" role="status">{timingNotice}{manualResetScope?.episodeId===episode?.id&&manualResetScope?.sceneId===currentScene&&<button className="ghost" type="button" disabled={applying||!canEdit} onClick={resetManualDurations}>重置手调时长</button>}</p>}<StoryboardBatchPanel onStatusChange={setBatchStatus} onRecommended={applyRecommended} settingsBusy={applying} api={api} project={project} accountId={accountId} episodeId={episode.id} sceneId={currentScene} settings={resolvedSettings} assets={assets} media={media} binding={promptBinding} canEdit={canEdit} onProjectChange={onProjectChange}/></GenerationWorkbenchTools><div className="collab-storyboard">
   <aside ref={leftColumn} className="collab-sb-left">
    <nav className="collab-sb-navigation" aria-label="分镜导航">
     <button className="collab-sb-back" onClick={()=>navigate(null)}><ArrowLeft size={16}/>返回分集</button>
@@ -401,7 +464,10 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
   <section ref={shotStack} className="collab-sb-mid collab-sb-prompt-stack">
 
    {error&&<p role="alert" className="collab-error">{error}</p>}{bindingReadError&&<p role="alert" className="collab-error">关联刷新未完成：{bindingReadError}</p>}
-   {bindingLoading&&!promptBinding&&!episode.storyboardPrompts?<p role="status">正在读取提示词关联素材…</p>:prompts.map(p=><Shot key={`${project.id}:${p.storyboardPublicationId||'legacy'}:${p.id}`} shot={p} episode={episode} epNumber={epNumber} scene={currentScene} project={project} assets={assets} media={media} api={api} state={state} canEdit={canEdit&&!applying} refresh={refresh} loadMedia={loadMedia} results={videosByShot.get(p.id)} onOpenReview={onOpenReview} promptBinding={promptBinding} bindingLoading={bindingLoading} bindingReadError={bindingReadError} accountId={accountId} defaults={defaults} onDelete={setDeleteTarget} onProjectChange={onProjectChange} captureReferenceScroll={captureReferenceScroll}/>)}
+   {bindingLoading&&!promptBinding&&!episode.storyboardPrompts?<p role="status">正在读取提示词关联素材…</p>:prompts.map(p=><Shot key={`${project.id}:${p.storyboardPublicationId||'legacy'}:${p.id}`} shot={p} episode={episode} epNumber={epNumber} scene={currentScene} project={project} assets={assets} media={media} api={api} state={state} canEdit={canEdit} settingsBusy={applying} libtvAccount={{
+     selected:storyboardLibTVShot(currentBilling,{episodeId:episode.id,sceneId:currentScene,shotId:p.id}),
+     choose:id=>updateBilling(value=>setStoryboardLibTVShot(value,{episodeId:episode.id,sceneId:currentScene,shotId:p.id},id)),
+    }} refresh={refresh} loadMedia={loadMedia} results={videosByShot.get(p.id)} onOpenReview={onOpenReview} promptBinding={promptBinding} bindingLoading={bindingLoading} bindingReadError={bindingReadError} accountId={accountId} defaults={defaults} onDelete={setDeleteTarget} onProjectChange={onProjectChange} captureReferenceScroll={captureReferenceScroll}/>)}
    {<button className="collab-create-storyboard" onClick={create} disabled={!canEdit||creating}><Plus size={20}/>{creating?'创建中…':'创建分镜'}</button>}
   </section>
   <DeleteConfirm open={Boolean(deleteTarget)} title="删除分镜" name={deleteTarget?.label} detail={deleting?'正在删除…':'确认删除这条分镜？生成的视频与素材会保留，导演工作台原提示词不会删除。'} onCancel={()=>!deleting&&setDeleteTarget(null)} onConfirm={async()=>{

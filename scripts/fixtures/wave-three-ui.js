@@ -14,6 +14,8 @@ if(fixture.has('long-selects'))ep.title='第1集｜隔离测试：婚礼直播�
 const storyboard = fixture.has('storyboard-scroll') || commercialFixture || draftFixture ? await import('./storyboard-scroll.js') : null;
 const imageBatchFixture = fixture.has('asset-image-batch');
 const channelFixture = imageBatchFixture&&fixture.has('channel-switch');
+const imageRouteFixture=imageBatchFixture&&fixture.has('channel-memory-239');
+if(imageRouteFixture&&fixture.get('account'))account.id=fixture.get('account');
 const backgroundFixture = fixture.has('art-background');
 const adminFixture=fixture.has('admin-role-list');
 const preferenceFixture = fixture.has('asset-reference-preference')||imageBatchFixture;
@@ -260,6 +262,36 @@ if(imageBatchFixture){
     },
    });
   }
+  if(imageRouteFixture){
+   const mockModel={id:'libtv-image',name:'隔离 LibTV 生图模型',kind:'image',ratios:['16:9','1:1','9:16'],schema:{properties:{}}};
+   const scopes=['a','b','c','no-model'].map(id=>({libtvOwnerKey:'owner',libtvSlotId:'slot-'+id,libtvIdentity:'space-'+id,libtvSpaceName:'隔离账号 '+id}));
+   const imageProfile=(id,name)=>({id,kind:'image',name,model:id,endpoint:'https://example.invalid/v1',apiKey:'isolated'});
+   saved.mediaProfiles=[
+    imageProfile('qa-first','隔离列表首项'),
+    imageProfile('qa-image','隔离默认接口'),
+    imageProfile('qa-other','隔离新默认接口'),
+    {id:'qa-libtv',name:'隔离 LibTV',kind:'image',provider:'libtv',model:mockModel.id,modelCatalog:[mockModel],libtvOwnerKey:'owner'},
+   ];
+   saved.activeImageApiId=fixture.get('default-image')||'qa-image';
+   const routeKey='xz-collab-image-route:'+JSON.stringify([account.id,project.id]);
+   const legacyTopKey='xz-model:'+JSON.stringify([account.id,'batch-image:'+project.id]);
+   const legacyCardKey='xz-model:'+JSON.stringify([account.id,'asset-image:'+project.id+':day']);
+   qa.routeStorage=()=>({route:localStorage.getItem(routeKey),top:localStorage.getItem(legacyTopKey),card:localStorage.getItem(legacyCardKey)});
+   const legacySlotKey='xz-libtv-slot:'+JSON.stringify(['owner',JSON.stringify([account.id,'batch-image:'+project.id])]);
+   qa.seedLegacyImageRoute=({top,card,slot})=>{
+    localStorage.removeItem(routeKey);
+    if(top)localStorage.setItem(legacyTopKey,JSON.stringify(top));else localStorage.removeItem(legacyTopKey);
+    if(card)localStorage.setItem(legacyCardKey,JSON.stringify(card));else localStorage.removeItem(legacyCardKey);
+    if(slot!==undefined)localStorage.setItem(legacySlotKey,slot);else localStorage.removeItem(legacySlotKey);
+   };
+   const disconnected=fixture.get('disconnected');
+   Object.assign(answers,{
+    libtvPin:scope=>scope,
+    libtvStatus:()=>({ownerKey:'owner',defaultSlotId:'slot-a',slots:scopes.filter(slot=>slot.libtvSlotId!==disconnected)}),
+    libtvModels:scope=>({imageModels:scope.libtvSlotId==='slot-no-model'?[]:[mockModel],videoModels:[]}),
+    libtvModelSchema:()=>mockModel,
+   });
+  }
   const otherProject={...project,id:'qa-second-project',name:'第二个隔离项目',episodes:[ep]};
   qa.imageRequests=[];
   qa.savedImages=albums;
@@ -268,9 +300,9 @@ if(imageBatchFixture){
   Object.assign(answers,{
     collabListProjects:[project,otherProject],
     collabGetProject:({projectId})=>projectId===project.id?project:otherProject,
-    collabListAssets:({projectId})=>projectId===project.id?readPreferenceRows():[],
-    mediaGenerateImage:async ({assetId,projectId,references,profileId,model})=>{
-      qa.imageRequests.push({assetId,projectId,references,profileId,model});
+    collabListAssets:({projectId})=>projectId===project.id||imageRouteFixture?readPreferenceRows():[],
+    mediaGenerateImage:async ({assetId,projectId,references,profileId,model,libtvSlotId,libtvIdentity,size})=>{
+      qa.imageRequests.push({assetId,projectId,references,profileId,model,...(imageRouteFixture?{libtvSlotId,libtvIdentity,size}:{})});
       await new Promise(resolve=>releases.set(assetId,resolve));
       if(qa.failImage===assetId)throw Error('隔离模拟：接口返回 503');
       return {filePath:'C:/isolated/'+assetId+'.png'};

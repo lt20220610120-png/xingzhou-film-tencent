@@ -64,9 +64,21 @@ app.whenReady().then(async()=>{
     await category('角色');
     const oldChoice=JSON.stringify(['qa-libtv','libtv-image']);
     const newChoice=JSON.stringify(['qa-image','qa-image']);
+    await wait(`document.querySelector('[aria-label="资产批量生图模型"]')?.value===${JSON.stringify(newChoice)}`);
+    await select('资产批量生图模型',oldChoice);
     await wait(`[...document.querySelectorAll('select')].some(el=>el.value===${JSON.stringify(oldChoice)}&&el.selectedOptions[0]?.textContent.includes('隔离 LibTV 型号'))`);
     await wait("document.body.textContent.includes('FETCH_FAILED')");
     await select('资产批量生图模型',newChoice);
+    const oldChannelReads=await run('waveThree.recoveredReceipts');
+    await category('道具');
+    await select('道具关联数量条件','all');
+    assert.ok(await run("localStorage.getItem('xz-asset-image-recovery:wave-three-isolated:qa-project:truck')"));
+    await click('.art-workbench-row[aria-label="冷链重卡"] button','生成图片');
+    await wait("waveThree.pendingImages().includes('truck')");
+    assert.equal(await run("waveThree.imageRequests.find(row=>row.assetId==='truck').profileId"),'qa-image');
+    await release('truck');
+    await wait("waveThree.savedImages.includes('truck')");
+    await category('角色');
     await generate();
     await wait("waveThree.pendingImages().includes('day')");
     assert.ok(await run("document.querySelector('.asset-image-batch-status').textContent.includes('隔离新渠道')"));
@@ -87,7 +99,7 @@ app.whenReady().then(async()=>{
     }
     assert.equal(await run("!!document.querySelector('.asset-image-batch-progress-row[data-running=true]')"),false);
     assert.ok(await run("waveThree.imageRequests.every(row=>row.profileId==='qa-image'&&row.model==='qa-image')"));
-    assert.deepEqual(await run('waveThree.recoveredReceipts'),[]);
+    assert.deepEqual(await run('waveThree.recoveredReceipts'),oldChannelReads);
     assert.equal(await run("['day','night','studio-night','truck'].some(id=>!!localStorage.getItem('xz-asset-image-recovery:wave-three-isolated:qa-project:'+id))"),false);
     for(const width of sizes){
      win.setContentSize(width,900);await wait('innerWidth==='+width);
