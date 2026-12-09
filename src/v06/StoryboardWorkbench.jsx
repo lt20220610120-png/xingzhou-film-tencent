@@ -315,17 +315,20 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
  const applyRecommended=async(target,includeManualDuration=false)=>{
   if(!canEdit||applyLock.current||!resolvedSettings?.profileId)return;applyLock.current=true;setApplying(true);setDefaultsError('');setTimingNotice('');setManualResetScope(null);
   try{
-   const recommendedDurations={},recommendedDurationSources={},excludedShotIds=[];
+   const recommendedDurations={},recommendedDurationSources={},excludedShotIds=[],localOnlyExcluded=[];
    const {supportedDurations,durationRange,...settings}=withoutStoryboardBilling(resolvedSettings),policy={supportedDurations,durationRange};
    const location={target,episodeId:episode?.id,sceneId:currentScene,slotId:billingSlot(settings)};
-   const selected=episodes.filter(ep=>target==='project'||ep.id===episode?.id).flatMap(ep=>storyboardShots(ep).filter(shot=>target!=='scene'||String(shot.label||'').startsWith(currentScene+'-')).map(shot=>({ep,shot})));
+   const selected=episodes.filter(ep=>target==='project'||ep.id===episode?.id).flatMap(ep=>storyboardShots(ep).filter(shot=>target!=='scene'||shot.label===currentScene||String(shot.label||'').startsWith(currentScene+'-')).map(shot=>({ep,shot})));
    const labelsById=new Map(selected.map(({shot})=>[shot.id,shot.label||shot.id]));
    for(const {ep,shot} of selected){
+    // Legacy scene-only labels render here, but the scene API only accepts shot labels with the scene prefix.
+    const localOnly=target==='scene'&&shot.label===currentScene;
     const draft=readStoryboardDraft(storyboardDraftKey(project.id,shot,accountId));
     if(hasUnsavedStoryboardTimingEdit(shot,draft)){
-     excludedShotIds.push(shot.id);
+     (localOnly?localOnlyExcluded:excludedShotIds).push(shot.id);
      continue;
     }
+    if(localOnly)continue;
     const timing=savedStoryboardTiming(ep,shot,promptBinding);
     if(storyboardEstimateIssue(timing)||!includeManualDuration&&shot.generationConfig?.durationManuallyAdjusted===true)continue;
     const seconds=recommendedPromptDuration(timing);if(seconds===null)continue;
@@ -341,7 +344,7 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
     return row?.revision===revision&&row.recommendedDurationReport?[{ep,report:row.recommendedDurationReport}]:[];
    });
    const skippedByEpisode=new Map(reportRows.map(({ep,report})=>[ep.id,new Set(report.skipped)]));
-   const excluded=new Set(excludedShotIds);
+   const excluded=new Set([...excludedShotIds,...localOnlyExcluded]);
    const skippedLocations=new Map();
    for(const {ep,shot} of [...selected,...reportRows.flatMap(({ep})=>storyboardShots(ep).map(shot=>({ep,shot})))]) {
     if(!excluded.has(shot.id)&&!skippedByEpisode.get(ep.id)?.has(shot.id))continue;
