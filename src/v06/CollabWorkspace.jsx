@@ -1000,7 +1000,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
   const [analysisModelId,setAnalysisModelId,analysisProfile]=useWindowModel(`analysis:${project.id}`,analysisProfiles,state.activeApiId);
   const artNav={accountId,projectId:project.id,section:'art'};
   const [episode, setEpisode] = useState(()=>readCollabNavigation(artNav).episodeNumber??null);
-  useEffect(()=>{rememberCollabNavigation(artNav,{episodeNumber:episode});},[accountId,project.id,episode]);
+  const chooseArtEpisode=number=>{rememberCollabNavigation(artNav,{episodeNumber:number});setEpisode(number);};
   const [category, setCategory] = useState('character');
   const [search, setSearch] = useState('');
   const locator = useAssetLocator(`${project.id}:${episode}:${category}`);
@@ -1128,7 +1128,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
       <footer className="art-image-batch-footer"><small>默认 2 张；可停止后续任务，已经开始的任务会完成并保存。失败项不会自动重复付费生成。</small><div className="modal-actions"><button className="secondary" onClick={()=>setWholeDialog(false)}>取消</button><button className="primary" disabled={!batchProfile} onClick={()=>generateBatch(true)}>确认开始生成</button></div></footer>
     </div></div>,document.body);
 
-  if (episode === null) {
+  if (episode === null || !episodes.includes(episode)) {
     return (
       <div className="collab-art-overview">
         {wholeModal}
@@ -1150,7 +1150,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
           const imageCount = imagesForAssets(assets.filter((asset) => (asset.episodes || []).includes(ep))).length;
           const detail=episodeDetails.get(ep);
           return (
-            <button key={ep} className="collab-episode-card" onClick={() => { setEpisode(ep); setCategory('character'); setSearch(''); }}>
+            <button key={ep} className="collab-episode-card" onClick={() => { chooseArtEpisode(ep); setCategory('character'); setSearch(''); }}>
               <b>第 {ep} 集</b>
               {detail?.title && detail.title !== `第 ${ep} 集` && <span>{detail.title}</span>}
               <small>{analysisJob?.pendingEpisodes?.includes(ep)?'候选清单待核实':project.analysis_progress?.[ep]?.review?Object.keys(project.analysis_progress[ep].review.published||{}).length?'已发布核实清单':'候选清单待核实':project.analysis_progress?.[ep]?'历史美术已同步':'尚未分析'} · 人物 {chars} · 场景 {scenes} · 道具 {props} · 图片 {imageCount} 张</small>
@@ -1160,7 +1160,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
         {!episodes.length && <div className="collab-empty small"><Palette size={28}/><p>还没有剧本分集。点击「添加集数」填写或导入第一集剧本。</p></div>}
         </div>
         {manualOpen && <ManualAssetDialog project={project} api={api} refresh={refresh} onClose={() => setManualOpen(false)} />}
-        {appendOpen&&!episodeIdentityError && <AppendCollabEpisodeDialog project={project} api={api} onClose={() => setAppendOpen(false)} onAppended={(saved,number) => { onProjectChange?.(saved); setEpisode(number); }} />}
+        {appendOpen&&!episodeIdentityError && <AppendCollabEpisodeDialog project={project} api={api} onClose={() => setAppendOpen(false)} onAppended={(saved,number) => { onProjectChange?.(saved); chooseArtEpisode(number); }} />}
       </div>
     );
   }
@@ -1191,7 +1191,7 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
       {analysisJob?.error&&<div className="collab-error">{analysisJob.error}</div>}
       {analysisJob?.notice&&<div className="collab-notice">{analysisJob.notice}</div>}
       <div className="collab-art-head">
-        <div className="collab-art-head-left"><button className="ghost" onClick={() => setEpisode(null)}><ArrowLeft size={15} /> 全部集数</button><label className="art-episode-picker">选集<select aria-label="美术选集" value={episode} onChange={e=>{setEpisode(Number(e.target.value));setSearch('');setExportError('');}}>{episodes.map(n=><option value={n} key={n}>第 {n} 集{episodeDetails.get(n)?.title&&episodeDetails.get(n).title!==`第${n}集`?` · ${episodeDetails.get(n).title}`:''}</option>)}</select></label><button className="secondary manual-add-button" onClick={() => setManualOpen(true)} disabled={!canEdit}><Plus size={14} /> 添加资产</button><div className="collab-cat-tabs">
+        <div className="collab-art-head-left"><button className="ghost" onClick={() => chooseArtEpisode(null)}><ArrowLeft size={15} /> 全部集数</button><label className="art-episode-picker">选集<select aria-label="美术选集" value={episode} onChange={e=>{chooseArtEpisode(Number(e.target.value));setSearch('');setExportError('');}}>{episodes.map(n=><option value={n} key={n}>第 {n} 集{episodeDetails.get(n)?.title&&episodeDetails.get(n).title!==`第${n}集`?` · ${episodeDetails.get(n).title}`:''}</option>)}</select></label><button className="secondary manual-add-button" onClick={() => setManualOpen(true)} disabled={!canEdit}><Plus size={14} /> 添加资产</button><div className="collab-cat-tabs">
           {Object.entries(ASSET_CATEGORIES).map(([key, label]) => (
             <button key={key} className={category === key ? 'active' : ''} onClick={() => { setCategory(key); setSearch(''); }}>{label}</button>
           ))}
@@ -1767,8 +1767,12 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
   currentProjectIdRef.current = project?.id || null;
   const [assets, setAssets] = useState([]);
   const [section, setSection] = useState('group');
+  const selectSection=next=>{
+    try{if(next)localStorage.setItem(sectionMemory,next);}catch{}
+    setSection(next);
+  };
   const versionArea=Boolean(project&&promptVersionSections.has(section));
-  const {data:versionBinding}=useProjectPromptBinding({api,project:project||emptyPromptProject,assets:versionArea?assets:noPromptAssets,accountId:account?.id,localSources:state.directorProjects,enabled:versionArea});
+  const {data:versionBinding,loading:versionBindingLoading}=useProjectPromptBinding({api,project:project||emptyPromptProject,assets:versionArea?assets:noPromptAssets,accountId:account?.id,localSources:state.directorProjects,enabled:versionArea});
   const versionScope={accountId:account?.id,projectId:project?.id,section:'prompt-version'};
   const [versionChoice,setVersionChoice]=useState(null);
   const chosenVersion=versionChoice&&versionChoice.projectId===project?.id&&versionChoice?.accountId===account?.id?versionChoice.id:
@@ -1867,10 +1871,19 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
     if (!lastId) return;
     const cachedProject = readCache(`project-${lastId}`);
     const cachedAssets = readCache(`assets-${lastId}`);
+    let lastSection = localStorage.getItem(sectionMemory);
+    const legacyReviewTab=`xz-review-tab:${account?.id}:${lastId}`;
+    if(lastSection==='art-review'&&localStorage.getItem(legacyReviewTab)==='voices'){
+      lastSection='voices';
+      localStorage.removeItem(legacyReviewTab);
+    }
+    const restoreSection=p=>{
+      const allowed=sectionsForRole(collaborationRole(p,account?.id));
+      setSection(allowed.includes(lastSection)?lastSection:allowed[0]);
+    };
     if (cachedProject) {
       setProject(cachedProject); setAssets(prepareAssets(cachedProject,cachedAssets || []));
-      let lastSection = localStorage.getItem(sectionMemory);if(lastSection==='art-review'&&(localStorage.getItem(`xz-review-tab:${account?.id}:${cachedProject.id}`)==='voices')){lastSection='voices';localStorage.removeItem(`xz-review-tab:${account?.id}:${cachedProject.id}`);}
-      setSection(lastSection && sectionsForRole(collaborationRole(cachedProject,account?.id)).includes(lastSection) ? lastSection : sectionsForRole(collaborationRole(cachedProject,account?.id))[0]);
+      restoreSection(cachedProject);
     }
     // 后台校验项目仍可访问并拉取最新数据
     return Promise.all([
@@ -1882,7 +1895,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
       const normalizedAssets=prepareAssets(p,a || []);
       setProject(p); setAssets(normalizedAssets);
       writeCache(`project-${lastId}`, p); writeCache(`assets-${lastId}`, normalizedAssets);
-      if (!cachedProject) setSection(sectionsForRole(collaborationRole(p,account?.id))[0]);
+      if (!cachedProject) restoreSection(p);
     }).catch(() => {
       if (current()&&!cachedProject) localStorage.removeItem(projectMemory);
     }).finally(()=>{
@@ -1992,7 +2005,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
     const cachedProject = readCache(`project-${id}`);
     if (cachedProject) {
       setProject(cachedProject); setAssets(prepareAssets(cachedProject,readCache(`assets-${id}`) || []));
-      setSection(sectionsForRole(collaborationRole(cachedProject,account?.id))[0]);
+      selectSection(sectionsForRole(collaborationRole(cachedProject,account?.id))[0]);
       localStorage.setItem(projectMemory, id);
     }
     try {
@@ -2005,7 +2018,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
       const normalizedAssets=prepareAssets(p,a || []);
       setProject(p); setAssets(normalizedAssets);
       writeCache(`project-${id}`, p); writeCache(`assets-${id}`, normalizedAssets);
-      if (!cachedProject) setSection(sectionsForRole(collaborationRole(p,account?.id))[0]);
+      if (!cachedProject) selectSection(sectionsForRole(collaborationRole(p,account?.id))[0]);
       localStorage.setItem(projectMemory, id);
     } catch (e) {
       if (requestId === refreshRequestRef.current && opening.accountId === accountScope.current && !cachedProject) {
@@ -2095,8 +2108,9 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
   const canEditArt = Boolean(myRole)&&!project.locked&&!project.is_locked&&!project.deleted_at;
   const canEditBoard = canEditArt;
   const openStoryboard = ({episode,scene,shotId}) => {
+    rememberCollabNavigation({accountId:account?.id,projectId:project.id,section:'storyboard',versionId:chosenVersion||''},{episodeId:null,episodeNumber:episode,sceneId:scene,shotId});
     setStoryboardTarget({accountId:account?.id,projectId:project.id,episodeNumber:episode,sceneId:scene,shotId});
-    setSection('storyboard');
+    selectSection('storyboard');
   };
   const scopedStoryboardTarget = storyboardTarget?.projectId === project.id &&
     storyboardTarget?.accountId === account?.id ? storyboardTarget : null;
@@ -2112,7 +2126,7 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
         {visibleSections.map(([key, label]) => {
           const Icon = SECTION_ICONS[key];
           return (
-            <button key={key} className={section === key ? 'active' : ''} onClick={() => {setStoryboardTarget(null);setSection(key);}}>
+            <button key={key} className={section === key ? 'active' : ''} onClick={() => {setStoryboardTarget(null);selectSection(key);}}>
               <Icon size={17} /><span>{label}</span>
             </button>
           );
@@ -2124,13 +2138,13 @@ export function CollabWorkspace({ state, api, account, dataDirectory }) {
         <EpisodeIdentityPanel key={'identity:'+project.id} project={project} api={api} onProjectChange={applyProject} refresh={refreshProject}/>
         <PromptPublicationProgress key={'publication:'+account?.id+':'+project.id} api={api} accountId={account?.id} projectId={project.id} refresh={refreshProject}/>
         <div className="collab-storage-status" role="status">{project.storageMode==='local'?<><Save size={14}/>本机保存</>:project.localPreparing?<><RefreshCw size={14}/>正在准备本机项目副本</>:<><Users size={14}/>云端协作</>}{project.localPreparationError&&<span>{project.localPreparationError}</span>}</div>
-        {section === 'info' && <InfoSection project={project} assets={assets} refresh={refreshProject} api={api} state={state} canEdit={canEditArt} accountId={account?.id} onProjectChange={applyProject} onOpenReview={number=>{if(number)rememberCollabNavigation({accountId:account?.id,projectId:project.id,section:'art-review'},{episodeNumber:number});setSection('art-review');}} />}
+        {section === 'info' && <InfoSection project={project} assets={assets} refresh={refreshProject} api={api} state={state} canEdit={canEditArt} accountId={account?.id} onProjectChange={applyProject} onOpenReview={number=>{if(number)rememberCollabNavigation({accountId:account?.id,projectId:project.id,section:'art-review'},{episodeNumber:number});selectSection('art-review');}} />}
         {versionArea&&versionOptions.length>1&&<label className="art-review-version-picker collab-workspace-version"><span>提示词版本</span><select aria-label="项目提示词版本" value={version?.id||''} onChange={event=>choosePromptVersion(event.target.value)}>{versionOptions.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}</select></label>}
-        {section === 'art-review' && <ReviewSection workspacePromptVersionId={version?.id||''} key={'review:'+account?.id+':'+project.id} project={project} assets={assets} api={api} state={state} canEdit={canEditArt} accountId={account?.id} refresh={refreshProject} onOpenArt={()=>setSection('art')} />}
-        {section === 'art' && <ArtSection key={'art:'+account?.id+':'+project.id} project={project} assets={assets} api={api} state={state} refresh={refreshProject} canEdit={canEditArt} draftStore={draftStore} onProjectChange={applyProject} accountId={account?.id} onOpenReview={()=>setSection('art-review')} onReferencePreferenceChange={applyReferencePreference} onImageAttached={applyAssetImage} />}
+        {section === 'art-review' && <ReviewSection workspacePromptVersionId={version?.id||''} key={'review:'+account?.id+':'+project.id} project={project} assets={assets} api={api} state={state} canEdit={canEditArt} accountId={account?.id} refresh={refreshProject} onOpenArt={()=>selectSection('art')} />}
+        {section === 'art' && <ArtSection key={'art:'+account?.id+':'+project.id} project={project} assets={assets} api={api} state={state} refresh={refreshProject} canEdit={canEditArt} draftStore={draftStore} onProjectChange={applyProject} accountId={account?.id} onOpenReview={()=>selectSection('art-review')} onReferencePreferenceChange={applyReferencePreference} onImageAttached={applyAssetImage} />}
         {section === 'voices' && <ProjectVoices project={project} assets={assets} api={api} state={state} accountId={account?.id} canEdit={canEditArt}/> }
         {section === 'assets' && <AssetsSection key={project.id} project={project} assets={assets} api={api} state={state} refresh={refreshProject} canEdit={canEditArt} draftStore={draftStore} accountId={account?.id} onProjectChange={applyProject} onReferencePreferenceChange={applyReferencePreference} onImageAttached={applyAssetImage} />}
-        {section === 'storyboard' && <StoryboardSection key={JSON.stringify([account?.id,project.id,workspaceVersionId])} stageRef={stageRef} navigationTarget={scopedStoryboardTarget} onNavigationHandled={clearStoryboardTarget} onOpenReview={sectionsForRole(myRole).includes('art-review')?entry=>{const navScope={accountId:account?.id,projectId:project.id,section:'art-review'},nav=readCollabNavigation(navScope);rememberCollabNavigation(navScope,{episodeNumber:entry.episode,scenes:{...nav.scenes,[entry.episode]:entry.sceneId},promptId:entry.id});setStoryboardTarget(null);setSection('art-review');}:undefined} project={storyboardProject} assets={assets} api={api} state={state} accountId={account?.id} refresh={refreshProject} canEdit={canEditBoard} onProjectChange={applyProject} isProducer={myRole === 'producer'} />}
+        {section === 'storyboard' && <StoryboardSection key={JSON.stringify([account?.id,project.id,storyboardProject.storyboardVersionId])} stageRef={stageRef} positionVersion={chosenVersion||''} versionLoading={versionBindingLoading} navigationTarget={scopedStoryboardTarget} onNavigationHandled={clearStoryboardTarget} onOpenReview={sectionsForRole(myRole).includes('art-review')?entry=>{const navScope={accountId:account?.id,projectId:project.id,section:'art-review'},nav=readCollabNavigation(navScope);rememberCollabNavigation(navScope,{episodeNumber:entry.episode,scenes:{...nav.scenes,[entry.episode]:entry.sceneId},promptId:entry.id});setStoryboardTarget(null);selectSection('art-review');}:undefined} project={storyboardProject} assets={assets} api={api} state={state} accountId={account?.id} refresh={refreshProject} canEdit={canEditBoard} onProjectChange={applyProject} isProducer={myRole === 'producer'} />}
         {section === 'video-pool' && <ProjectVideoPool key={JSON.stringify([account?.id,project.id,workspaceVersionId])} project={storyboardProject} api={api} state={state} canDelete={canEditBoard} accountId={account?.id} onOpenStoryboard={openStoryboard} />}
         {section === 'editing' && <ProjectEditing key={JSON.stringify([account?.id,project.id,workspaceVersionId])} project={storyboardProject} api={api} state={state} accountId={account?.id} canEdit={canEditBoard} />}
         {section === 'invite' && myRole === 'producer' && <InviteSection project={project} api={api} refresh={refreshProject}

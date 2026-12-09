@@ -17,7 +17,7 @@ import {storyboardShots} from '../../core/storyboardPublication.js';
 import {readStoryboardDefaults,applyStoryboardDefaults,rebaseStoryboardDefaultsDraft,rebaseLocalStoryboardDraft,storyboardDraftKey,hasUnsavedStoryboardTimingEdit} from '../../core/storyboardDefaults.js';
 import {missingStoryboardReferences,restoreStoryboardReferences,rememberStoryboardRemoval,storyboardRecoveryBaseline} from '../../core/storyboardReferenceRecovery.js';
 import './StoryboardWorkbench.css';
-import {readCollabNavigation,rememberCollabNavigation} from '../../core/collabNavigation.js';
+import {readStoryboardNavigation,rememberCollabNavigation,restoredStoryboardEpisode,storyboardEpisodeNumber} from '../../core/collabNavigation.js';
 import useProjectPromptBinding from './useProjectPromptBinding.js';
 import {storyboardPromptValue,storyboardSaveUpdates} from '../../core/promptAssetUsage.js';
 import {FormattedText,FormattedEditor} from '../components/FormattedText.jsx';
@@ -237,7 +237,13 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
     onReuse={canEdit?({storyboardSourceReferences,...t})=>change({...draft.value,...t,prompt:t.originalPrompt||t.prompt,references:storyboardSourceReferences||t.references||[]}):undefined}/></article>{picker&&<ResourcePicker api={api} projectId={project.id} initialTab={picker} onAssetSlotEmpty={refreshAssets} accountId={accountId} canEdit={canEdit} onDelete={async row=>{const result=await api.collabDeleteMedia({projectId:project.id,mediaId:row.id,purpose:'reference-upload',accountId});const key=generationReferenceKey(row),removed=removeGenerationReference(current.current.value,key);change(removed);await loadMedia();return result;}} voiceCards={(promptBinding?.currentSnapshot||promptBinding?.snapshot)?.voiceCards||[]} assets={assets} media={media} selected={draft.value.references||[]} onClose={()=>setPicker(null)} onSelect={selectReferences} onUpload={chooseUpload} onRefresh={async()=>{notifyBindingSaved(project.id,accountId,null);await refresh();await loadMedia();}}/>}</>;
 }
 
-export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,onProjectChange,accountId,onOpenReview,stageRef,navigationTarget,onNavigationHandled}) {
+function storyboardSceneLabels(parsed,shots,epNumber){
+ const candidates=parsed.length?parsed.map(scene=>scene.label):shots.map(shot=>String(shot.label||'').split('-').slice(0,2).join('-'));
+ const labels=[...new Set(candidates.filter(label=>label.startsWith(epNumber+'-')&&/^\d+-\d+$/.test(label)))];
+ return labels.length?labels:[`${epNumber}-1`];
+}
+
+export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,onProjectChange,accountId,onOpenReview,stageRef,navigationTarget,onNavigationHandled,positionVersion='',versionLoading=false}) {
  const {data:promptBinding,loading:bindingLoading,error:bindingReadError}=useProjectPromptBinding({api,project,assets,accountId,localSources:state.directorProjects});
  const editionId=project.storyboardVersionId&&project.storyboardVersionId!=='legacy'?project.storyboardVersionId:project.episodes?.some(e=>e.storyboardPrompts)?'published':project.episodes?.find(e=>e.promptEditionId)?.promptEditionId||'legacy',defaultsScope=JSON.stringify([accountId,project.id,editionId]);
  const scope={accountId,projectId:project.id,editionId};
@@ -270,13 +276,14 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
  const legacyDefaults=defaultState.scope===defaultsScope?defaultState.value:readStoryboardDefaults(scope);
  useEffect(()=>{setDefaultState({scope:defaultsScope,value:readStoryboardDefaults(scope)});setDefaultForm(readStoryboardDefaults(scope)?.settings||{});setDefaultsError('');},[defaultsScope]);
  const episodes=useMemo(()=>normalizeStoryboardEpisodes(project.episodes).filter(e=>e.kind!=='setting'&&e.title!=='设定和小传'),[project.episodes]);
- const navScope={accountId,projectId:project.id,section:'storyboard'};
- const [selection,setSelection]=useState(()=>{
-  const nav=navigationTarget||readCollabNavigation(navScope);
-  const episode=episodes.find((ep,index)=>inferDirectorEpisodeNumber(ep,index+1)===Number(nav.episodeNumber));
-  return {episodeId:episode?.id||null,scene:episode?nav.sceneId||'':'',target:navigationTarget||null};
- });
- const {episodeId,scene,target}=selection;
+ const navScope={accountId,projectId:project.id,section:'storyboard',versionId:positionVersion};
+ const navKey=JSON.stringify([accountId,project.id,positionVersion]);
+ const [storedPosition,setPosition]=useState(()=>({key:navKey,value:readStoryboardNavigation(navScope)}));
+ const position=storedPosition.key===navKey?storedPosition.value:readStoryboardNavigation(navScope);
+ const requested=navigationTarget||position;
+ const episode=useMemo(()=>restoredStoryboardEpisode(requested,episodes),[episodes,requested.episodeId,requested.episodeNumber]);
+ const episodeId=episode?.id;
+ const handledJump=useRef(null);
  const [media,setMedia]=useState([]),[tasks,setTasks]=useState([]),[error,setError]=useState(''),[creating,setCreating]=useState(false);
  const leftColumn=useRef(null),scriptArea=useRef(null),shotStack=useRef(null),scrollReserve=useRef(null);
  useLayoutEffect(()=>{let frame;const fit=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{const node=leftColumn.current;if(node)node.style.setProperty('--storyboard-left-height',Math.max(300,innerHeight-Math.max(0,node.getBoundingClientRect().top)-16)+'px');});};fit();window.addEventListener('resize',fit);window.addEventListener('scroll',fit,true);return()=>{cancelAnimationFrame(frame);window.removeEventListener('resize',fit);window.removeEventListener('scroll',fit,true);};},[project.id,episodeId,defaultState]);
@@ -284,13 +291,11 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
  const [deleteTarget,setDeleteTarget]=useState(null),[deleting,setDeleting]=useState(false);
  const createPending=useRef(null);
  const createLock=useRef(false);
- const episode=episodes.find(e=>e.id===episodeId);
- const epNumber=episode?inferDirectorEpisodeNumber(episode,episodes.indexOf(episode)+1):0;
+ const epNumber=useMemo(()=>episode?storyboardEpisodeNumber(episode,episodes.indexOf(episode)):0,[episode,episodes]);
  const parsed=episode?parseDirectorScenesReadonly(episode.content||'',epNumber):[];
  const shots=episode?storyboardShots(episode):[];
- const labels=[...new Set((parsed.length?parsed.map(s=>s.label):shots.map(p=>String(p.label||'').split('-').slice(0,2).join('-'))).filter(label=>label.startsWith(epNumber+'-')&&/^\d+-\d+$/.test(label)))];
- if(!labels.length)labels.push(`${epNumber}-1`);
- const currentScene=labels.includes(scene)?scene:labels[0];
+ const labels=storyboardSceneLabels(parsed,shots,epNumber);
+ const currentScene=labels.includes(requested.sceneId)?requested.sceneId:labels[0];
  const viewKey=JSON.stringify([episode?.id,currentScene]);
  useLayoutEffect(()=>{
   activeView.current={billingKey,viewKey};
@@ -369,9 +374,21 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
   if(await confirmAction('将本范围已手动调整的秒数重置为建议时长。未估时、超载或当前模型不支持的分镜仍保留原值。',{title:'重置手调时长'}))await applyRecommended(target.target,true);
  };
  const prompts=shots.filter(p=>p.label===currentScene||p.label?.startsWith(currentScene+'-'));
+ const savePosition=value=>{
+  rememberCollabNavigation(navScope,value);
+  setPosition({key:navKey,value});
+ };
  const navigate=(id,nextScene='')=>{
-  if(target)onNavigationHandled?.(target);
-  setSelection({episodeId:id,scene:nextScene,target:null});
+  const index=episodes.findIndex(row=>row.id===id);
+  const next=episodes[index];
+  if(next){
+   const number=storyboardEpisodeNumber(next,index);
+   const nextLabels=id===episodeId?labels:storyboardSceneLabels(parseDirectorScenesReadonly(next.content||'',number),storyboardShots(next),number);
+   savePosition({episodeId:id,episodeNumber:number,sceneId:nextLabels.includes(nextScene)?nextScene:nextLabels[0],shotId:null});
+  }else if(id===null){
+   savePosition({episodeId:null,episodeNumber:null,sceneId:null,shotId:null});
+  }
+  if(navigationTarget)onNavigationHandled?.(navigationTarget);
   setError('');
  };
  useLayoutEffect(()=>{
@@ -419,22 +436,21 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
   }
   return index;
  },[project,tasks,media]);
- useEffect(()=>{if(episode)rememberCollabNavigation(navScope,{episodeNumber:epNumber,sceneId:currentScene,shotId:null});},[accountId,project.id,epNumber,currentScene,episode?.id]);
  useLayoutEffect(()=>{
-  if(!target)return;
-  if(target!==navigationTarget){
-   setSelection(current=>({...current,target:null}));
-   return;
-  }
-  if(bindingLoading)return;
+  if(!episode||bindingLoading||versionLoading||(!navigationTarget&&!requested.shotId))return;
+  const jumpKey=JSON.stringify([navKey,epNumber,currentScene,requested.shotId]);
+  if(!navigationTarget&&handledJump.current===jumpKey)return;
+  handledJump.current=jumpKey;
   const stage=stageRef.current;
-  if(stage&&Number(target.episodeNumber)===epNumber&&target.sceneId===currentScene){
-   const shot=[...(shotStack.current?.querySelectorAll('.collab-shot-card')||[])].find(node=>node.dataset.shotId===target.shotId);
+  if(stage&&requested.sceneId===currentScene){
+   const shot=[...(shotStack.current?.querySelectorAll('.collab-shot-card')||[])].find(node=>node.dataset.shotId===requested.shotId);
    if(shot)stage.scrollTop+=shot.getBoundingClientRect().top-stage.getBoundingClientRect().top-stage.clientTop;
   }
-  setSelection(current=>({...current,target:null}));
-  onNavigationHandled?.(target);
- },[target,navigationTarget,bindingLoading,epNumber,currentScene,stageRef,onNavigationHandled]);
+  if(navigationTarget){
+   savePosition({episodeId,episodeNumber:epNumber,sceneId:currentScene,shotId:requested.sceneId===currentScene?requested.shotId:null});
+   onNavigationHandled?.(navigationTarget);
+  }
+ },[navigationTarget,requested.sceneId,requested.shotId,bindingLoading,versionLoading,episodeId,epNumber,currentScene,navKey,stageRef,onNavigationHandled]);
  const create=async()=>{
   if(createLock.current||!canEdit||!episode)return;
   createLock.current=true;
