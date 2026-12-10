@@ -1,3 +1,17 @@
+function encodeReferenceJPEG(image,mime,originalBytes,{maxEdge,quality}){
+ try{
+  const {width,height}=image.getSize();
+  if (mime==='image/png') {
+   const bitmap=typeof image.toBitmap==='function'?image.toBitmap():image.getBitmap();
+   for (let i=3;i<bitmap.length;i+=4) if (bitmap[i]!==255) return null;
+  }
+  const edge=Math.max(width,height);
+  const scaled=edge<=maxEdge?image:image.resize(width>=height?{width:maxEdge,quality:'best'}:{height:maxEdge,quality:'best'});
+  const jpeg=scaled.toJPEG(quality);
+  return jpeg.length && jpeg.length<=0.8*originalBytes ? jpeg : null;
+ }catch{return null;}
+}
+
 // Encode only a disposable outbound copy. The selected project file is never opened for writing.
 function compressReferenceImage(bytes,mime,{nativeImage,maxEdge=2304}={}) {
   if (!nativeImage || bytes.length<256*1024 || bytes.length>32*1024*1024
@@ -8,14 +22,7 @@ function compressReferenceImage(bytes,mime,{nativeImage,maxEdge=2304}={}) {
     const image=nativeImage.createFromBuffer(bytes);
     const {width,height}=image.getSize();
     if (image.isEmpty() || width*height>40_000_000) return null;
-    if (mime==='image/png') {
-      const bitmap=image.getBitmap();
-      for (let i=3;i<bitmap.length;i+=4) if (bitmap[i]!==255) return null;
-    }
-    const edge=Math.max(width,height);
-    const scaled=edge<=maxEdge?image:image.resize(width>=height?{width:maxEdge,quality:'best'}:{height:maxEdge,quality:'best'});
-    const jpeg=scaled.toJPEG(89);
-    return jpeg.length && jpeg.length<=0.8*bytes.length ? jpeg : null;
+    return encodeReferenceJPEG(image,mime,bytes.length,{maxEdge,quality:89});
   } catch { return null; }
 }
-module.exports={compressReferenceImage};
+module.exports={compressReferenceImage,encodeReferenceJPEG};

@@ -76,3 +76,19 @@ test('本机 Codex 模型目录遵从账号门禁并在退出时取消连接',as
  f.guard.handle('codex-local-catalog',event=>new Promise((resolve,reject)=>{begin();event.securitySignal.addEventListener('abort',()=>reject(Error('catalog aborted')),{once:true});}));f.guard.handle('auth-logout',()=>true);
  const running=f.handlers.get('codex-local-catalog')(f.event());const rejected=assert.rejects(running,/任务已停止.*主动退出/);await begun;await f.handlers.get('auth-logout')(f.event());await rejected;
 });
+
+test('main-process preference snapshots are captured before authorization and only for a trusted IPC sender',async()=>{
+ let current=false,continueSession,started,captures=0;
+ const pending=new Promise(resolve=>started=resolve);
+ const f=fixture({token:()=> 'valid',session:()=>new Promise(resolve=>{continueSession=resolve;started();})});
+ f.guard.handle('generation-submit',event=>event.preference,{
+  capture:event=>{captures++;event.preference=current;},
+ });
+ const handler=f.handlers.get('generation-submit');
+ await assert.rejects(handler({...f.event(),sender:{}},{}),/主工作区/);
+ assert.equal(captures,0);
+ const result=handler(f.event(),{preference:true});
+ await pending;current=true;continueSession({id:'u'});
+ assert.equal(await result,false);
+ assert.equal(captures,1);
+});

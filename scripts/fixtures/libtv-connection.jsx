@@ -22,6 +22,8 @@ const api={
  async libtvProjects(){return {projects:[]};},
  async libtvNetworkSettings(){return settings;},
  async libtvSaveNetworkSettings(value){qa.saved.push(value);settings=value;return settings;},
+ async libtvReferenceUploadPreferences(){return window.libTVFixtureDisk.read();},
+ async libtvSaveReferenceUploadPreferences(value){return window.libTVFixtureDisk.save(value);},
  async libtvTestConnection(){
   qa.testCalls++;
   if(qa.hold)return new Promise(resolve=>{qa.finish=resolve;});

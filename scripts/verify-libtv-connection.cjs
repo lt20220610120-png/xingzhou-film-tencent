@@ -1,4 +1,4 @@
-const {app,BrowserWindow}=require('electron');
+const {app,BrowserWindow,ipcMain}=require('electron');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -11,6 +11,7 @@ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-connection-'));
 app.setPath('userData',profile);
 app.setPath('sessionData',profile);
 app.disableHardwareAcceleration();
+app.on('window-all-closed',()=>{});
 app.whenReady().then(async()=>{
  let server,win,exit=0;
  try{
@@ -19,7 +20,12 @@ app.whenReady().then(async()=>{
    optimizeDeps:{entries:[fixture]},server:{host:'127.0.0.1',port:0,watch:null}});
   await server.listen();
   const local=server.resolvedUrls.local[0];
-  win=new BrowserWindow({show:false,width:760,height:660,webPreferences:{backgroundThrottling:false}});
+  const {createLibTVReferenceUploadPreferences}=require('../electron/libtv-reference-image.cjs');
+  const prefs=createLibTVReferenceUploadPreferences(profile),preload=path.join(profile,'libtv-preference-fixture.cjs');
+  ipcMain.handle('fixture-libtv-preference-read',()=>createLibTVReferenceUploadPreferences(profile).read());
+  ipcMain.handle('fixture-libtv-preference-save',(_,value)=>prefs.save(value));
+  fs.writeFileSync(preload,"const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('libTVFixtureDisk',{read:()=>ipcRenderer.invoke('fixture-libtv-preference-read'),save:value=>ipcRenderer.invoke('fixture-libtv-preference-save',value)});");
+  win=new BrowserWindow({show:false,width:760,height:660,webPreferences:{backgroundThrottling:false,preload}});
   win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},({url},done)=>done({cancel:!url.startsWith(local)}));
   const run=(fn,...args)=>win.webContents.executeJavaScript('('+fn.toString()+')(...'+JSON.stringify(args)+')');
   const wait=async(fn,...args)=>{
@@ -43,6 +49,31 @@ app.whenReady().then(async()=>{
   const text=()=>run(()=>document.querySelector('.libtv-connection').textContent);
   await win.loadURL(local+fixture);
   await wait(()=>document.querySelector('select[aria-label="LibTV 网络模式"]')?.value==='system');
+  const uploadSwitch='.libtv-upload-preference input[role="switch"]';
+  await wait(selector=>document.querySelector(selector)?.disabled===false,uploadSwitch);
+  assert.equal(await run(selector=>document.querySelector(selector).checked,uploadSwitch),false);
+  assert.ok(await run(()=>{
+   const storage=localStorage,key='fixture-quota',set=Storage.prototype.setItem;
+   storage.setItem(key,'x'.repeat(5*1024*1024-key.length));
+   Storage.prototype.setItem=function(name,value){
+    if(this===storage&&name!==key)throw new DOMException('测试配额已满','QuotaExceededError');
+    return set.call(this,name,value);
+   };
+   try{storage.setItem('fixture-quota-extra','x');return false;}
+   catch(error){return error.name==='QuotaExceededError';}
+  }));
+  await run(selector=>document.querySelector(selector).click(),uploadSwitch);
+  await wait(selector=>document.querySelector(selector)?.checked&&!document.querySelector(selector).disabled,uploadSwitch);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile,'libtv-upload-preferences.json'),'utf8')),{alwaysOriginal:true});
+  await win.loadURL(local+fixture);
+  await wait(selector=>document.querySelector(selector)?.checked&&!document.querySelector(selector).disabled,uploadSwitch);
+  await run(()=>{
+   const button=document.querySelector('button[aria-label="原图上传说明"]');
+   button.focus();button.dispatchEvent(new FocusEvent('focusin',{bubbles:true}));
+  });
+  await wait(()=>document.querySelector('[role="tooltip"]')?.textContent.includes('原尺寸'));
+  await run(()=>document.querySelector('button[aria-label="原图上传说明"]').blur());
+  await run(()=>localStorage.removeItem('fixture-quota'));
   await select('direct');
   await wait(()=>libTVFixture.saved.at(-1)?.mode==='direct');
   await select('custom');
@@ -115,10 +146,11 @@ app.whenReady().then(async()=>{
    assert.equal(await run(()=>getComputedStyle(document.querySelector('select[aria-label="LibTV 网络模式"]')).appearance),'base-select');
    assert.ok(await run(()=>{
     const dialog=document.querySelector('[aria-label="连接 LibTV 账号"]'),rect=dialog.getBoundingClientRect();
-    return rect.left>=0&&rect.right<=innerWidth&&dialog.scrollWidth<=dialog.clientWidth+1;
+    const preference=dialog.querySelector('.libtv-upload-preference').getBoundingClientRect();
+    return rect.left>=0&&rect.right<=innerWidth&&dialog.scrollWidth<=dialog.clientWidth+1&&preference.left>=rect.left&&preference.right<=rect.right;
    }));
   }
-  console.log(JSON.stringify({widths:[760,1280,1600,1920],mode:true,invalidProxyRejected:true,successAndFailure:true,catalogPreservedOnFallback:true,sanitizedCopy:true,abortAndDismiss:true}));
+  console.log(JSON.stringify({widths:[760,1280,1600,1920],mode:true,originalSwitchPersistedDespiteFullStorage:true,invalidProxyRejected:true,successAndFailure:true,catalogPreservedOnFallback:true,sanitizedCopy:true,abortAndDismiss:true}));
  }catch(error){console.error(error);exit=1;}
  finally{
   win?.destroy();

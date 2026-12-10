@@ -88,6 +88,9 @@
 .libtv-network-report{padding:12px;border:1px solid var(--control-border);border-radius:var(--control-radius);overflow-wrap:anywhere}
 .libtv-network-report ul{margin:7px 0;padding-left:18px}
 .libtv-network-settings .collab-error{margin:0}
+.libtv-upload-preference{display:flex;align-items:center;gap:8px;min-width:0}
+.libtv-upload-preference label{flex-direction:row;align-items:center}
+.libtv-connection .libtv-upload-preference input[type=checkbox]{width:16px;height:16px;flex:none}
 
 .libtv-slot-select,.libtv-slot-management,.libtv-login-link{min-width:0;}
 .libtv-slot-select select,.libtv-login-link input,.libtv-slot-management select{max-width:100%;min-width:0;}

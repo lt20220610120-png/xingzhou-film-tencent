@@ -16,6 +16,7 @@ import {LibTVParameters} from './LibTVParameters.jsx';
 import {libtvGenerationParams} from '../../core/libtv.js';
 import {invalidateLibTVReads,useLibTVRead} from './libtvReads.js';
 import {libTVError} from './libtvError.js';
+import {libTVUploadProgressText} from './libtvUploadProgress.js';
 import CloudAssetImage from './CloudAssetImage.jsx';
 import {mediaModelChoices} from '../../core/modelChoices.js';
 import React, {useState, useEffect, useLayoutEffect, useRef} from 'react';
@@ -279,7 +280,8 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
       if(libtv&&!hasAssetSlots)libtvGenerationParams(model,{...selectedInput,kind,prompt:selectedInput.prompt,ratio,duration,resolution,references:submitRefs});
    const submission=libtvAccount?{...withoutStoryboardBilling(input)}:input;
    if(libtvAccount)delete submission.libtvOperationId;
-   await onSubmit({...submission,...(operationId?{libtvOperationId:operationId}:{}),...(referenceViewport?{storyboardVisibleImageIds:displayedReferences.filter(ref=>ref.kind==='image').map(ref=>ref.id)}:{}),provider:profile.provider,...(libtv||!libtvAccount?{libtvOwnerKey:profile.libtvOwnerKey}:{}),...scope,likeBindingId:profile.likeBindingId,likeOwnerKey:profile.likeOwnerKey,prompt,originalPrompt:input.prompt,profileId:profile.id,kind,model:model.id,endpoint:profile.endpoint,apiKey:profile.apiKey,videoProtocol:profile.videoProtocol||'auto',videoAdapter:profile.videoAdapter,modelCapabilities:normalizeCapabilities(model.capabilities||model),ratio,duration,resolution:resolution==='固定'?undefined:resolution,size:kind==='image'?imageModelFormats(profile).find(x=>x.value===ratio)?.size:undefined,references:candidateRefs});
+   const claim=operationId&&api.libtvCaptureReferenceUpload?await api.libtvCaptureReferenceUpload({operationId}):null;
+   await onSubmit({...submission,...(operationId?{libtvOperationId:operationId}:{}),...(claim?{libtvReferenceUploadTicket:claim.ticket}:{}),...(referenceViewport?{storyboardVisibleImageIds:displayedReferences.filter(ref=>ref.kind==='image').map(ref=>ref.id)}:{}),provider:profile.provider,...(libtv||!libtvAccount?{libtvOwnerKey:profile.libtvOwnerKey}:{}),...scope,likeBindingId:profile.likeBindingId,likeOwnerKey:profile.likeOwnerKey,prompt,originalPrompt:input.prompt,profileId:profile.id,kind,model:model.id,endpoint:profile.endpoint,apiKey:profile.apiKey,videoProtocol:profile.videoProtocol||'auto',videoAdapter:profile.videoAdapter,modelCapabilities:normalizeCapabilities(model.capabilities||model),ratio,duration,resolution:resolution==='固定'?undefined:resolution,size:kind==='image'?imageModelFormats(profile).find(x=>x.value===ratio)?.size:undefined,references:candidateRefs});
    if(libtv)invalidateLibTVReads(api,{group:'projects',preserve:true});
   }catch(e){setError(libtv?libTVError(e):String(e.message).replace(/^Error invoking remote method '[^']+': Error: /,''));}
   finally{
@@ -289,7 +291,7 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
   };
  const preparationMessage=cancelling?'正在取消准备…':{
   checking:'正在核验账号和模型参数…',
-  uploading:`上传参考素材 ${progress?.completed??0} / ${progress?.total??0}`,
+  uploading:libTVUploadProgressText(progress||{}),
   creating:'正在创建 LibTV 画布节点…',
   'waiting-send':'等待发送',
   submitting:value.libtvSubmissionMode==='canvas'?'正在保存到 LibTV 画布…':'正在向 LibTV 提交生成…',

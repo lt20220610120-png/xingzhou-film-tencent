@@ -1,12 +1,14 @@
 const {storyboardWorkspaceProject,storyboardVideoMatcher}=require('../cloud-backend/shared/storyboard-workspaces.cjs');
 const path=require('node:path');
 const {createStoryboardBatchQueue,existingTask}=require('./storyboard-batch.cjs');
+const {libtvPreparationProgress}=require('./libtv-preparation-progress.cjs');
 const locked=p=>!['producer','collaborator','artist_collaborator'].includes(p?.myRole)||p.locked||p.is_locked||String(p.genre||'').includes('[PROJECT_LOCKED]');
 const durationModes=['recommended','uniform'];
 const valueKeys=['storyboardDefaultsRevision','durationMode','durationAlignment','durationManuallyAdjusted','recommendedDurationSeconds','profileId','model','ratio','duration','resolution','libtvMode','libtvParams','libtvSubmissionMode','prompt','references','autoReferenceExclusions','autoReferenceOrder','autoReferenceSignature','bindingSourcePrompt','bindingCompiledPrompt','bindingExpectedReferences','bindingAssets','bindingAssetIds','bindingVersionId','bindingSourcePromptId','referenceBindingMode','storyboardPublicationId','storyboardRemovedReferences','storyboardReferenceBaseline','storyboardSceneImport','sceneVoiceSourcePrompt','sceneVoiceCompiledPrompt'];
 const missingDurationMode=(saved,value)=>durationModes.includes(saved?.durationMode)&&!durationModes.includes(value.durationMode);
 function createStoryboardBatchHost({directory,owner,license,getProject,listMedia,listJobs,getState,schema,pinLibTV,patchShot,submit}){
  const check=async r=>{if(String(owner())!==r.accountId)throw Error('账号已变化');await license();const p=await getProject({projectId:r.projectId});if(locked(p))throw Error('项目已锁定或没有编辑权限');if(String(owner())!==r.accountId)throw Error('账号已变化');return storyboardWorkspaceProject(p,r.storyboardVersionId);};
+ const liveUploads=new Map();
  const queue=createStoryboardBatchQueue({directory,owner,loadJobs:listJobs,guard:async(run,input)=>{const project=await check(run);if(input?.shotId){const shot=project.episodes.flatMap(e=>e.storyboardPrompts||e.prompts||[]).find(s=>s.id===input.shotId);if(!shot||(shot.storyboardPublicationId||'')!==(input.storyboardPublicationId||''))throw Error('分镜发布版本已变化，未提交生成');}return project;},submit:async(item,run,signal)=>{
   const project=await check(run),ep=project.episodes.find(e=>e.id===item.episodeId),shot=(ep?.storyboardPrompts||ep?.prompts||[]).find(s=>s.id===item.shotId);
   if(!shot||(shot.storyboardPublicationId||'')!==item.publicationId||shot.content!==item.baseContent||JSON.stringify(shot.generationConfig||{})!==JSON.stringify(item.baseGenerationConfig||{}))throw Error('分镜已变更，请重新加入队列');
@@ -26,9 +28,29 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
   const acknowledged=storyboardSaveUpdates({...item.value,referenceBindingMode:'storyboard'}),savedShot=(savedProject?.episodes?storyboardWorkspaceProject(savedProject,run.storyboardVersionId).episodes:[]).flatMap(ep=>ep.storyboardPrompts||ep.prompts||[]).find(s=>s.id===item.shotId);item.baseContent=savedShot?.content??acknowledged.content;item.baseGenerationConfig=savedShot?.generationConfig??acknowledged.generationConfig;
   await check(run);await queue.assertDispatch({storyboardBatchRunId:run.id});
   signal.throwIfAborted();
-  return submit({...input,...(input.provider==='libtv'?item.libtvScope:{}),storyboardEdit:true,storyboardVersionId:run.storyboardVersionId,storyboardPublicationId:item.publicationId,projectId:run.projectId,episode:item.episode,scene:item.scene,shotId:item.shotId,shotLabel:item.label,storyboardBatchRunId:run.id,storyboardBatchItemId:item.id},signal);
+  const clear=()=>liveUploads.delete(run.id);
+  const progress={
+   report(value){
+    if(signal.aborted||String(owner())!==run.accountId)return;
+    const uploadProgress=libtvPreparationProgress(value);
+    if(uploadProgress?.stage==='uploading')liveUploads.set(run.id,{itemId:item.id,uploadProgress});
+    else clear();
+   },
+   commit:clear,
+  };
+  try{
+   return await submit({...input,...(input.provider==='libtv'?item.libtvScope:{}),storyboardEdit:true,storyboardVersionId:run.storyboardVersionId,storyboardPublicationId:item.publicationId,projectId:run.projectId,episode:item.episode,scene:item.scene,shotId:item.shotId,shotLabel:item.label,storyboardBatchRunId:run.id,storyboardBatchItemId:item.id},signal,progress,run.settings);
+  }finally{clear();}
  }});
- return {...queue,async start(payload){
+ return {...queue,
+ list(payload){
+  return queue.list(payload).map(run=>{
+   const live=run.running&&liveUploads.get(run.id);
+   if(!live)return run;
+   return {...run,items:run.items.map(item=>item.id===live.itemId?{...item,uploadProgress:live.uploadProgress}:item)};
+  });
+ },
+ async start(payload,{libtvAlwaysOriginal}={}){
   const accountId=String(owner()||'');if(!accountId||payload.accountId!==accountId)throw Error('账号已变化');
   let pinned=null;
   const project=await check({accountId,projectId:payload.projectId,storyboardVersionId:payload.storyboardVersionId});if(!['scene','episode','project'].includes(payload.scope)||!Array.isArray(payload.items)||payload.items.length>20000)throw Error('批量范围无效');
@@ -94,7 +116,9 @@ function createStoryboardBatchHost({directory,owner,license,getProject,listMedia
    }
   }
   if(blockers.length)throw Error(`有 ${blockers.length} 条分镜需处理时长，批量生成未启动。${blockers.slice(0,3).join('；')}`);
-  await check({accountId,projectId:project.id});return queue.start({accountId,projectId:project.id,scope:payload.scope,storyboardVersionId:project.storyboardVersionId,items});
+  await check({accountId,projectId:project.id});
+  const settings=typeof libtvAlwaysOriginal==='boolean'?{libtvAlwaysOriginal}:undefined;
+  return queue.start({accountId,projectId:project.id,scope:payload.scope,storyboardVersionId:project.storyboardVersionId,items,settings});
  }};
 }
 module.exports={createStoryboardBatchHost};

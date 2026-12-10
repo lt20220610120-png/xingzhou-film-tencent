@@ -94,4 +94,8 @@ function codeFromCLI(text){
  return null;
 }
 
-module.exports={failure,codeOf,codeFromCLI};
+function isKnownLibTVNetworkCode(code){
+ return transientCodes.has(code)||permanentCodes.has(code)||/^(?:PROXY_HTTP|HTTP)_[1-5]\d{2}$/.test(code);
+}
+
+module.exports={failure,codeOf,codeFromCLI,isKnownLibTVNetworkCode};

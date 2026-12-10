@@ -106,7 +106,30 @@ async function fetchLibTVInstaller(url,options,settings){
  options.signal?.throwIfAborted();
  return downloader.fetch(url,options);
 }
-const getLibTV=()=>libtvService||(libtvService=require('./libtv-service.cjs').createLibTVService({root:path.join(app.getPath('userData'),'libtv'),safeStorage,openExternal:url=>shell.openExternal(url),fetchFn:fetchLibTVInstaller,onCredentialError:()=>appendStartupLog('LibTV 凭据保存暂未完成，退出时将重试')}));
+const {createLibTVReferenceImagePreparer,createLibTVReferenceUploadPreferences}=require('./libtv-reference-image.cjs');
+let libtvReferenceUploadPreferences;
+const getLibTVUploadPreferences=()=>libtvReferenceUploadPreferences??=createLibTVReferenceUploadPreferences(app.getPath('userData'));
+const readReferenceUploadPreferences=()=>getLibTVUploadPreferences().read();
+const libtvUploadClaims=require('./libtv-reference-upload-claims.cjs').createLibTVReferenceUploadClaims({
+ currentOwner:()=>{
+  const session=readCloudSession();
+  return session?.account?.id&&session.token?JSON.stringify([session.account.id,session.token]):'';
+ },
+ readPreferences:readReferenceUploadPreferences,
+});
+const captureLibTVUploadPreferences={capture(event,payload){
+ if(payload?.provider==='libtv')event.libtvAlwaysOriginal=payload.libtvReferenceUploadTicket===undefined
+  ?readReferenceUploadPreferences().alwaysOriginal
+  :libtvUploadClaims.consume(event.sender,payload.libtvOperationId,payload.libtvReferenceUploadTicket);
+}};
+const captureBatchUploadPreferences={capture(event){
+ event.libtvAlwaysOriginal=readReferenceUploadPreferences().alwaysOriginal;
+}};
+const getLibTV=()=>libtvService||(libtvService=require('./libtv-service.cjs').createLibTVService({
+ root:path.join(app.getPath('userData'),'libtv'),safeStorage,openExternal:url=>shell.openExternal(url),
+ fetchFn:fetchLibTVInstaller,prepareReferenceImage:createLibTVReferenceImagePreparer({nativeImage}),readReferenceUploadPreferences,
+ onCredentialError:()=>appendStartupLog('LibTV 凭据保存暂未完成，退出时将重试'),
+}));
 // Seal any connector lease left by an interrupted desktop session before any account panel is opened.
 app.whenReady().then(()=>{try{getLibTV();}catch{appendStartupLog('LibTV 凭据恢复未完成，请重新打开连接设置');}});
 let likeConnector;
@@ -119,6 +142,11 @@ ipcMain.handle('like-extension-folder',async()=>{const folder=require('./like-ex
 const libtvAccountId=async(projectId)=>{const account=await projectAccount(projectId,{providerMetadata:!projectId});if(!account?.id||account.banned)throw Error('请先登录有效的行舟账号');return String(account.id);};
 ipcMain.handle('libtv-network-settings',()=>getLibTV().networkSettings());
 ipcMain.handle('libtv-save-network-settings',(_,input)=>getLibTV().saveNetworkSettings(input));
+ipcMain.handle('libtv-reference-upload-preferences',()=>readReferenceUploadPreferences());
+ipcMain.handle('libtv-save-reference-upload-preferences',(_,input)=>getLibTVUploadPreferences().save(input));
+ipcMain.handle('libtv-capture-reference-upload',event=>event.libtvUploadClaim,{
+ capture(event,input){event.libtvUploadClaim=libtvUploadClaims.reserve(event.sender,input?.operationId);},
+});
 ipcMain.handle('libtv-test-connection',(event,p)=>getLibTV().testConnection(String(readCloudSession()?.account?.id||''),{...p,signal:event.securitySignal}));
 ipcMain.handle('libtv-cancel-connection-test',()=>libtvService?.cancelConnectionTest());
 for(const [channel,action] of Object.entries({
@@ -497,6 +525,13 @@ function adoptedLocalVoices(account, projectId) {
   return Object.fromEntries(Object.entries(ledger.voiceProfiles || {}).filter(([,row]) => row.confirmed).map(([id,row]) => [id,{manual:row.manual,association:row.association,confirmed:{...row.confirmed,kind:'audio',projectId}}]));
 }
 function createProjectCollab() {
+  require('./collab-service.cjs').configureCosUploadSafety({
+    directory:app.getPath('userData'),
+    accountForToken:token=>{
+      const current=readCloudSession();
+      return token&&token===current?.token?current.account?.id:undefined;
+    },
+  });
   const cloud = createCollabService(readCloudSession,{
     upload(projectId,filePath,kind,token,onUploaded,options) {
       const account = imageCacheAccount(), cache = currentMediaCache();
@@ -603,12 +638,12 @@ ipcMain.handle('collab-set-asset-reference-image-preference',(_,payload)=>collab
 
 ipcMain.handle('collab-generate-asset-image',async(event,payload)=>{
  if(payload.provider==='libtv'){
-  const result=await libtvDirect({...payload,kind:'image'},event.securitySignal);
+  const result=await libtvDirect({...payload,kind:'image'},event.securitySignal,event.libtvAlwaysOriginal);
   event.securitySignal?.throwIfAborted();
   if(!result.filePath)return result;
   return collabService.attachAssetImage({projectId:payload.projectId,assetId:payload.assetId,filePath:result.filePath});
  }
- const filePath=require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?await completedFnkoFile({...payload,kind:'image'},event.securitySignal):await generateImage({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal});event.securitySignal?.throwIfAborted();return collabService.attachAssetImage({projectId:payload.projectId,assetId:payload.assetId,filePath})});
+ const filePath=require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?await completedFnkoFile({...payload,kind:'image'},event.securitySignal):await generateImage({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal});event.securitySignal?.throwIfAborted();return collabService.attachAssetImage({projectId:payload.projectId,assetId:payload.assetId,filePath})},captureLibTVUploadPreferences);
 ipcMain.handle('collab-upload-asset-image',async(_,payload)=>{const r=await dialog.showOpenDialog({title:'选择资产图片',properties:['openFile'],filters:[{name:'图片文件',extensions:['png','jpg','jpeg','webp']}]});if(r.canceled||!r.filePaths[0])return null;return collabService.attachAssetImage({...payload,filePath:r.filePaths[0]})});
 ipcMain.handle('collab-attach-generated-asset-image',async(event,payload)=>{
  const owner=String(readCloudSession()?.account?.id||'');
@@ -701,7 +736,7 @@ ipcMain.handle('collab-assign-task',(_,payload)=>collabService.assignTask(payloa
 ipcMain.handle('collab-update-task',(_,payload)=>collabService.updateTask(payload));
 ipcMain.handle('collab-delete-task',(_,payload)=>collabService.deleteTask(payload));
 ipcMain.handle('collab-list-media',(_,payload)=>collabService.listMedia(payload));
-ipcMain.handle('collab-generate-video',async(event,payload)=>{const filePath=payload.provider==='libtv'?(await libtvDirect({...payload,kind:'video',autoDownload:true},event.securitySignal)).filePath:require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?await completedFnkoFile({...payload,kind:'video'},event.securitySignal):await generateVideo({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal,onStatus:s=>{if(!event.sender.isDestroyed())event.sender.send('media-task-status',{nodeId:payload.nodeId,status:s})}});event.securitySignal?.throwIfAborted();return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind:'video',filePath:await verifiedDataFile(filePath,mediaDir()),note:payload.note||''})});
+ipcMain.handle('collab-generate-video',async(event,payload)=>{const filePath=payload.provider==='libtv'?(await libtvDirect({...payload,kind:'video',autoDownload:true},event.securitySignal,event.libtvAlwaysOriginal)).filePath:require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?await completedFnkoFile({...payload,kind:'video'},event.securitySignal):await generateVideo({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal,onStatus:s=>{if(!event.sender.isDestroyed())event.sender.send('media-task-status',{nodeId:payload.nodeId,status:s})}});event.securitySignal?.throwIfAborted();return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind:'video',filePath:await verifiedDataFile(filePath,mediaDir()),note:payload.note||''})},captureLibTVUploadPreferences);
 ipcMain.handle('collab-upload-media',async(_,payload)=>{const r=await dialog.showOpenDialog({title:'上传素材（图片/音频/视频）',properties:['openFile'],filters:[{name:'素材文件',extensions:['png','jpg','jpeg','webp','gif','mp3','wav','m4a','aac','ogg','flac','mp4','mov','webm']}]});if(r.canceled||!r.filePaths[0])return null;const ext=path.extname(r.filePaths[0]).toLowerCase();const kind=['.mp4','.mov','.webm'].includes(ext)?'video':(['.mp3','.wav','.m4a','.aac','.ogg','.flac'].includes(ext)?'audio':'image');return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind,filePath:r.filePaths[0],note:payload.note||''})});
 const {createVideoSharing,shareProjectVideos,projectVideoMutationGuard}=require('./video-sharing.cjs');
 const mutateProjectVideos=projectVideoMutationGuard();
@@ -842,9 +877,12 @@ async function prepareLinkedGeneration(p){
   }else compiled=await validateLinkedSubmission({api:{promptArtLoad:loadPromptBinding,collabGetProject:payload=>collabService.getProject(payload),collabListAssets:payload=>collabService.listAssets(payload),artReviewLoadLocal:payload=>artReviewStore().load(payload)},book:{accountId:p.bindingAccountId,linkedProjectId:p.bindingProjectId,bindingVersionId:p.bindingVersionId},entry:{sourcePromptId:p.bindingSourcePromptId},value:bindingValue,accountId,localSources:await readJsonAsync(directorProjectsFile(),[])||[]});
   return {...p,prompt:compiled.prompt,references:compiled.references};
 }
-async function submitGeneration(event,p,progress){
+async function submitGeneration(event,p,progress,snapshot=event.libtvAlwaysOriginal){
+ const alwaysOriginal=p.provider==='libtv'?(snapshot??readReferenceUploadPreferences().alwaysOriginal):undefined;
  if(p.storyboardEdit&&!p.storyboardBatchRunId&&storyboardBatchHost?.hasPending(p.projectId,p.shotId))throw Error('此分镜已在批量队列中');
  const {workflowBindingProof,adminWorkflow,workflowRunId,libtvOperationId,storyboardVersionId,...request}=p;
+ delete request.libtvAlwaysOriginal;
+ delete request.libtvReferenceUploadTicket;
  p=request.storyboardEdit===true?{...request,storyboardVersionId}:request;
  let accountId;
  const input=await require('./generation-submission-preflight.cjs').prepareGenerationSubmission(p,{
@@ -870,7 +908,7 @@ async function submitGeneration(event,p,progress){
   verifyImportedImages:refs=>require('./imported-binding-media.cjs').verifiedImportedImages(refs,mediaDir()),
   signal:event.securitySignal,
  });
- return jobs().submit({...input,resultDomain:p.storyboardEdit===true?'storyboard':'generation',referenceAccountId:String(readCloudSession()?.account?.id||''),accountId,signal:event.securitySignal,onLibTVProgress:progress?.report,onLibTVCommitted:progress?.commit});
+ return jobs().submit({...input,...(alwaysOriginal===undefined?{}:{libtvAlwaysOriginal:alwaysOriginal}),resultDomain:p.storyboardEdit===true?'storyboard':'generation',referenceAccountId:String(readCloudSession()?.account?.id||''),accountId,signal:event.securitySignal,onLibTVProgress:progress?.report,onLibTVCommitted:progress?.commit});
 }
 ipcMain.handle('generation-submit',async(event,p)=>{
  if(p?.provider!=='libtv'||p.libtvOperationId===undefined)return submitGeneration(event,p);
@@ -878,21 +916,28 @@ ipcMain.handle('generation-submit',async(event,p)=>{
  try{
   operation.signal.throwIfAborted();
   operation.report({stage:'checking'});
-  return await submitGeneration({securitySignal:operation.signal},p,operation);
+  return await submitGeneration({securitySignal:operation.signal,libtvAlwaysOriginal:event.libtvAlwaysOriginal},p,operation);
  }catch(error){
   operation.signal.throwIfAborted();
   throw error;
  }finally{operation.finish();}
-});
+},captureLibTVUploadPreferences);
 ipcMain.handle('libtv-cancel-generation',(event,p)=>libtvProgressOperations.cancel(p?.operationId,event.sender));
 function currentStoryboardBatch(){
  const root=path.join(mediaDir(),'storyboard-batch-queue');
  if(storyboardBatchHost&&storyboardBatchRoot===root)return storyboardBatchHost;
  storyboardBatchHost?.stopAll();storyboardBatchRoot=root;
- storyboardBatchHost=require('./storyboard-batch-host.cjs').createStoryboardBatchHost({directory:root,owner:()=>String(readCloudSession()?.account?.id||''),license:()=>licenseClient.requireActive(),getProject:p=>collabService.getProject(p),listMedia:p=>collabService.listMedia(p),listJobs:()=>jobs().list({includeArchived:true,includePreparing:true}),getState:providerSettings,schema:(id,model,scope,signal)=>getLibTV().schema(id,model,'video',signal,scope),pinLibTV:(id,scope)=>getLibTV().pin(id,scope),patchShot:p=>collabService.patchStoryboard(p),submit:(p,signal)=>submitGeneration({securitySignal:signal},p)});
+ storyboardBatchHost=require('./storyboard-batch-host.cjs').createStoryboardBatchHost({directory:root,owner:()=>String(readCloudSession()?.account?.id||''),license:()=>licenseClient.requireActive(),getProject:p=>collabService.getProject(p),listMedia:p=>collabService.listMedia(p),listJobs:()=>jobs().list({includeArchived:true,includePreparing:true}),getState:providerSettings,schema:(id,model,scope,signal)=>getLibTV().schema(id,model,'video',signal,scope),pinLibTV:(id,scope)=>getLibTV().pin(id,scope),patchShot:p=>collabService.patchStoryboard(p),submit:(p,signal,progress,settings)=>submitGeneration({securitySignal:signal},p,progress,settings?.libtvAlwaysOriginal)});
  return storyboardBatchHost;
 }
-for(const action of ['start','list','stop','resume'])ipcMain.handle('storyboard-batch-'+action,async(_,p)=>{if(p.accountId!==String(readCloudSession()?.account?.id||''))throw Error('账号已变化');if(directoryMigration)throw Error('资料目录正在迁移');if(action==='start'||action==='resume')await licenseClient.requireActive();if(action==='list'){await collabService.getProject({projectId:p.projectId});return currentStoryboardBatch().list(p);}return currentStoryboardBatch()[action](p);});
+for(const action of ['start','list','stop','resume'])ipcMain.handle('storyboard-batch-'+action,async(event,p)=>{
+ if(p.accountId!==String(readCloudSession()?.account?.id||''))throw Error('账号已变化');
+ if(directoryMigration)throw Error('资料目录正在迁移');
+ if(action==='start'||action==='resume')await licenseClient.requireActive();
+ if(action==='list'){await collabService.getProject({projectId:p.projectId});return currentStoryboardBatch().list(p);}
+ if(action==='start')return currentStoryboardBatch().start(p,{libtvAlwaysOriginal:event.libtvAlwaysOriginal});
+ return currentStoryboardBatch()[action](p);
+},action==='start'?captureBatchUploadPreferences:undefined);
 ipcMain.handle('generation-refresh',async(event,p)=>{
  const manager=jobs(),job=manager.list({includeArchived:true}).find(j=>j.id===p.id);
  const owner=String(readCloudSession()?.account?.id||'');
@@ -926,12 +971,13 @@ function startVideoMonitor(){
 
 ipcMain.handle('generation-recorded',(_,p)=>{if(!accountGenerationJobs(true).some(job=>job.id===p?.id))throw Error('生成记录不属于当前账号');return jobs().markRecorded(p);});
 const imageDownloadFailure=error=>({pendingDownload:{id:error.downloadReceiptId,reason:error.downloadReason,httpStatus:error.httpStatus,upstreamCode:error.upstreamCode,imageVerified:error.imageVerified},error:error.message});
-async function libtvDirect(payload,signal){
+async function libtvDirect(payload,signal,libtvAlwaysOriginal=readReferenceUploadPreferences().alwaysOriginal){
  const accountId=await libtvAccountId(payload.projectId),manager=jobs();
- const input=await renewImageReferences(payload);
+ const {libtvReferenceUploadTicket,...request}=payload;
+ const input=await renewImageReferences(request);
  if(input.kind==='image'&&!input.ratio)input.ratio=({'1280x720':'16:9','720x1280':'9:16','1024x1024':'1:1','1024x768':'4:3','768x1024':'3:4'})[input.size]||input.size||'16:9';
  signal?.throwIfAborted();
- const job=await manager.submit({...input,accountId,referenceAccountId:accountId,signal});
+ const job=await manager.submit({...input,libtvAlwaysOriginal,accountId,referenceAccountId:accountId,signal});
  try{return await manager.waitForCompletion(job.id,signal);}
  catch(e){
   signal?.throwIfAborted();
@@ -942,10 +988,10 @@ async function libtvDirect(payload,signal){
 }
 const fnkoDirect=(payload,signal)=>require('./fnko-direct.cjs').runFnkoDirect({...payload,referenceAccountId:String(readCloudSession()?.account?.id||'')},signal,{jobs:jobs(),renewImageReferences});
 async function completedFnkoFile(payload,signal){const result=await fnkoDirect(payload,signal);if(result.filePath)return result.filePath;throw Error((result.error||'任务仍在处理')+'；原任务已保存在生成结果中，请刷新原任务，不要重新提交。');}
-ipcMain.handle('media-generate-image',async(event,payload)=>{try{if(payload.provider==='libtv')return libtvDirect({...payload,kind:'image'},event.securitySignal);if(require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint))return fnkoDirect({...payload,kind:'image'},event.securitySignal);return {filePath:await generateImage({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal})}}catch(error){if(error.downloadReceiptId)return imageDownloadFailure(error);throw error}});
+ipcMain.handle('media-generate-image',async(event,payload)=>{try{if(payload.provider==='libtv')return libtvDirect({...payload,kind:'image'},event.securitySignal,event.libtvAlwaysOriginal);if(require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint))return fnkoDirect({...payload,kind:'image'},event.securitySignal);return {filePath:await generateImage({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal})}}catch(error){if(error.downloadReceiptId)return imageDownloadFailure(error);throw error}},captureLibTVUploadPreferences);
 ipcMain.handle('media-retry-image-download',async(event,payload)=>{try{return {filePath:await retryImageDownload(payload.receiptId,mediaDir(),{signal:event.securitySignal})}}catch(error){if(error.downloadReceiptId)return imageDownloadFailure(error);throw error}});
 ipcMain.handle('media-open-image-result',async(_,payload)=>{const source=await require('./media-service.cjs').pendingImageSource(payload.receiptId,mediaDir());await shell.openExternal(safeExternalUrl(source));return true;});
-ipcMain.handle('media-generate-video',async(event,payload)=>payload.provider==='libtv'?libtvDirect({...payload,kind:'video',autoDownload:true},event.securitySignal):require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?({filePath:await completedFnkoFile({...payload,kind:'video'},event.securitySignal)}):({filePath:await generateVideo({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal,onStatus:s=>{if(!event.sender.isDestroyed())event.sender.send('media-task-status',{nodeId:payload.nodeId,status:s})}})}));
+ipcMain.handle('media-generate-video',async(event,payload)=>payload.provider==='libtv'?libtvDirect({...payload,kind:'video',autoDownload:true},event.securitySignal,event.libtvAlwaysOriginal):require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?({filePath:await completedFnkoFile({...payload,kind:'video'},event.securitySignal)}):({filePath:await generateVideo({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal,onStatus:s=>{if(!event.sender.isDestroyed())event.sender.send('media-task-status',{nodeId:payload.nodeId,status:s})}})}),captureLibTVUploadPreferences);
 ipcMain.handle('media-import-file',async(_,kind)=>(await importMediaFiles({dialog,destDir:mediaDir(),kind}))[0] || null);
 ipcMain.handle('media-import-files',async(_,kind)=>importMediaFiles({dialog,destDir:mediaDir(),kind,multiple:true}));
 ipcMain.handle('generation-import-episode-media',async(_,payload={})=>importEpisodeMedia({dialog,destDir:mediaDir(),mode:payload.mode,episode:payload.episode,promptLabel:payload.promptLabel}));

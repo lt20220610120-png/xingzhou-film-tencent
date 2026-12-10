@@ -39,3 +39,17 @@ test('an aborted queue seat never runs its command',async()=>{
  controller.abort();
  await assert.rejects(queued,{name:'AbortError'});pair.resolve();await first;
 });
+
+test('upload seats do not consume download and launch-verification I/O capacity',async()=>{
+ const gate=createLibTVCommandGate({spacing:0,maxIO:1,maxTransfers:1});
+ const held=Promise.withResolvers(),started=[];
+ const uploads=['a','b'].map(id=>gate.run('upload',id,null,async()=>{
+  started.push(id);
+  await held.promise;
+ }));
+ try{
+  await gate.run('verify','launch',null,()=>started.push('launch check'));
+  await gate.run('transfer','download',null,()=>started.push('download'));
+  assert.deepEqual(started,['a','b','launch check','download']);
+ }finally{held.resolve();await Promise.all(uploads);}
+});

@@ -40,7 +40,7 @@ async function fixture(t, {ambiguousFirstRead = false, commandSpacing = 0} = {})
     fs.mkdirSync(binding.dir, {recursive:true});
     fs.writeFileSync(path.join(binding.dir, 'credentials.enc'), JSON.stringify({user:binding.user, space:binding.space}));
   }
-  const runs = new Map();
+  const runs = new Map(), uploadedByScope=new Set();
   const releaseRuns = Promise.withResolvers();
   const releaseDownloads = Promise.withResolvers();
   const accept = Promise.withResolvers();
@@ -64,7 +64,7 @@ async function fixture(t, {ambiguousFirstRead = false, commandSpacing = 0} = {})
     try { return await work(); } finally { metrics.activeTransfers--; }
   }
   const service = createLibTVService({
-    root, safeStorage, commandSpacing, ensureBinary: async () => 'isolated-cli-fixture',
+    root, safeStorage, commandSpacing, reuseAcrossShots:true, ensureBinary: async () => 'isolated-cli-fixture',
     retryDelays:[], validateDownloadMedia: async file => path.extname(file),
     runCLI: async (args, {configDir}) => {
       const {user, space} = JSON.parse(fs.readFileSync(path.join(configDir,'credentials.json'), 'utf8'));
@@ -83,7 +83,7 @@ async function fixture(t, {ambiguousFirstRead = false, commandSpacing = 0} = {})
       if (args[0] === 'project') return {projectUuid:'canvas'};
       assert.equal(args[args.indexOf('-p')+1], 'canvas');
       if (args[0] === 'upload') return transfer(async () => {
-        const index = ++metrics.uploads;
+        const index = ++metrics.uploads; uploadedByScope.add(key(user,'ref-'+index));
         await delay(4);
         return {nodeKey:'ref-'+index};
       });
@@ -94,6 +94,7 @@ async function fixture(t, {ambiguousFirstRead = false, commandSpacing = 0} = {})
         return {nodeKey:id};
       }
       const id = args[0] === 'download' ? args[args.indexOf('-n')+1] : args[1];
+      if(args[0]==='node'&&uploadedByScope.has(key(user,id)))return {nodeKey:id,nodeType:'image'};
       const remote = runs.get(key(user,id));
       assert.ok(remote, 'command used a node from a different account');
       if (args.includes('--run')) {
@@ -176,7 +177,7 @@ test('twelve held video and three image CLI jobs use bounded launch and transfer
   assert.equal((await receipts).length,15);
   assert.equal(f.metrics.activeRuns,15);
   assert.equal(f.metrics.peakPending,2);
-  assert.equal(f.metrics.uploads,15);
+  assert.equal(f.metrics.uploads,f.bindings.length);
   assert.equal(f.runs.size,15);
   const ambiguous = [...f.runs.values()].find(remote => remote.ambiguous);
   assert.ok(ambiguous.confirmedOnRead >= 2, 'loading without a task ID cannot acknowledge a paid launch');

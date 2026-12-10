@@ -154,19 +154,21 @@ async function verify() {
     const completed = await call('collabAddMember',replacement);
     assert.notEqual(state.pending.requestId,firstId);
     assert.equal(completed.username,replacement.username);
-    assert.equal(completed.role,replacement.role);
+    assert.equal(completed.role,'collaborator');
     assert.equal((await call('collabGetProject',{projectId})).storageMode,'cloud');
     const snapshot = state.committed;
     assert.equal(snapshot.project.director_project_id,localDirector);
-    assert.deepEqual(snapshot.invitation,{username:replacement.username,role:replacement.role});
+    assert.deepEqual(snapshot.invitation,{username:replacement.username,role:'collaborator'});
     assert.equal(snapshot.assets[0].adoptedImageId,photo.id);
     const rows = new Map(snapshot.media.map(row=>[row.id,row]));
     assert.equal(rows.size,4);
     const verifyReference = row => assert.equal(row.objectKey,rows.get(row.mediaId).objectKey);
     verifyReference(snapshot.project.analysis_progress._sharedVoiceProfiles.role.confirmed);
     snapshot.project.episodes[0].storyboardPrompts[0].generationConfig.references.forEach(verifyReference);
+    const sourceNames=new Map([[photo.id,'asset.png'],[adoptedVoice.id,'voice.wav'],[reference.id,'reference.png'],[video.id,'reference.mp4']]);
+    assert.equal(rows.get(adoptedVoice.id).filename,'role音色.wav');
     for (const row of rows.values()) {
-      assert.equal(state.uploaded.get(row.objectKey),'isolated '+row.filename);
+      assert.equal(state.uploaded.get(row.objectKey),'isolated '+sourceNames.get(row.id));
       assert.equal(row.filePath,undefined);
       assert.equal(row.localPath,undefined);
     }

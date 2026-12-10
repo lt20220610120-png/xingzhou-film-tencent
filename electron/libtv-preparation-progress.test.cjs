@@ -53,3 +53,20 @@ test('the preload only relays LibTV progress data and strips nested IPC error pr
  await assert.rejects(api.generationSubmit({provider:'libtv'}),{message:'连接超时'});
  await assert.rejects(api.generationSubmit({provider:'other'}),/Error invoking remote method/);
 });
+
+test('upload progress forwards bounded measurements, reused waiting and allowlisted error categories',()=>{
+ const operations=createLibTVProgressOperations(),messages=[];
+ const sender={isDestroyed:()=>false,send:(_,data)=>messages.push(data)},operationId=randomUUID();
+ const operation=operations.start(operationId,sender);
+ operation.report({
+  stage:'uploading',completed:8,total:9,reused:6,pendingBytes:12*1024*1024,
+  attempt:2,elapsedMs:40_000,waitingReuse:true,errorCode:'FETCH_FAILED',
+  percentage:80,speed:1000,raw:'https://hidden.invalid?sig=hidden',digest:'hidden',host:'hidden',
+ });
+ operation.report({stage:'uploading',completed:1,total:2,reused:8,pendingBytes:Infinity,attempt:7,elapsedMs:-1,waitingReuse:'yes',errorCode:'username=hidden'});
+ assert.deepEqual(messages,[
+  {operationId,stage:'uploading',cancellable:true,completed:8,total:9,reused:6,pendingBytes:12*1024*1024,attempt:2,elapsedMs:40_000,waitingReuse:true,errorCode:'FETCH_FAILED'},
+  {operationId,stage:'uploading',cancellable:true,completed:1,total:2},
+ ]);
+ operation.finish();
+});

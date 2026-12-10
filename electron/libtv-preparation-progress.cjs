@@ -1,5 +1,25 @@
+const {boundedInteger,uploadErrorCode}=require('./libtv-upload-diagnostics.cjs');
+
 const operationPattern=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const stages=new Set(['checking','uploading','creating','waiting-send','submitting']);
+
+function libtvPreparationProgress(value){
+ if(!stages.has(value?.stage))return null;
+ const message={stage:value.stage};
+ if(value.stage!=='uploading')return message;
+ const {completed,total,reused,pendingBytes,attempt,elapsedMs,waitingReuse}=value;
+ if(boundedInteger(total,256)&&boundedInteger(completed,total)){
+  Object.assign(message,{completed,total});
+  if(boundedInteger(reused,completed))message.reused=reused;
+ }
+ if(boundedInteger(pendingBytes,64*1024**3))message.pendingBytes=pendingBytes;
+ if([1,2,3].includes(attempt))message.attempt=attempt;
+ if(boundedInteger(elapsedMs,60*60_000))message.elapsedMs=elapsedMs;
+ if(typeof waitingReuse==='boolean')message.waitingReuse=waitingReuse;
+ const errorCode=uploadErrorCode(value.errorCode);
+ if(errorCode)message.errorCode=errorCode;
+ return message;
+}
 
 function createLibTVProgressOperations(){
  const active=new Map();
@@ -9,13 +29,11 @@ function createLibTVProgressOperations(){
    const controller=new AbortController();
    const signal=identitySignal?AbortSignal.any([controller.signal,identitySignal]):controller.signal;
    const entry={sender,controller,signal,cancellable:true};
-   const report=({stage,completed,total}={})=>{
-    if(signal.aborted||!stages.has(stage)||sender.isDestroyed()||active.get(operationId)!==entry)return;
-    const message={operationId,stage,cancellable:entry.cancellable};
-    if(stage==='uploading'&&Number.isInteger(total)&&total>=0&&total<=256&&Number.isInteger(completed)&&completed>=0&&completed<=total){
-     message.completed=completed;
-     message.total=total;
-    }
+   const report=value=>{
+    if(signal.aborted||sender.isDestroyed()||active.get(operationId)!==entry)return;
+    const progress=libtvPreparationProgress(value);
+    if(!progress)return;
+    const message={operationId,cancellable:entry.cancellable,...progress};
     try{sender.send('libtv-preparation-progress',message);}catch{/* Sender closed between check and send. */}
    };
    active.set(operationId,entry);
@@ -33,4 +51,4 @@ function createLibTVProgressOperations(){
   },
  };
 }
-module.exports={createLibTVProgressOperations};
+module.exports={createLibTVProgressOperations,libtvPreparationProgress};

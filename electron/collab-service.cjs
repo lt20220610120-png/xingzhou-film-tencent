@@ -1,38 +1,33 @@
 const fs = require('fs');
 const path = require('path');
 const {projectMediaMime} = require('./local-project-media.cjs');
-const { isMediaNetworkError } = require('./media-network.cjs');
+const {sendCosUpload,createCosUploadSafety} = require('./cos-upload.cjs');
+let protectCosUpload;
+function configureCosUploadSafety(options){protectCosUpload=options?createCosUploadSafety(options):undefined;}
 // 复用带端点回退的 gateway：域名被拦截时自动切到服务器 IP。
 const { gateway: sharedGateway } = require('./cloud-access-service.cjs');
 const gateway = (action, payload = {}, token = '') => sharedGateway(action, payload, token);
 // 通过服务端签名直传腾讯云 COS：大文件不再经过 JSON base64，避免内存暴涨与请求体超限。
 async function uploadToBucket(projectId, filePath, kindHint, token, onUploaded, {
-  requestSignature=gateway, putObject=require('./win-ai-api-fetch.cjs').winAIFetch, localShareRequestId,purpose,signal,filename:displayFilename,
+  requestSignature=gateway, putObject=require('./win-ai-api-fetch.cjs').winAIFetch, localShareRequestId,purpose,signal,
+  filename:displayFilename,clock,wait,timeoutSignal,uploadSafety=protectCosUpload,
 }={}) {
-  if (!filePath || !path.isAbsolute(filePath) || !(await fs.promises.stat(filePath).catch(()=>null))?.isFile()) throw new Error('素材文件不存在');
+  signal?.throwIfAborted();
+  const stat=filePath&&path.isAbsolute(filePath)?await fs.promises.stat(filePath,{bigint:true}).catch(()=>null):null;
+  if(!stat?.isFile())throw new Error('素材文件不存在');
   const ext = (path.extname(filePath) || '.bin').toLowerCase();
   const mime = projectMediaMime(ext, kindHint);
   const filename = displayFilename ? path.basename(displayFilename) : path.basename(filePath);
   const kind = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'doc';
   const body = kind==='image'||kind==='audio'?await fs.promises.readFile(filePath):await fs.openAsBlob(filePath,{type:mime});
-  const signed = await requestSignature('media-upload-url', { projectId, filename, kind, mime,
-    ...(kindHint==='asset'?{purpose:'asset-image'}:purpose?{purpose}:{}), ...(localShareRequestId?{localShareRequestId}:{}) }, token);
-  // PUT to this exact signed object is idempotent. A retry cannot create another photo.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    signal?.throwIfAborted();
-    try {
-      const put = await putObject(signed.url, {
-        method: 'PUT', headers: { Authorization: signed.authorization, 'Content-Type': signed.contentType || mime, 'Content-Length': String(body.length??body.size) },
-        body, redirect:'error', signal: signal?AbortSignal.any([signal,AbortSignal.timeout(120000)]):AbortSignal.timeout(120000),
-      });
-      await put.body?.cancel?.();
-      if (!put.ok) throw Object.assign(new Error(`素材上传失败（${put.status}）`), {retryable:[408,429,500,502,503,504].includes(put.status)});
-      break;
-    } catch (error) {
-      if (attempt === 2 || !(error.retryable || isMediaNetworkError(error))) throw new Error(`图片或素材保存到云端失败，本地文件已保留，请重试保存：${String(error.message||'上传失败').replace(/https?:\/\/[^\s]+/g,'[上传地址]')}`);
-      await new Promise(resolve=>setTimeout(resolve,400*(attempt+1)));
-    }
-  }
+  const request = {projectId,filename,kind,mime,
+    ...(kindHint==='asset'?{purpose:'asset-image'}:purpose?{purpose}:{}),...(localShareRequestId?{localShareRequestId}:{})};
+  const send=guard=>sendCosUpload({
+    getSignature:()=>requestSignature('media-upload-url',request,token),
+    putObject,body,mime,signal,clock,wait,timeoutSignal,...guard,
+  });
+  const identity=[request,path.normalize(filePath),String(stat.size),String(stat.mtimeNs),String(stat.ctimeNs)];
+  const signed=await (uploadSafety?uploadSafety({token,identity,signal},send):send());
   if (onUploaded && Buffer.isBuffer(body)) {
     try { await onUploaded(signed.url,{bytes:body,mime}); } catch {}
   }
@@ -211,4 +206,4 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
     _account: account,
   };
 }
-module.exports = { createCollabService, uploadToBucket, gateway };
+module.exports = { createCollabService, uploadToBucket, gateway, configureCosUploadSafety };

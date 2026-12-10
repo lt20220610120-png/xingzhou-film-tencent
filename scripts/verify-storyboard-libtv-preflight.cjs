@@ -6,6 +6,7 @@ const path=require('node:path');
 const {setTimeout:pause}=require('node:timers/promises');
 const {createGenerationJobs}=require('../electron/generation-jobs.cjs');
 const {renewImageReferences}=require('../electron/generation-reference-recovery.cjs');
+const {libtvPreparationProgress}=require('../electron/libtv-preparation-progress.cjs');
 
 const root=path.resolve(__dirname,'..');
 const fixture='scripts/fixtures/storyboard-libtv-preflight.html';
@@ -48,7 +49,7 @@ app.whenReady().then(async()=>{
     assert.match(prompt,adopted?/冷链重卡（参考@image6）、仓库（参考@image7）/:/冷链重卡、仓库（参考@image6）/);
     if(!adopted)assert.doesNotMatch(prompt,/@image7/);
     if(phase==='account')throw Error('读取账号失败（TLS_TIMEOUT）');
-    if(phase==='upload')throw Error('@audio1 上传参考素材失败（ECONNRESET）');
+    if(phase==='upload')throw Error('@audio1 上传参考素材失败（ECONNRESET），本次待传 12 MiB，已用 40 秒');
     if(phase==='image'){
      const number=images.findIndex(ref=>ref.assetId==='fixture-warehouse')+1;
      throw Error('@image'+number+'「仓库」 上传参考素材失败（ECONNRESET）');
@@ -56,10 +57,10 @@ app.whenReady().then(async()=>{
     if(phase==='canvas')assert.equal(libtvSubmissionMode,'canvas');
     if(phase==='paid')assert.match(prompt,/手动改稿：聚焦 @image7。/);
     if(phase==='cancel'){
-     const send=(stage,details={})=>win.webContents.send('fixture-progress',{operationId:operation,stage,...details});
+     const send=(stage,details={})=>win.webContents.send('fixture-progress',{operationId:operation,cancellable:true,...libtvPreparationProgress({stage,...details})});
      send('checking');await pause(90,undefined,{signal});
      win.webContents.send('fixture-progress',{operationId:'unrelated',stage:'uploading',completed:7,total:9});
-     send('uploading',{completed:2,total:8});
+     send('uploading',{completed:2,total:8,reused:1,waitingReuse:true,pendingBytes:12*1024*1024,attempt:2,elapsedMs:40_000,speed:200,fakePercent:'67%',url:'https://hidden.invalid/'});
      try{await pause(10000,undefined,{signal});}
      catch{throw Error('已取消准备，未提交生成');}
     }
@@ -162,7 +163,18 @@ app.whenReady().then(async()=>{
   }
   phase='cancel';
   await click('生成视频');
-  await wait(()=>document.querySelector('.generation-composer [aria-live="polite"]')?.textContent.includes('2 / 8'));
+  await wait(()=>document.querySelector('.generation-composer [aria-live="polite"]')?.textContent.includes('已就绪 2/8'));
+  const renderedProgress=()=>run(()=>document.querySelector('.libtv-preparation-status small').textContent);
+  assert.equal(await renderedProgress(),'等待复用 · 已就绪 2/8，其中复用 1 · 剩余待传 12 MiB · 第 2 次尝试 · 已用 40 秒');
+  for(const width of [1280,1600,1920]){
+   win.setContentSize(width,900);
+   await wait(expected=>innerWidth===expected,width);
+   assert.equal(await run(()=>{
+    const node=document.querySelector('.libtv-preparation-status small');
+    const status=node.closest('.libtv-preparation-status');
+    return node.offsetWidth>0&&node.scrollWidth<=node.clientWidth+1&&status.scrollWidth<=status.clientWidth+1;
+   }),true);
+  }
   await click('取消准备');
   await wait(()=>document.querySelector('.generation-composer [role=alert]')?.textContent.includes('已取消准备'));
   assert.ok(operation);
@@ -203,7 +215,7 @@ app.whenReady().then(async()=>{
   assert.equal(paid.libtvNodeId,'fixture-node');
   assert.equal(paid.submissionAttempted,true);
   assert.match(paid.error,/隔离上游已提交任务失败/);
-  console.log(JSON.stringify({widths:[1280,1600,1920],cacheOnFocusAndRemount:true,silentRefreshPreservesConfiguration:true,realtimeProgressAndCancellation:true,compactImages:[6,7],imageErrorAlias:'@image6',manualEditPreserved:true,manualCanvasVerified:true,preflightAlerts:['TLS_TIMEOUT','ECONNRESET'],historicalCardsPreserved:1,newPreflightCards:0,newPaidFailureCards:1,mockPaid,paidCalls:0}));
+  console.log(JSON.stringify({widths:[1280,1600,1920],cacheOnFocusAndRemount:true,silentRefreshPreservesConfiguration:true,realtimeProgressAndCancellation:true,uploadProgressWidths:[1280,1600,1920],compactImages:[6,7],imageErrorAlias:'@image6',manualEditPreserved:true,manualCanvasVerified:true,preflightAlerts:['TLS_TIMEOUT','ECONNRESET'],historicalCardsPreserved:1,newPreflightCards:0,newPaidFailureCards:1,mockPaid,paidCalls:0}));
  }catch(error){
   exit=1;
   console.error(error);

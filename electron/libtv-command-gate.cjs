@@ -4,7 +4,7 @@ function createLibTVCommandGate({spacing=140, maxIO=4, maxTransfers=2, maxLaunch
  const waiting=[],starting=new Set();
  let io=0,transfers=0,nextStart=0,timer,preferVerification=true;
  function eligible(item){
-  return item.kind==='launch'?starting.size<maxLaunching:io<maxIO&&(item.kind!=='transfer'||transfers<maxTransfers);
+  return item.kind==='launch'?starting.size<maxLaunching:item.kind==='upload'||io<maxIO&&(item.kind!=='transfer'||transfers<maxTransfers);
  }
  function pump(){
   clearTimeout(timer);timer=undefined;
@@ -20,10 +20,10 @@ function createLibTVCommandGate({spacing=140, maxIO=4, maxTransfers=2, maxLaunch
   nextStart=Date.now()+spacing;
   preferVerification=item.kind!=='verify';
   if(item.kind==='launch')starting.add(item);
-  else{io++;if(item.kind==='transfer')transfers++;}
+  else if(item.kind!=='upload'){io++;if(item.kind==='transfer')transfers++;}
   item.resolve(()=>{
    if(item.kind==='launch')starting.delete(item);
-   else{io--;if(item.kind==='transfer')transfers--;}
+   else if(item.kind!=='upload'){io--;if(item.kind==='transfer')transfers--;}
    pump();
   });
   pump();

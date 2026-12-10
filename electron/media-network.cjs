@@ -42,9 +42,30 @@ async function readMediaBytes(url, options = {}) {
   };
   const result = imageCache ? await imageCache.read(url,scope,load,options) : await load();
   if (scope && cacheScope() !== scope) throw Error('账号已切换，请重新读取素材');
+  if(maxBytesExceeded(options.maxBytes,result.bytes.length))throw oversizedMedia(result.bytes.length);
   return result;
 }
-async function downloadMediaBytes(url, { fetchFn = mediaFetch || globalThis.fetch, timeoutMs = 60000, attempts = 3, delayMs = 400, signal, label = '媒体下载' } = {}) {
+const maxBytesExceeded=(limit,size)=>Number.isFinite(limit)&&size>limit;
+const oversizedMedia=uploadBytes=>Object.assign(new Error('参考素材体量超过本次待传上限'),{code:'UPLOAD_FILE_TOO_LARGE',uploadBytes});
+async function boundedMediaBytes(response,limit){
+ if(!Number.isFinite(limit)||!response.body?.getReader)return Buffer.from(await response.arrayBuffer());
+ if(maxBytesExceeded(limit,Number(response.headers?.get('content-length')))){
+  await response.body.cancel().catch(()=>{});
+  throw oversizedMedia(Number(response.headers?.get('content-length')));
+ }
+ const reader=response.body.getReader(),chunks=[];
+ let size=0;
+ try{
+  for(;;){
+   const part=await reader.read();
+   if(part.done)return Buffer.concat(chunks,size);
+   size+=part.value.byteLength;
+   if(maxBytesExceeded(limit,size))throw oversizedMedia(size);
+   chunks.push(Buffer.from(part.value));
+  }
+ }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+}
+async function downloadMediaBytes(url, { fetchFn = mediaFetch || globalThis.fetch, timeoutMs = 60000, attempts = 3, delayMs = 400, signal, maxBytes, label = '媒体下载' } = {}) {
   if (!/^https?:\/\//i.test(String(url))) throw new Error(`${label}地址无效`);
   const maxAttempts = Math.max(1, Math.min(3, attempts));
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -63,7 +84,7 @@ async function downloadMediaBytes(url, { fetchFn = mediaFetch || globalThis.fetc
         const details=await mediaErrorDetails(response);
         throw Object.assign(new Error(`${label}失败（HTTP ${response.status}）${details.upstreamMessage?`：${details.upstreamMessage}`:''}`), { status: response.status, retryable: RETRYABLE_STATUS.has(response.status),...details });
       }
-      const bytes = Buffer.from(await response.arrayBuffer());
+      const bytes = await boundedMediaBytes(response,maxBytes);
       if (!bytes.length) throw Object.assign(new Error(`${label}返回空文件`),{code:'MEDIA_CONTENT_EMPTY'});
       return { bytes, mime: (response.headers?.get('content-type') || '').split(';')[0].toLowerCase() };
     } catch (error) {

@@ -2,6 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {setTimeout:wait}=require('node:timers/promises');
 const {createLibTVService}=require('./libtv-service.cjs');
+const {writeSyntheticPNG,writeSyntheticWAV}=require('../scripts/fixtures/libtv-upload-test-media.cjs');
 
 function fixture(t,{upload=async()=>{},onAccount}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-progress-'));
@@ -9,9 +10,13 @@ function fixture(t,{upload=async()=>{},onAccount}={}){
  const accountDir=path.join(root,'accounts',ownerKey);
  fs.mkdirSync(accountDir,{recursive:true});
  fs.writeFileSync(path.join(accountDir,'credentials.enc'),'{}');
- const wav=path.join(root,'fixture.wav');fs.writeFileSync(wav,'RIFF----WAVEfixture');
+ const makeReferences=seed=>[
+  ...Array.from({length:6},(_,i)=>({kind:'image',filePath:writeSyntheticPNG(path.join(root,'image-'+seed+'-'+i+'.png'),seed+i)})),
+  {kind:'audio',name:'角色甲',filePath:writeSyntheticWAV(path.join(root,'wav-'+seed+'-1.wav'),seed+1)},
+  {kind:'audio',name:'角色乙',filePath:writeSyntheticWAV(path.join(root,'wav-'+seed+'-2.wav'),seed+2)},
+ ];
  const safeStorage={isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text),decryptString:bytes=>bytes.toString()};
- const calls=[];let space=1;
+ const calls=[];let space=1,nextNode=0;
  const service=createLibTVService({root,safeStorage,ensureBinary:async()=>'/fixture',runCLI:async(args,{signal})=>{
   calls.push(args);
   if(args[0]==='account'&&args[1]==='info'){await onAccount?.(signal);return {user:{uuid:'simulated'},activeAccount:{accountId:space}};}
@@ -19,14 +24,13 @@ function fixture(t,{upload=async()=>{},onAccount}={}){
   if(args[0]==='account'&&args[1]==='use'){space=Number(args[2]);return {};}
   if(args[0]==='model')return {modelKey:'fixture',modelName:'示例',schema:{properties:{modeType:{items:{mixed2video:[0,8]}},ratio:{enum:['16:9']}},config:{settings:['ratio']}}};
   if(args[0]==='project')return {projectUuid:'fixture-canvas-'+space};
-  if(args[0]==='upload'){await upload(args[1],signal);return {nodeKey:args[1]};}
+  if(args[0]==='upload'){await upload(args[1],signal);return {nodeKey:args[1]+'-mock-'+(++nextNode)};}
   if(args[1]==='create')return {newNodeKey:'simulated-result'};
   return {nodeKey:'simulated-result'};
  }});
  t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
- const references=[...Array.from({length:6},(_,i)=>({kind:'image',filePath:path.join(root,'image-'+i+'.png')})),
-  {kind:'audio',name:'角色甲',filePath:wav},{kind:'audio',name:'角色乙',filePath:wav}];
- return {accountDir,service,calls,prepare:options=>service.prepare('fixture',{libtvOwnerKey:ownerKey,kind:'video',model:'fixture',prompt:'@image1 @audio2',references,...options})};
+ const references=makeReferences(0);
+ return {accountDir,service,calls,makeReferences,prepare:options=>service.prepare('fixture',{libtvOwnerKey:ownerKey,kind:'video',model:'fixture',prompt:'@image1 @audio2',references,...options})};
 }
 
 test('window and shot reads coalesce, and warm prepare/run reuse the verified identity',async t=>{
@@ -67,16 +71,18 @@ test('reference upload overlaps globally at exactly two, reports progress and ke
  let active=0,peak=0;
  const f=fixture(t,{upload:async(label,signal)=>{peak=Math.max(peak,++active);try{await wait(label.endsWith('-1')?24:5,undefined,{signal});}finally{active--;}}});
  const reports=[[],[]];
- await Promise.all(reports.map(report=>f.prepare({onLibTVProgress:step=>report.push(step)})));
+ await Promise.all(reports.map((report,index)=>f.prepare({...(index?{references:f.makeReferences(16)}:{}),onLibTVProgress:step=>report.push(step)})));
  assert.equal(peak,2);
  for(const report of reports){
   assert.equal(report[0].stage,'checking');
-  assert.deepEqual(report.filter(step=>step.stage==='uploading').map(step=>[step.completed,step.total]),Array.from({length:9},(_,i)=>[i,8]));
+  const uploading=report.filter(step=>step.stage==='uploading');
+  assert.ok(uploading.every((step,index)=>step.total===8&&(!index||step.completed>=uploading[index-1].completed)));
+  assert.deepEqual([...new Set(uploading.map(step=>step.completed))],Array.from({length:9},(_,i)=>i));
   assert.equal(report.at(-1).stage,'creating');
  }
  const creates=f.calls.filter(args=>args[0]==='node'&&args[1]==='create');
  assert.equal(creates.length,2);
- for(const args of creates)assert.deepEqual(args.filter((_,i)=>args[i-1]==='--left'),Array.from({length:8},(_,i)=>'参考-'+(i+1)));
+ for(const args of creates)assert.deepEqual(args.filter((_,i)=>args[i-1]==='--left').map(id=>id.split('-mock-')[0]),Array.from({length:8},(_,i)=>'参考-'+(i+1)));
  assert.equal(f.calls.filter(args=>args.includes('--run')).length,0);
 });
 
@@ -90,7 +96,7 @@ test('first broken reference aborts the sibling, drains both workers and never c
    await wait(1000,undefined,{signal});
   }finally{settled++;}
  }});
- await assert.rejects(f.prepare(),error=>error.beforeSubmission===true&&/@image1.*素材不可读/.test(error.message));
+ await assert.rejects(f.prepare(),error=>error.beforeSubmission===true&&/@image1.*未提交生成/.test(error.message));
  assert.equal(settled,2);
  assert.equal(f.calls.filter(args=>args[0]==='upload').length,2);
  assert.equal(f.calls.some(args=>args[0]==='node'),false);

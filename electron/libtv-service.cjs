@@ -6,8 +6,12 @@ const {createLibTVNetwork,acceptsHost,untilAbort,normalizeLibTVNetworkOptions}=r
 const {failure:networkFailure,codeFromCLI}=require('./libtv-network-error.cjs');
 const {writeJsonAtomic}=require('./atomic-json.cjs');
 const {downloadResult,downloadDiagnostic}=require('./libtv-download.cjs');
+const {createLibTVReferenceCache,createSharedReferenceUploads,referenceKey,responseNodeId,referenceNodeState}=require('./libtv-reference-cache.cjs');
+const {createReferenceStaging}=require('./libtv-reference-staging.cjs');
+const {createLibTVUploadScheduler,createLibTVUploadDeadline,uploadPreparationBudget,UPLOAD_PREPARATION_MAX_MS,UPLOAD_MAX_FILE_BYTES}=require('./libtv-upload-scheduler.cjs');
+const {createLibTVUploadDiagnostics,uploadErrorCode}=require('./libtv-upload-diagnostics.cjs');
 const PREPARE_RETRY_DELAYS=[1_500,4_000];
-const READ_TIMEOUT=45_000,READ_ATTEMPT_TIMEOUT=12_000,UPLOAD_TIMEOUT=90_000,PREPARE_TIMEOUT=240_000;
+const READ_TIMEOUT=45_000,READ_ATTEMPT_TIMEOUT=12_000,REFERENCE_PREFLIGHT_MS=240_000;
 const stopped=()=>Error('LibTV 本机连接已停止');
 const operationSignal=(lifetime,external)=>external?AbortSignal.any([lifetime,external]):lifetime;
 const canRetry=error=>error?.code==='LIBTV_NETWORK'&&(error.retryable??networkFailure(error.networkCode).retryable);
@@ -153,7 +157,7 @@ function spawnCLI(binary,args,{configDir,cwd,cacheDir,authToken,onStderr,beforeR
   child.on('close',code=>{children.delete(child);signal?.removeEventListener('abort',abort);
    if(signal?.aborted)return reject(Error('本地等待已停止，官方任务可能仍在运行；请查询原画布，不要重复生成'));
    if(oversize)return reject(Error('LibTV 原画布节点响应超过读取大小限制'));
-   if(code!==0){try{const terminal=parseCLIJSON(stdout);if(args.includes('--run')&&[3,4].includes(Number(terminal.status)))return resolve(terminal);}catch{}const error=cliFailure(errorText,args[0]);
+   if(code!==0){try{const terminal=parseCLIJSON(stdout);if(args.includes('--run')&&[3,4].includes(Number(terminal.status)))return resolve(terminal);if(args[0]==='node'&&args.length===4&&args[2]==='-p'&&referenceNodeState(terminal,args[3],args[1])==='missing')return resolve(terminal);}catch{}const error=cliFailure(errorText,args[0]);
     // The pinned CLI emits this line in its load step, before its paid submit.
     if(args.includes('--run')&&/(?:^|\n)拉取画布失败(?:[\s：:[［]|$)/.test(errorText))error.launchNotSent=true;
     return reject(error);}
@@ -173,26 +177,26 @@ function audioExtension(bytes, ref, mime=''){
  const filename=String(ref.filename||ref.url||'').split(/[?#]/,1)[0];
  return ext||/\.(wav|mp3|m4a|aac|ogg|flac)$/i.exec(filename)?.[1]?.toLowerCase();
 }
-async function prepareAudioReference(ref,index,dir,signal,readReference){
- if(ref.filePath){
-  const file=await fs.promises.stat(ref.filePath).catch(()=>null);
-  if(file?.isFile()&&file.size>0)return {filePath:ref.filePath};
- }
- if(!/^https?:\/\//i.test(ref.url||''))throw Error('当前电脑没有可读取的音频，项目里也没有可用地址。请在原电脑打开该分镜并保存以同步音频，或重新上传原音频');
- const {bytes,mime}=readReference
-  ? {bytes:Buffer.from(await untilAbort(readReference(ref),signal))}
-  : await require('./media-network.cjs').readMediaBytes(ref.url,{label:'LibTV 参考音频下载',signal});
- const ext=audioExtension(bytes,ref,mime);
- if(!bytes.length||!ext)throw Error('无法识别参考音频格式，请核对原音频');
- await fs.promises.mkdir(dir,{recursive:true});
- const filePath=path.join(dir,index+'.'+ext);
- try{await fs.promises.writeFile(filePath,bytes,{signal});}
- catch(error){await fs.promises.unlink(filePath).catch(()=>{});throw error;}
- return {filePath,temporary:true};
-}
-function referenceError(alias,ref,error){
- const name=String(ref.name||ref.assetName||'').trim().slice(0,60);
- return Object.assign(Error(alias+(name?'「'+name+'」':'')+' 准备失败，未提交生成。'+error.message),{beforeSubmission:true});
+function referenceError(alias,error){
+ const code=uploadErrorCode(error?.networkCode||error?.code);
+ const suffix=Number.isSafeInteger(error?.uploadBytes)?' 本次待传 '+(error.uploadBytes/1048576).toFixed(2)+' MiB。':'';
+ const elapsed=Number.isSafeInteger(error?.uploadElapsedMs)?' 已等待 '+Math.ceil(error.uploadElapsedMs/1000)+' 秒。':'';
+ const attempts=error?.uploadAttempt>1?'（已尝试 '+error.uploadAttempt+' 次）':'';
+ const messages={
+  LIBTV_AUTH:'LibTV 登录失效或账号无权限，请重新连接',
+  REFERENCE_UNREADABLE:'当前电脑没有可读取的素材，请在原电脑同步项目文件或重新选择原文件',
+  REFERENCE_INVALID_IMAGE:'参考图片内容无效或不完整，请重新选择原图',
+  UPLOAD_FILE_TOO_LARGE:'参考素材体量超过单素材上传预算 '+(UPLOAD_MAX_FILE_BYTES/1048576).toFixed(1)+' MiB。',
+  LIBTV_UPLOAD_LIMIT:'本机临时素材已达容量上限，请等待其他上传后重试',
+  UPLOAD_RESULT_UNKNOWN:'参考上传结果未知，请核对原画布',
+  UPLOAD_RECEIPT_UNKNOWN:'无法确认原参考节点，已保留上传记录，请核对原画布',
+ };
+ const safeNetwork=error?.networkCode&&uploadErrorCode(error.networkCode)?'上传参考素材时失败：'+networkFailure(error.networkCode).message:'';
+ const detail=safeNetwork||messages[code]||(error?.message===stopped().message?stopped().message:'无法读取或确认素材，请检查连接后重试');
+ return Object.assign(Error(alias+' 准备失败，未提交生成。'+detail+attempts+suffix+elapsed),{
+  beforeSubmission:true,...(error?.networkCode?{code:'LIBTV_NETWORK',networkCode:error.networkCode}:{}),
+  ...(code?{uploadErrorCode:code}:{}),
+ });
 }
 function createReferenceScheduler(){
  let active=0;
@@ -217,7 +221,7 @@ function createReferenceScheduler(){
 async function processReferencePhase(entries,signal,abort,withReferenceSlot,work){
  let next=0,firstError;
  const stop=(item,error)=>{
-  if(!firstError){firstError=referenceError(item.alias,item.ref,signal.aborted?stopped():error);abort.abort(firstError);}
+  if(!firstError){firstError=referenceError(item.alias,signal.aborted?stopped():error);abort.abort(firstError);}
  };
  async function worker(){
   while(!signal.aborted&&next<entries.length){
@@ -232,13 +236,21 @@ async function processReferencePhase(entries,signal,abort,withReferenceSlot,work
  if(signal.aborted)throw stopped();
 }
 function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140,ensureBinary,openExternal,fetchFn=fetch,readReference,network,clock=Date.now,onCredentialError=()=>{},
- loginTimeout=180_000,readAttemptTimeout=READ_ATTEMPT_TIMEOUT,queryAttemptTimeout=60_000,downloadAttemptTimeout=120_000,validateDownloadMedia,retryDelays=PREPARE_RETRY_DELAYS,resultRetryDelays=runCLI?retryDelays:[2500,6000,12000,20000,30000]}={}){
+  loginTimeout=180_000,readAttemptTimeout=READ_ATTEMPT_TIMEOUT,queryAttemptTimeout=60_000,downloadAttemptTimeout=120_000,validateDownloadMedia,
+ retryDelays=PREPARE_RETRY_DELAYS,resultRetryDelays=runCLI?retryDelays:[2500,6000,12000,20000,30000],
+ uploadClock={},uploadRetryDelays,prepareReferenceImage,readReferenceUploadPreferences,reuseAcrossShots=false}={}){
  const networkSettingsFile=path.join(root,'network-settings.json');
  let settings={mode:'system',proxyUrl:''};
  try{settings=normalizeLibTVNetworkOptions(JSON.parse(fs.readFileSync(networkSettingsFile,'utf8')));}catch{}
  const createTransport=()=>createLibTVNetwork({getSettings:()=>settings});
  let transport=network||(runCLI?null:createTransport()),lifetime=new AbortController(),settingsWrite=Promise.resolve(),changingNetwork=false;
  const diagnostics=new Map();
+ const uploadScheduler=createLibTVUploadScheduler({...uploadClock,retryDelays:uploadRetryDelays,spacingMs:0});
+ const referenceCache=createLibTVReferenceCache(path.join(root,'reference-index'));
+ const sharedUploads=createSharedReferenceUploads(path.join(root,'reference-transfers'));
+ const uploadDiagnostics=createLibTVUploadDiagnostics(path.join(root,'upload-diagnostics'));
+ const stageReference=createReferenceStaging({readReference,prepareReferenceImage,audioExtension});
+ const reservedNodes=new Set();
  const children=new Set(),preparations=new Set(),withReferenceSlot=createReferenceScheduler(),withMetadataSlot=createReferenceScheduler();let installer;
  async function binary(signal){
   if(ensureBinary)return untilAbort(ensureBinary(),signal);
@@ -310,7 +322,7 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
   return JSON.stringify([scope.key,scope.slotId,task.libtvIdentity,task.libtvProjectId,task.libtvNodeId,task.id,task.libtvLaunchAttemptId]);
  }
  function gatedCommand(id,args,options){
-  const action=args.includes('--run')?'launch':['upload','download'].includes(args[0])?'transfer':options.verifyLaunch?'verify':'read';
+  const action=args.includes('--run')?'launch':args[0]==='upload'?'upload':args[0]==='download'?'transfer':options.verifyLaunch?'verify':'read';
   return commandGate.run(action,options.launchKey,options.signal,()=>commandOnce(id,args,options));
  }
  function refreshMetadata(id,signal,read){
@@ -327,22 +339,20 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
  async function command(id,args,options={}){
   const signal=operationSignal(lifetime.signal,options.signal),request={...options,signal};
   const readOnly=args[0]==='model'||args[0]==='account'&&['info','list'].includes(args[1])||args[0]==='node'&&args.length===4&&args[2]==='-p';
-  const upload=args[0]==='upload';
-  request.allowFallback=readOnly||upload||args[0]==='download'||['node','project'].includes(args[0])&&args[1]==='create';
-  // Only reads and reference uploads can be replayed after a CLI request.
-  if(!readOnly&&!upload)return gatedCommand(id,args,request);
+  request.allowFallback=readOnly||args[0]==='download'||['node','project'].includes(args[0])&&args[1]==='create';
+  if(!readOnly)return gatedCommand(id,args,request);
   const readMetadata=['model','account'].includes(args[0]);
-  const run=()=>retryCommand(id,args,request,signal,upload);
+  const run=()=>retryCommand(id,args,request,signal);
   return readMetadata?withMetadataSlot(signal,run):run();
  }
- async function retryCommand(id,args,request,signal,upload){
+ async function retryCommand(id,args,request,signal){
   request.executable=await binary(signal);
   const largeCanvasRead=args[0]==='node';
-  const deadline=AbortSignal.timeout(upload?UPLOAD_TIMEOUT:largeCanvasRead?180_000:READ_TIMEOUT);
+  const deadline=AbortSignal.timeout(largeCanvasRead?180_000:READ_TIMEOUT);
   const budget=operationSignal(signal,deadline);
   try{
    for(let attempt=0;;attempt++){
-    const perAttempt=upload?null:AbortSignal.timeout(largeCanvasRead?queryAttemptTimeout:readAttemptTimeout);
+    const perAttempt=AbortSignal.timeout(largeCanvasRead?queryAttemptTimeout:readAttemptTimeout);
     const attemptOptions={...request,signal:operationSignal(budget,perAttempt),attemptDeadline:perAttempt};
     try{return await gatedCommand(id,args,attemptOptions);}
     catch(error){
@@ -405,6 +415,7 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
    if(reason?.launchNotSent)error.launchNotSent=true;
    if(error?.code==='LIBTV_AUTH'){clearMetadata(s);s.verifiedNames?.clear();}
    if(error?.code==='LIBTV_NETWORK'){
+    if(error.retryable===undefined)error.retryable=canRetry(error);
     if(!upload||canRetry(error))channel?.invalidate?.(error.routeHint);
     error.message=reason?.catalogFallback?'LibTV 官网模型目录暂未返回，连接器只返回了内置备用目录。':reason?.membershipCheck?reason.message:networkStage(args)+'时失败：'+error.message;
    }
@@ -543,6 +554,7 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
       ?fail('ETIMEDOUT','连接测试超时','请检查当前代理或尝试直连')
       :fail('CANCELLED','连接测试已取消','');
      if(error?.code==='LIBTV_NETWORK'){
+    if(error.retryable===undefined)error.retryable=canRetry(error);
       const raw=String(error.networkCode||'');
       const code=codeFromCLI(raw)||(/^(?:PROXY_HTTP|HTTP)_[45]\d{2}$/.test(raw)?raw:'NETWORK_ERROR');
       return fail(code,networkFailure(code).message,'请检查当前代理、网络模式或稍后重试');
@@ -701,6 +713,17 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
   return {
    ...base,claim,status,
    async pin(owner,request={},options={}){const scope=session(owner,request),info=await identity(scope,options.signal);assertSpace(info,request);return pinned(scope,info);},
+   async recoverUnconfirmedNode(owner,task,{signal:external}={}){
+    if(task.libtvOwnerKey!==ownerKey(owner)||!task.libtvIdentity||!task.libtvProjectId||
+       task.libtvNodeLabel!=='行舟影视-'+task.kind+'-'+task.id)throw Error('无法确认原画布节点归属');
+    const scope=session(owner,task),signal=operationSignal(lifetime.signal,external);
+    const info=await identity(scope,signal);assertSpace(info,task);
+    const data=await command(scope,['node',task.libtvNodeLabel,'-p',task.libtvProjectId],{signal});
+    const rows=libtvNodes(data).filter(row=>row.nodeType===task.kind&&
+      [row.nodeName,row.name,row.label,row.data?.name,row.data?.label].includes(task.libtvNodeLabel)&&responseNodeId(row));
+    if(rows.length!==1)return null;
+    return {libtvNodeId:responseNodeId(rows[0]),jobId:responseNodeId(rows[0])};
+   },
    projects:(owner,opts)=>base.projects(session(owner,opts),opts),
    createProject:(owner,name,opts)=>base.createProject(session(owner,opts),name,opts),
    useProject:(owner,value,name,opts)=>base.useProject(session(owner,opts),value,name,opts),
@@ -808,77 +831,170 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
   },
   async prepare(id,input){
    if(input.libtvOwnerKey!==ownerKey(id))throw Error('此 LibTV 配置缺少当前账号绑定或属于其他行舟账号，请重新连接');
+   const alwaysOriginal=typeof input.libtvAlwaysOriginal==='boolean'?input.libtvAlwaysOriginal:readReferenceUploadPreferences?.().alwaysOriginal===true;
    if(!input.references?.length&&(input.firstFramePath||input.firstFrameUrl)){
     input={...input,references:[{kind:'image',...(input.firstFramePath?{filePath:input.firstFramePath}:{url:input.firstFrameUrl})}]};
    }
+   const counts={image:0,audio:0,video:0};
+   const references=(input.references||[]).map((ref,index)=>{
+    if(!Object.hasOwn(counts,ref?.kind))throw Error('LibTV 参考类型无效');
+    return {ref,index,alias:'@'+ref.kind+(++counts[ref.kind])};
+   });
    const scope=session(id);
    if(changingNetwork||scope.pendingLogin||scope.switching)throw Error('LibTV 账号或网络模式正在切换，请稍后生成');
    scope.runs++;
    const abort=new AbortController(),active=operationSignal(lifetime.signal,input.signal);
-   const deadline=AbortSignal.timeout(PREPARE_TIMEOUT),signal=AbortSignal.any([active,deadline,abort.signal]);
-   const dir=path.join(scope.dir,'references',crypto.randomUUID()),temporary=new Set(),audioFiles=new Map();
+   const operation=AbortSignal.any([active,abort.signal]),now=uploadClock.now||clock;
+   const began=now(),preflight=createLibTVUploadDeadline(REFERENCE_PREFLIGHT_MS,uploadClock);
+   const early=AbortSignal.any([operation,preflight.signal]);
+   let deadline,signal=early,creating=false;
+   const dir=path.join(scope.dir,'references',crypto.randomUUID()),files=new Map(),claims=new Set(),summary=[];
    const finished=Promise.withResolvers();preparations.add(finished.promise);
    const report=progress=>{try{input.onLibTVProgress?.(progress);}catch{}};
-   let completed=0;
+   let completed=0,reused=0,pendingBytes=0,waitingReuse=0;
+   const total=references.length;
+   const reportUpload=(extra={})=>{if(!signal.aborted)report({stage:'uploading',completed,total,reused,pendingBytes,waitingReuse:waitingReuse>0,elapsedMs:Math.max(0,now()-began),...extra});};
+   function claimNode(nodeId,canvas){
+    if(reuseAcrossShots)return true;
+    const key=JSON.stringify([scope.key,canvas,nodeId]);
+    if(reservedNodes.has(key))return false;
+    claims.add(key);reservedNodes.add(key);
+    return true;
+   }
    try{
     report({stage:'checking'});
-    const info=await identity(id,signal);
+    const info=await identity(id,early);
     assertSpace(info,input);
-    if(input.libtvSlotId || vault.slots(id).length>1){
-     const allowed=await modelDirectory(id,info,input.kind,signal);
+    if(input.libtvSlotId||vault.slots(id).length>1){
+     const allowed=await modelDirectory(id,info,input.kind,early);
      if(!allowed.some(row=>row.modelKey===input.model))throw Error('所选模型在当前 LibTV 账号空间不可用，请重新选择模型');
     }
-    const model=await schema(id,input.model,input.kind,signal,info);
+    const model=await schema(id,input.model,input.kind,early,info);
     const core=await import('../core/libtv.js'),params=core.libtvGenerationParams(model,input);
-    if(signal.aborted)throw stopped();
-    const counts={image:0,audio:0,video:0};
-    const references=(input.references||[]).map((ref,index)=>{
-     if(!Object.hasOwn(counts,ref.kind))throw Error('LibTV 参考类型无效');
-     return {ref,index,alias:'@'+ref.kind+(++counts[ref.kind])};
-    });
-    const audio=references.filter(item=>item.ref.kind==='audio');
-    // Verify all audio sources before uploading any reference into the canvas.
-    await processReferencePhase(audio,signal,abort,withReferenceSlot,async({ref,index})=>{
-     const prepared=await prepareAudioReference(ref,index,dir,signal,readReference);
-     audioFiles.set(index,prepared.filePath);
-     if(prepared.temporary)temporary.add(prepared.filePath);
-    });
-    const label='行舟影视-'+input.kind+'-'+(input.id||crypto.randomUUID());
-    const project=await ensureProject(id,info,{signal}),projectId=project.id;
-    const total=references.length,ids=new Array(total);
-    if(total)report({stage:'uploading',completed,total});
-    await processReferencePhase(references,signal,abort,withReferenceSlot,async({ref,index})=>{
-     let filePath=audioFiles.get(index)||ref.filePath;
-     if(!filePath){
-      const ext=ref.kind==='image'?'png':'mp4';
-      const bytes=readReference?await untilAbort(readReference(ref),signal):(await require('./media-network.cjs').readMediaBytes(ref.url,{label:'LibTV 参考素材',signal})).bytes;
-      await fs.promises.mkdir(dir,{recursive:true});
-      filePath=path.join(dir,index+'.'+ext);temporary.add(filePath);
-      await fs.promises.writeFile(filePath,bytes,{signal});
+    early.throwIfAborted();
+    const stage=async({ref,index})=>{
+     try{files.set(index,await stageReference(ref,path.join(dir,String(index)),early,alwaysOriginal));}
+     catch(error){
+      if(!early.aborted)uploadDiagnostics.recordAttempt({kind:ref.kind,pendingBytes:error?.uploadBytes,errorCode:uploadErrorCode(error?.code)||'REFERENCE_UNREADABLE'});
+      throw error;
      }
-     const uploaded=await command(id,['upload','参考-'+(index+1),'-p',projectId,'-t',ref.kind,'--resource',filePath],{signal});
-     const key=uploaded.nodeKey||uploaded.newNodeKey;
-     if(!key)throw Error('LibTV 参考上传未确认');
-     ids[index]=key;
-     if(!signal.aborted)report({stage:'uploading',completed:++completed,total});
+    };
+    await processReferencePhase(references.filter(item=>item.ref.kind==='audio'),early,abort,withReferenceSlot,stage);
+    await processReferencePhase(references.filter(item=>item.ref.kind!=='audio'),early,abort,withReferenceSlot,stage);
+    const project=await ensureProject(id,info,{signal:early}),projectId=project.id;
+    const positions=new Map();
+    for(const item of references){
+     const file=files.get(item.index),base={owner:scope.key,identity:info.identity,canvas:projectId,kind:item.ref.kind,strategy:file.strategy,digest:file.digest};
+     const positionKey=referenceKey({...base,occurrence:0}),occurrence=positions.get(positionKey)||0;
+     positions.set(positionKey,occurrence+1);
+     item.material={...base,occurrence};
+     const previous=referenceCache.get(item.material);
+     item.cached=previous&&(reuseAcrossShots||!previous.attached)?previous:null;
+     if(!item.cached)pendingBytes+=file.bytes;
+    }
+    const uniqueMissing=references.filter(item=>!item.cached).map(item=>files.get(item.index).bytes);
+    preflight.dispose();
+    deadline=createLibTVUploadDeadline(Math.max(0,Math.min(uploadPreparationBudget(uniqueMissing),UPLOAD_PREPARATION_MAX_MS-(now()-began))),uploadClock);
+    signal=AbortSignal.any([operation,deadline.signal]);
+    const ids=new Array(total);
+    const scopeKey=JSON.stringify([scope.key,info.identity,scope.slotId]);
+    const executable=total?await binary(signal):null;
+    if(total)reportUpload();
+    await processReferencePhase(references,signal,abort,(_signal,work)=>work(),async item=>{
+     const {ref,index,material}=item,file=files.get(index);
+     const facts={kind:ref.kind,originalBytes:file.originalBytes,pendingBytes:file.bytes,slimmed:file.slimmed};
+     let nodeId,wasReused=false,measurements;
+     const latest=referenceCache.get(material);
+     const cached=latest&&(reuseAcrossShots||!latest.attached)?latest:null;
+     if(cached&&claimNode(cached.nodeId,projectId)){
+      const evidence=await command(id,['node',cached.nodeId,'-p',projectId],{signal});
+      const status=referenceNodeState(evidence,projectId,cached.nodeId);
+      if(status==='missing'){
+       referenceCache.remove(material,cached.nodeId);
+       if(item.cached)pendingBytes+=file.bytes;
+      }else if(status==='found'){
+       nodeId=cached.nodeId;wasReused=true;
+       if(!item.cached)pendingBytes=Math.max(0,pendingBytes-file.bytes);
+      }else throw Object.assign(Error('无法确认原参考节点，已保留上传记录，请到原画布核对'),{code:'UPLOAD_RECEIPT_UNKNOWN'});
+     }else if(item.cached)pendingBytes+=file.bytes;
+     async function upload(key){
+      let releaseFile;
+      const joined=sharedUploads.join(key,file.filePath,signal,async({filePath,signal:uploadSignal,report:notify})=>{
+       const current=await uploadScheduler.run({
+        scope:scopeKey,bytes:file.bytes,signal:uploadSignal,
+        onAttempt:notify,onRetry:notify,
+        onResult:result=>{
+         if(result.errorCode)uploadDiagnostics.recordAttempt({...facts,...result,reused:false,errorCode:uploadErrorCode(result.errorCode)||'UPLOAD_FAILED'});
+         else measurements=result;
+        },
+        async upload({signal:attemptSignal,timeoutSignal,retryRoute,onRoute}){
+         const result=await gatedCommand(id,['upload','参考-'+(index+1),'-p',projectId,'-t',ref.kind,'--resource',filePath],
+          {signal:attemptSignal,executable,attemptDeadline:timeoutSignal,retryRoute,onRoute,allowFallback:true});
+         const uploadedNodeId=responseNodeId(result);
+         if(!uploadedNodeId)throw Object.assign(Error('参考上传结果未知，请核对原画布'),{code:'UPLOAD_RESULT_UNKNOWN'});
+         return uploadedNodeId;
+        },
+       });
+       referenceCache.confirm(material,current);
+       return current;
+      },progress=>reportUpload({attempt:progress.attempt}),()=>releaseFile?.());
+      if(!joined.shared)releaseFile=file.move();
+      else{waitingReuse++;reportUpload();}
+      try{return {nodeId:await joined.result,shared:joined.shared};}
+      finally{if(joined.shared)waitingReuse--;}
+     }
+     if(!nodeId){
+      let current=await upload(referenceKey(material));
+      if(!claimNode(current.nodeId,projectId)){
+       current=await upload(referenceKey(material)+':'+path.basename(dir));
+       if(!claimNode(current.nodeId,projectId))throw Object.assign(Error('LibTV 参考节点无法独立挂接'),{code:'UPLOAD_RECEIPT_UNKNOWN'});
+      }
+      nodeId=current.nodeId;
+      wasReused=current.shared;
+      pendingBytes=Math.max(0,pendingBytes-file.bytes);
+     }
+     ids[index]=nodeId;
+     if(wasReused)reused++;
+     summary[index]={...facts,...measurements,reused:wasReused,pendingBytes:wasReused?0:file.bytes};
+     completed++;
+     reportUpload();
     });
+    if(new Set(ids).size!==ids.length)throw Error('LibTV 参考节点发生重复，未提交生成');
     report({stage:'creating'});
+    const label='行舟影视-'+input.kind+'-'+(input.id||crypto.randomUUID());
     const args=['node','create',label,'-p',projectId,'-t',input.kind,'--prompt',params.prompt];
     for(const [key,value] of Object.entries(params))if(key!=='prompt')args.push('-s',key+'='+(typeof value==='object'?JSON.stringify(value):String(value)));
-    for(const key of ids)args.push('--left',key);
-    const created=await command(id,args,{signal}),nodeId=created.nodeKey||created.newNodeKey;
-    if(typeof nodeId!=='string'||!nodeId)throw Error('LibTV 节点创建未确认，未提交生成');
+    for(const [index,key] of ids.entries()){
+     args.push('--left',key);
+     referenceCache.markAttached(references[index].material,key);
+    }
+    creating=true;
+    const creation={...pinned(scope,info),libtvProjectId:projectId,libtvNodeLabel:label,libtvCanvasUrl:taskUrl({libtvProjectId:projectId})};
+    input.onNodeCreating?.(creation);
+    let created,nodeId;
+    try{
+     created=await command(id,args,{signal});nodeId=responseNodeId(created);
+     if(!nodeId)throw Error('LibTV 返回格式暂无法识别');
+    }catch(error){
+     throw Object.assign(Error('LibTV 节点创建结果未确认，未提交生成。请核对原画布'),{
+      beforeSubmission:true,libtvCreatePending:creation,
+     });
+    }
     const task={...pinned(scope,info),libtvProjectId:projectId,libtvProjectName:project.name,libtvNodeId:nodeId,
      libtvCanvasUrl:taskUrl({libtvProjectId:projectId}),libtvInitialUrls:libtvResultURLs(created,nodeId),jobId:nodeId};
     input.onNodeCreated?.(task);
     const baseline=await command(id,['node',nodeId,'-p',projectId],{signal});
     return {...task,libtvInitialUrls:libtvResultURLs(baseline,nodeId)};
    }catch(error){
-    if(deadline.aborted&&!active.aborted)throw Object.assign(Error('LibTV 准备超时，未提交生成。请检查网络和参考素材后重试'),{beforeSubmission:true});
+    if(error?.uploadErrorCode)report({stage:'uploading',completed,total,reused,pendingBytes,errorCode:error.uploadErrorCode,elapsedMs:Math.max(0,now()-began)});
+    if(!creating&&(deadline?.signal.aborted||preflight.signal.aborted)&&!active.aborted)throw Object.assign(Error('LibTV 准备超时，未提交生成。请检查网络和参考素材后重试'),{beforeSubmission:true});
     if(signal.aborted&&!error?.beforeSubmission)throw Object.assign(stopped(),{beforeSubmission:true});
     throw error;
    }finally{
-    for(const file of temporary)await fs.promises.unlink(file).catch(()=>{});
+    preflight.dispose();deadline?.dispose();
+    uploadDiagnostics.recordSummary(summary);
+    for(const key of claims)reservedNodes.delete(key);
+    await Promise.allSettled([...files.values()].map(file=>file.dispose()));
     await fs.promises.rmdir(dir).catch(()=>{});
     scope.runs--;
     preparations.delete(finished.promise);finished.resolve();
@@ -944,6 +1060,7 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
    // independently once the child has released its credential lease.
    const connection=Promise.resolve().then(()=>oldTransport?.close?.()).catch(error=>credentialFailure(error));
    const phases=await Promise.allSettled([exiting,installation?.work.catch(()=>{}),...leases,...tests,...preparing,...pendingRuns.map(work=>work.catch(()=>{})),...auth.map(entry=>entry.work.catch(()=>{}))]);
+   await sharedUploads.drain();
    const results=await Promise.allSettled([
     ...[...sessions.values()].map(s=>Promise.resolve().then(()=>{if(!s.leases)seal(s);})),
    ]);

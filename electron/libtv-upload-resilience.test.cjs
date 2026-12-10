@@ -2,8 +2,10 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {once,EventEmitter}=require('node:events');
 const {setTimeout:delay}=require('node:timers/promises');
 const {createLibTVService,cliFailure}=require('./libtv-service.cjs');
+const {uploadAttemptBudget,UPLOAD_PREPARATION_MAX_MS}=require('./libtv-upload-scheduler.cjs');
+const {writeSyntheticPNG,writeSyntheticWAV,controlledUploadClock}=require('../scripts/fixtures/libtv-upload-test-media.cjs');
 
-function fixture(t,{onAccount,onProject,onUpload,onRun}={}){
+function fixture(t,{onAccount,onProject,onUpload,onRun,uploadClock,uploadRetryDelays=[20,40],reuseAcrossShots=false}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'xz-libtv-resilient-'));
  const owner=crypto.createHash('sha256').update('fixture').digest('hex').slice(0,32);
  const accountDir=path.join(root,'accounts',owner);
@@ -27,20 +29,20 @@ function fixture(t,{onAccount,onProject,onUpload,onRun}={}){
    await onProject?.();
    return {projectUuid:'fixture-canvas'};
   }
-  if(args[0]==='upload'){const [_,label]=args;uploads.push(label);await onUpload?.(label,signal,events);return {nodeKey:label};}
+  if(args[0]==='upload'){const [_,label]=args;uploads.push(label);events.emit('upload',label);await onUpload?.(label,signal,events);return {nodeKey:label};}
   if(args.includes('--run')){runs.push(args);return onRun?.()||{};}
   if(args[1]==='create'){nodes.push(args);return {newNodeKey:'generated-node'};}
-  return {nodeKey:'generated-node'};
+  return {projectUuid:'fixture-canvas',nodeKey:args[1]};
  };
- const service=createLibTVService({root,safeStorage,network,runCLI,ensureBinary:async()=>'/fixture'});
+ const service=createLibTVService({root,safeStorage,network,runCLI,uploadClock,uploadRetryDelays,reuseAcrossShots,ensureBinary:async()=>'/fixture'});
  t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
- const wav=path.join(root,'sample.wav');fs.writeFileSync(wav,Buffer.from('RIFF----WAVEfixture'));
  const references=[
-  ...Array.from({length:6},(_,i)=>({kind:'image',filePath:path.join(root,'image-'+i+'.png')})),
-  {kind:'audio',name:'角色甲',filePath:wav},{kind:'audio',name:'角色乙',filePath:wav},
+  ...Array.from({length:6},(_,i)=>({kind:'image',filePath:writeSyntheticPNG(path.join(root,'image-'+i+'.png'),i)})),
+  {kind:'audio',name:'角色甲',filePath:writeSyntheticWAV(path.join(root,'first.wav'),1)},
+  {kind:'audio',name:'角色乙',filePath:writeSyntheticWAV(path.join(root,'second.wav'),2)},
  ];
  return {service,reads,uploads,runs,nodes,invalidations,references,events,accountDir,
-  prepare:signal=>service.prepare('fixture',{libtvOwnerKey:owner,kind:'video',model:'sample',prompt:'@image1 @audio2',references,signal})};
+  prepare:(signal,options={})=>service.prepare('fixture',{libtvOwnerKey:owner,kind:'video',model:'sample',prompt:'@image1 @audio2',references,signal,...options})};
 }
 
 test('six image and two audio uploads recover individually from reset, bare fetch failure, and proxy 502; paid run stays single-shot',async t=>{
@@ -104,7 +106,7 @@ test('account verification and reference upload can cross a five-second network 
  }
  const read=outage('ETIMEDOUT'),upload=outage('TypeError: fetch failed');
  const checking=fixture(t,{onAccount:read.fail});
- const uploading=fixture(t,{onUpload(label){if(label==='参考-1')upload.fail();}});
+ const uploading=fixture(t,{uploadRetryDelays:[1500,4400],onUpload(label){if(label==='参考-1')upload.fail();}});
  await Promise.all([checking.prepare(),uploading.prepare()]);
  for(const outage of [read,upload]){
   const [first,second,third]=outage.attempts;
@@ -127,23 +129,50 @@ test('cancelling during account verification backoff prevents more reads or prep
  assert.equal(fs.existsSync(path.join(f.accountDir,'credentials.json')),false);
 });
 
-test('a deadline interrupts active reference upload and keeps preparation unsubmitted',async t=>{
- const timeout=AbortSignal.timeout;
- t.mock.method(AbortSignal,'timeout',milliseconds=>timeout(milliseconds===90_000?50:milliseconds));
- const f=fixture(t,{async onUpload(_label,signal){await delay(400,undefined,{signal});}});
- await assert.rejects(f.prepare(),error=>error.beforeSubmission&&/@image[12].*上传参考素材.*ETIMEDOUT/.test(error.message));
- assert.equal(f.uploads.length,2);
+test('an attempt deadline interrupts a real reference command and all three attempts leave the paid command untouched',async t=>{
+ const clock=controlledUploadClock(),timeouts=[Promise.withResolvers(),Promise.withResolvers(),Promise.withResolvers()];
+ let seen=0;
+ const f=fixture(t,{uploadClock:clock,uploadRetryDelays:[3_000,10_000],async onUpload(_label,signal){
+  const item=timeouts[seen++];
+  try{await delay(15_000,undefined,{signal});}finally{item.resolve();}
+ }});
+ const image=f.references[0],attemptMs=uploadAttemptBudget(fs.statSync(image.filePath).size);
+ const started=once(f.events,'upload');
+ const failure=assert.rejects(f.prepare(undefined,{references:[image],prompt:'@image1'}),error=>error.beforeSubmission&&/@image1.*ETIMEDOUT/.test(error.message));
+ await started;
+ for(const [index,backoff] of [3_000,10_000,0].entries()){
+  const next=backoff&&once(f.events,'upload');
+  await clock.advance(attemptMs);
+  await timeouts[index].promise;
+  if(backoff){await clock.advance(backoff);await next;}
+ }
+ await failure;
+ assert.equal(f.uploads.length,3);
  assert.deepEqual([f.nodes.length,f.runs.length],[0,0]);
  assert.equal(fs.existsSync(path.join(f.accountDir,'credentials.json')),false);
 });
 
 test('the preparation deadline stops a stalled preflight without touching the paid command',async t=>{
- const timeout=AbortSignal.timeout;
- t.mock.method(AbortSignal,'timeout',milliseconds=>timeout(milliseconds===240_000?50:milliseconds));
- const f=fixture(t,{async onAccount(signal){await delay(400,undefined,{signal});}});
- await assert.rejects(f.prepare(),error=>error.beforeSubmission&&/准备超时.*未提交生成/.test(error.message));
+ const clock=controlledUploadClock(),entered=Promise.withResolvers();
+ const f=fixture(t,{uploadClock:clock,async onAccount(signal){entered.resolve();await delay(15_000,undefined,{signal});}});
+ const failure=assert.rejects(f.prepare(),error=>error.beforeSubmission&&/准备超时.*未提交生成/.test(error.message));
+ await entered.promise;
+ await clock.advance(UPLOAD_PREPARATION_MAX_MS);
+ await failure;
  assert.equal(f.reads.length,1);
  assert.deepEqual([f.uploads.length,f.nodes.length,f.runs.length],[0,0,0]);
+});
+
+test('a verified option reuses identical WAV bytes across shots while retaining two independent generated nodes',async t=>{
+ const f=fixture(t,{reuseAcrossShots:true});
+ const original=f.references[6],same={...original,name:'相同采样异名'};
+ await f.prepare(undefined,{id:'audio-first',references:[original],prompt:'@audio1'});
+ await f.prepare(undefined,{id:'audio-second',references:[same],prompt:'@audio1'});
+ assert.deepEqual(f.uploads,['参考-1']);
+ assert.equal(f.nodes.length,2);
+ assert.notEqual(f.nodes[0][2],f.nodes[1][2]);
+ assert.deepEqual(f.nodes.map(args=>args[args.indexOf('--left')+1]),['参考-1','参考-1']);
+ assert.equal(f.runs.length,0);
 });
 
 test('cancelling while another preparation is creating the canvas does not wait for that request',async t=>{

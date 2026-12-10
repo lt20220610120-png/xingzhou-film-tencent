@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('xingzhou',{
  onWinAiState:callback=>{const handler=(_event,value)=>callback(value);ipcRenderer.on('win-ai-state',handler);return()=>ipcRenderer.removeListener('win-ai-state',handler);},
  museLocalConnect:()=>ipcRenderer.invoke('muse-local-connect'),
  libtvNetworkSettings:()=>libtvInvoke('libtv-network-settings'),libtvSaveNetworkSettings:p=>libtvInvoke('libtv-save-network-settings',p),libtvTestConnection:p=>libtvInvoke('libtv-test-connection',p),libtvCancelConnectionTest:()=>libtvInvoke('libtv-cancel-connection-test'),
+ libtvReferenceUploadPreferences:()=>libtvInvoke('libtv-reference-upload-preferences'),libtvSaveReferenceUploadPreferences:p=>libtvInvoke('libtv-save-reference-upload-preferences',p),
+ libtvCaptureReferenceUpload:p=>libtvInvoke('libtv-capture-reference-upload',p),
  libtvPin:p=>libtvInvoke('libtv-pin',p),libtvSlotAction:p=>libtvInvoke('libtv-slot-action',p),
  libtvProjects:p=>libtvInvoke('libtv-projects',p),libtvCreateProject:p=>libtvInvoke('libtv-create-project',p),libtvUseProject:p=>libtvInvoke('libtv-use-project',p),libtvStatus:p=>libtvInvoke('libtv-status',p),libtvLogin:p=>libtvInvoke('libtv-login',p),libtvLogout:p=>libtvInvoke('libtv-logout',p),libtvModels:p=>libtvInvoke('libtv-models',p),libtvModelSchema:p=>libtvInvoke('libtv-model-schema',p),libtvAccounts:p=>libtvInvoke('libtv-accounts',p),libtvUseAccount:p=>libtvInvoke('libtv-use-account',p),libtvCancelLogin:p=>libtvInvoke('libtv-cancel-login',p),
  libtvCancelGeneration:p=>libtvInvoke('libtv-cancel-generation',p),

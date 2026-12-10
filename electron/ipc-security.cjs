@@ -86,7 +86,7 @@ function createSecureIpc({ ipcMain,getWindow,entryFile,isDev,getAccessService,ge
     invalidate,
     close(){closing=true;cancelActive();},
     hasActiveOnlineWork:()=>onlineWork>0,
-    handle(channel,handler){
+    handle(channel,handler,{capture}={}){
       // Every bridge handler gets provenance validation, including local saves and login.
       ipcMain.handle(channel,async(event,...args)=>{
         assertSender(event,getWindow(),{entryFile,isDev});validatePayload(channel,args[0]);
@@ -98,6 +98,7 @@ function createSecureIpc({ ipcMain,getWindow,entryFile,isDev,getAccessService,ge
         if(online&&isStorageLocked())throw new Error('资料目录正在迁移，请完成后再生成');
         if(online)onlineWork++;
         try {
+          capture?.(event,args[0]);
           const license=getLicenseClient();if(license?.needsLicense(channel))await license.requireActive();
           if(onlineChannels.has(channel)) {
             if(transitions)throw new Error('账号正在切换，请稍后使用联网生成');

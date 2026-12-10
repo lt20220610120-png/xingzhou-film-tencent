@@ -1,6 +1,8 @@
 import {useWorkspacePolling} from './useWorkspacePolling.js';
 import {useWorkspaceActive} from '../components/WorkspacePresence.jsx';
 import LibTVProjectControl from './LibTVProjectControl.jsx';
+import HoverInfo from './HoverInfo.jsx';
+import {Info} from 'lucide-react';
 import React,{useEffect,useRef,useState} from 'react';
 import {saveLibTVProfiles} from '../../core/libtv.js';
 import {libTVNetworkReport,libTVNetworkReportLine} from './libtvNetworkDiagnostics.js';
@@ -24,6 +26,8 @@ function LibTVNetworkSettings({api,scope,disabled,onTestingChange,onAccountCheck
  const [saved,setSaved]=useState(null),[mode,setMode]=useState('system'),[proxy,setProxy]=useState('');
  const [saving,setSaving]=useState(false),[testing,setTesting]=useState(false),[report,setReport]=useState(null);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [alwaysOriginal,setAlwaysOriginal]=useState(null),[savingOriginal,setSavingOriginal]=useState(false);
+ const uploadSupported=typeof api.libtvReferenceUploadPreferences==='function'&&typeof api.libtvSaveReferenceUploadPreferences==='function';
  const alive=useRef(true),pending=useRef(null);
  const active=useWorkspaceActive();
  const supported=typeof api.libtvNetworkSettings==='function';
@@ -42,8 +46,11 @@ function LibTVNetworkSettings({api,scope,disabled,onTestingChange,onAccountCheck
    if(!current)return;
    setSaved(value);setMode(value.mode);setProxy(value.proxyUrl||'');
   }).catch(()=>{if(current)setError('读取本机网络设置失败。');});
+  if(uploadSupported)api.libtvReferenceUploadPreferences().then(value=>{
+   if(current)setAlwaysOriginal(value.alwaysOriginal);
+  }).catch(()=>{if(current)setError('读取本机原图设置失败。');});
   return()=>{current=false;alive.current=false;void cancel();};
- },[api,supported]);
+ },[api,supported,uploadSupported]);
  useEffect(()=>{if(!active)void cancel();},[active]);
 
  const save=async(nextMode)=>{
@@ -58,6 +65,14 @@ function LibTVNetworkSettings({api,scope,disabled,onTestingChange,onAccountCheck
    if(alive.current){setSaved(value);setMode(value.mode);setProxy(value.proxyUrl||'');setNotice('已应用本机网络设置。');onAccountCheck('unchecked');}
   }catch{if(alive.current){if(nextMode!=='custom')setMode(saved.mode);setError('应用网络设置失败，请检查配置或等待当前任务结束。');}}
   finally{if(alive.current)setSaving(false);}
+ };
+ const saveOriginal=async next=>{
+  setError('');setSavingOriginal(true);
+  try{
+   const value=await api.libtvSaveReferenceUploadPreferences({alwaysOriginal:next});
+   if(alive.current)setAlwaysOriginal(value.alwaysOriginal);
+  }catch{if(alive.current)setError('保存本机原图设置失败。');}
+  finally{if(alive.current)setSavingOriginal(false);}
  };
  const startTest=async()=>{
   if(pending.current)return;
@@ -97,6 +112,10 @@ function LibTVNetworkSettings({api,scope,disabled,onTestingChange,onAccountCheck
      setProxy(event.target.value);setError('');setNotice('');setReport(null);
     }}/></label>}
   </div>
+  {uploadSupported&&<div className="libtv-upload-preference">
+   <label><input type="checkbox" role="switch" checked={alwaysOriginal===true} disabled={locked||savingOriginal||alwaysOriginal===null} onChange={event=>void saveOriginal(event.target.checked)}/>始终上传原图</label>
+   <HoverInfo label="原图上传说明" content="关闭时为符合条件的大图生成保留原尺寸的高保真临时副本。"><Info size={16}/></HoverInfo>
+  </div>}
   <div className="libtv-connection-actions">
    {mode==='custom'&&<button type="button" className="secondary" disabled={locked||!edited||!proxy.trim()} onClick={()=>void save('custom')}>{saving?'应用中…':'应用代理'}</button>}
    <button type="button" className="secondary" title="连接测试不消耗积分" disabled={locked||edited} onClick={()=>void startTest()}>{testing?'正在测试…':'连接测试'}</button>

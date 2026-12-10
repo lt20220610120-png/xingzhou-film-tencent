@@ -14,6 +14,7 @@ module.exports=async root=>{
   const {readProjectAudio}=require('./project-audio-read.cjs');
   const {createLocalMediaHandler}=require('./local-media.cjs');
   const {uploadToBucket}=require('./collab-service.cjs');
+  const {createCosUploadSafety}=require('./cos-upload.cjs');
   const width=1600,height=1200,bitmap=Buffer.alloc(width*height*4);
   let random=17;
   for(let i=0;i<bitmap.length;i+=4) {
@@ -69,7 +70,7 @@ module.exports=async root=>{
     const cache=createCosImageCache({directory:path.join(root,'cos-cache')});
     await uploadToBucket('smoke',source,'image','fixture', (url,data)=>cache.seed(url,'smoke',data), {
       requestSignature:async()=>({url:cos+projectPath,objectKey:projectPath.slice(1),contentType:'image/png',authorization:'fixture'}),
-      putObject:local,
+      putObject:local,uploadSafety:createCosUploadSafety({directory:path.join(root,'cos-upload-smoke'),accountForToken:token=>token==='fixture'?'smoke':undefined}),
     });
     const raw=sign(projectPath);
     const readOrigin=async url=>{
