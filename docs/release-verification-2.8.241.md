@@ -19,3 +19,14 @@
 
 - 2.8.239 的分镜 LibTV 账号四处应用和隐私隔离、资产及美术默认联动重新通过。
 - 2.8.240 的 25 集导航、迟到数据恢复、真实浏览器配额淘汰和内存兜底重新通过。
+
+## 正式安装包与公开升级
+
+- 桌面源码提交 0cb64a7。Node 3,575 项零跳过，其中 WorkBuddy Windows 进程清理套件 21 项单独执行，其余 3,554 项一并执行。Python 25 项、Vite 生产构建和 1280 / 1600 / 1920 px 隔离桌面通过。
+- 从最终 NSIS 产物提取运行应用，405 个模块、1,038 处相对引用全部通过。包内分镜单条和批量预检及 COS 模拟传输通过，付费请求 0。
+- 公开前候选验证和公开后线上验证均从 2.8.240 的正式更新器开始，经一次模拟断线和一次 HTTP 206 续传，完成签名、整包哈希及隔离安装交接。官网和 GitHub 两个渠道的签名清单逐字节一致。
+- 安装包 95,300,920 字节，SHA-256 为 7cf285bb963045cb3e3127635b73131286fc10af99b127708bbde9bb872bddcd。GitHub Release 476305435。
+
+[Node 与 Python 日志](../output/hotfix-241-full.log) · [正式打包日志](../output/hotfix-241-package.log) · [公开核验日志](../output/hotfix-241-public.log)
+
+[官网下载](https://xingzhoufilm.cn/api/updates/Xingzhou-Film-Tencent-Setup-2.8.241.exe) · [GitHub 下载](https://github.com/lt20220610120-png/xingzhou-film-updates/releases/download/v2.8.241/Xingzhou-Film-Tencent-Setup-2.8.241.exe) · [本机安装包](/D:/AI/Qwen3-TTS/xingzhou-release/release/2.8.241/Xingzhou-Film-Tencent-Setup-2.8.241.exe)
