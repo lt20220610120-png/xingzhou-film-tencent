@@ -73,7 +73,7 @@ function copyDependency(name, from) {
   if (fs.existsSync(path.join(runtime,'electron.exe'))) config.electronDist = runtime;
   await require('./package-voice-ffmpeg.cjs').stageVoiceFfmpeg(staging);
   config.extraResources = [...(config.extraResources || []), {from:'voice-ffmpeg',to:'runtime/ffmpeg'}];
-  const stagePkg = {...pkg, xingzhouPrivateTrial:process.env.XINGZHOU_PRIVATE_TRIAL==='1', scripts:{}, dependencies:Object.fromEntries(desktopDependencies.map(name=>[name,installed.get(name)])), devDependencies:{}, build:config};
+  const stagePkg = {...pkg, xingzhouPrivateTrial:process.env.XINGZHOU_PRIVATE_TRIAL==='1', scripts:{}, dependencies:Object.fromEntries(desktopDependencies.map(name=>[name,installed.get(name)])), devDependencies:{}, build:{...config,extraResources:undefined}};
   fs.writeFileSync(path.join(staging,'package.json'),JSON.stringify(stagePkg,null,2));
   fs.writeFileSync(path.join(staging,'runtime-dependencies.json'),JSON.stringify(Object.fromEntries(installed),null,2));
   console.log(`Staging ${installed.size} physical runtime packages in ${staging}`);
