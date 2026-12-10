@@ -13,14 +13,27 @@ const INVITE_SELECT = 'select id,code,kind,role,max_uses,used_count,disabled fro
 const USE_INVITE = 'update invites set used_count=used_count+1 where id=$1 and not disabled and (max_uses is null or used_count<max_uses) returning id,used_count';
 const authError = (status,message) => Object.assign(new Error(message),{status});
 
-async function protectedObject(client, project, media) {
+async function protectedObject(client, project, media, retainObject = false) {
   if (publishedReferenceUses(project,media)) return true;
   const result = await client.query(
     "select 1 as ok from collab_assets a where a.project_id=$4 and (a.image_url=$1 or a.image_url=$2 or right(split_part(a.image_url,'?',1),length($1)+1)='/'||$1)" +
-    " union all select 1 from collab_media m where m.id<>$3 and m.object_path=$1" +
+    " union all select 1 from collab_media m where m.id<>$3 and m.object_path=$1 and not $5::boolean" +
     " union all select 1 from collab_messages m where m.project_id=$4 and (m.image_url=$1 or right(split_part(m.image_url,'?',1),length($1)+1)='/'||$1) limit 1",
-    [media.object_path,media.url||media.object_path,media.id,project.id]);
+    [media.object_path,media.url||media.object_path,media.id,project.id,retainObject]);
   return Boolean(result.rows[0]);
+}
+
+async function voiceMediaProtection(client, media) {
+  if (media.kind !== 'audio') return {};
+  if (/^分镜音频 \[voice:.+:[^:\r\n]+\]$/.test(media.note || '')) return {voiceRecord: true};
+  const {rows} = await client.query(`select
+    exists(select 1 from collab_voice_slots where project_id=$1 and
+      (slot->'tombstones' ? $2::text or slot->'candidates' @> jsonb_build_array(jsonb_build_object('mediaId',$2::text)))) as "voiceRecord",
+    (exists(select 1 from collab_voice_upload_grants where project_id=$1 and object_key=$3)
+      or exists(select 1 from collab_voice_slots where project_id=$1 and
+        (slot->'retainedObjectKeys' ? $3::text or slot->'candidates' @> jsonb_build_array(jsonb_build_object('objectKey',$3::text))))) as "retainObject"`,
+  [media.project_id, media.id, media.object_path]);
+  return rows[0] || {};
 }
 
 function createRepository(databaseUrl, deps = {}) {
@@ -29,6 +42,7 @@ function createRepository(databaseUrl, deps = {}) {
   const select = 'id, username, display_name, email, roles, active_role, is_admin, is_producer, banned, created_at, avatar_data, bio, profile_tags, password_hash';
   return {
     ...require('./local-project-share.cjs').createLocalShareRepository(pool),
+    ...require('./voice-slots-repository.cjs').voiceSlotsRepository(pool),
     ...require('./software-license-repository.cjs').extendLicenseRepository(pool),
     ...require('./win-ai-repository.cjs').extendWinAIRepository(pool),
     async pruneExpiredBusinessRecords(){
@@ -204,17 +218,22 @@ function createRepository(databaseUrl, deps = {}) {
         const media=(await client.query('select * from collab_media where project_id=$1 and id=$2 for update',[pid,id])).rows[0];
         if (!media || media.asset_id || !MEDIA_KINDS.includes(media.kind) || !validProjectObject(media.object_path,pid,[media.kind])
           || (media.user_id!==uid && project.owner_id!==uid)
-          || (/^参考素材\s/.test(media.note||'') && media.user_id!==uid)
-          || await protectedObject(client,project,media)) return null;
-        return (await client.query('delete from collab_media where project_id=$1 and id=$2 returning *',[pid,id])).rows[0]||null;
+          || (/^参考素材\s/.test(media.note||'') && media.user_id!==uid)) return null;
+        const protection=await voiceMediaProtection(client,media);
+        if(protection.voiceRecord||await protectedObject(client,project,media,protection.retainObject))return null;
+        const removed=(await client.query('delete from collab_media where project_id=$1 and id=$2 returning *',[pid,id])).rows[0];
+        return removed ? {...removed, ...protection} : null;
       });
     },
     async deleteReferenceUpload(pid,id,uid) { return transaction(async client=>{
       const project=await lockWritableMediaProject(client,pid,uid,REFERENCE_ROLES,true);
       if(!project)return null;
       const media=(await client.query('select * from collab_media where project_id=$1 and id=$2 for update',[pid,id])).rows[0];
-      if(!media||media.project_id!==pid||media.user_id!==uid||media.asset_id||!/^参考素材\s/.test(media.note||'')||!['image','audio','video'].includes(media.kind)||!validReferenceObject(media)||await protectedObject(client,project,media))return null;
-      return (await client.query('delete from collab_media where project_id=$1 and id=$2 and user_id=$3 returning *',[pid,id,uid])).rows[0]||null;
+      if(!media||media.project_id!==pid||media.user_id!==uid||media.asset_id||!/^参考素材\s/.test(media.note||'')||!['image','audio','video'].includes(media.kind)||!validReferenceObject(media))return null;
+      const protection=await voiceMediaProtection(client,media);
+      if(protection.voiceRecord||await protectedObject(client,project,media,protection.retainObject))return null;
+      const removed=(await client.query('delete from collab_media where project_id=$1 and id=$2 and user_id=$3 returning *',[pid,id,uid])).rows[0];
+      return removed ? {...removed, ...protection} : null;
     }); },
     ...extendRepository(pool),
     async close() { await pool.end(); },

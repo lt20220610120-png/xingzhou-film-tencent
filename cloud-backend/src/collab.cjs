@@ -129,7 +129,10 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
   if (localShareMethod) {
     if (typeof repo[localShareMethod] !== 'function') return STATE_UNAVAILABLE;
     try {
-      const result = await repo[localShareMethod](payload, user);
+      const verifyVoiceObject=signer&&localShareMethod==='shareLocalProject'
+        ? (objectKey,mime)=>require('./voice-object-verification.cjs').readVoiceObject(signer.signDownload({objectKey,ttlSeconds:90}).url,mime)
+        : undefined;
+      const result = await repo[localShareMethod](payload, user, {verifyVoiceObject});
       if(result.member)result.member=memberView(result.member,user.id);
       if (result.project) result.project = present(result.project, 'producer');
       if (result.completed){
@@ -255,7 +258,10 @@ async function handleAction(action, payload, user, repo, signer = null, imagePre
     for (const k of keys) if (k in updates) allowed[k] = updates[k];
     try {
       if('image_composition' in allowed)validateImageComposition(allowed.image_composition);
-      const protocol=payload.storyboardDurationProtocol===undefined?[]:[{storyboardDurationProtocol:payload.storyboardDurationProtocol}];
+      const protocol=payload.storyboardDurationProtocol===undefined&&payload.storyboardVoiceProtocol===undefined?[]:[{
+        ...(payload.storyboardDurationProtocol!==undefined?{storyboardDurationProtocol:payload.storyboardDurationProtocol}:{}),
+        ...(payload.storyboardVoiceProtocol!==undefined?{storyboardVoiceProtocol:payload.storyboardVoiceProtocol}:{}),
+      }];
       const saved = guard(scope === 'director-sync' && repo.syncDirectorSnapshot ? await repo.syncDirectorSnapshot(projectId,allowed,user.id,...protocol) : await repo.updateProjectFields(projectId, allowed,user.id,scope,...protocol));
       return saved ? ok(await attachRole(saved, user, repo)) : DENY;
     } catch (error) {if (error.status) return actionError(error); throw error;}

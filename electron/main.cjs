@@ -397,6 +397,11 @@ ipcMain.handle('art-review-load-local',async(_,p)=>{
  try {
   const project=await collabService.getProject({projectId:p.projectId});
   local=(await import('../core/sharedReviewLedger.js')).mergeSharedReviewLedger(local,project);
+  if(project.storageMode==='cloud'&&!p.includeStorageScope){
+    const {applyCloudVoiceProfiles}=await import('../core/cloudVoiceProfiles.js');
+    return result(applyCloudVoiceProfiles(local,await collabService.listVoiceSlots({projectId:p.projectId}),p.projectId));
+  }
+  if(project.storageMode==='cloud'&&p.includeStorageScope)return result(local);
   const shared=project.analysis_progress?._sharedVoiceProfiles;
   if(!shared||typeof shared!=='object')return result(local);
   const media=await collabService.listMedia({projectId:p.projectId});
@@ -539,6 +544,11 @@ function createProjectCollab() {
         if (account && account===imageCacheAccount() && cache===currentMediaCache()) return cache.seed(url,account,result);
       },options);
     },
+    async validateVoiceAudio(file,{signal}) {
+      const filePath=await verifiedDataFile(file,mediaDir());
+      const {validateProjectVoiceAudio}=require('./project-voice-audio.cjs');
+      return {...await validateProjectVoiceAudio(filePath,{resources:app.isPackaged?process.resourcesPath:undefined,signal}),filePath};
+    },
     async verifyStoryboardAudio(file,{projectId,reference}) {
       if (!/\.(?:wav|mp3|m4a|aac|ogg|flac|mp4)$/i.test(file)) return null;
       const account = readCloudSession()?.account;
@@ -564,6 +574,14 @@ function createProjectCollab() {
     cloud, getSession:readCloudSession, getDirectory:getDataDir, isStorageLocked:()=>directoryMigration,
     projectBusy:id=>storyboardBatchHost?.hasActive() || jobs().list({includeArchived:true}).some(row=>row.projectId===id&&['preparing','submitting','submitted','downloading','running'].includes(row.status)),
     adoptedVoices:(scope,id)=>adoptedLocalVoices(scope.account,id),
+    voiceProfilesForShare(scope,id){
+      const profiles=artReviewStore().load({projectId:id,accountId:scope.account.id})?.voiceProfiles||{};
+      const media=sample=>sample&&{id:sample.id,filePath:sample.filePath,mediaId:sample.mediaId,kind:'audio',projectId:id,filename:sample.filename,sourceResultId:sample.sourceResultId};
+      return Object.fromEntries(Object.entries(profiles).map(([key,row])=>[key,{
+        manual:row.manual,association:row.association,confirmed:media(row.confirmed),candidates:(row.candidates||[]).map(media),
+        deletedCandidates:row.deletedVoiceSources,
+      }]));
+    },
     activeMediaReference(projectId,row){
       if(currentStoryboardBatch().usesMedia(row,projectId))return true;
       const {matchesMediaReference}=require('./reference-upload-guard.cjs');
@@ -584,11 +602,18 @@ function createProjectCollab() {
       async upload(id,file,kind,uploadContext) {
         if (readCloudSession()?.token !== scope.token) throw Error('账号已切换');
         const source = await verifiedDataFile(file,scope.root);
-        return require('./collab-service.cjs').uploadToBucket(id,source,kind,scope.token,null,uploadContext);
+        let context=uploadContext;
+        if(uploadContext?.validateProjectVoice){
+          const validatedAudio=await require('./project-voice-audio.cjs').validateProjectVoiceAudio(source,{resources:app.isPackaged?process.resourcesPath:undefined});
+          context={...uploadContext,validatedAudio,filename:path.basename(uploadContext.filename,path.extname(uploadContext.filename))+validatedAudio.extension};
+        }
+        if(readCloudSession()?.token!==scope.token)throw Error('账号已切换');
+        return require('./collab-service.cjs').uploadToBucket(id,source,kind,scope.token,null,context);
       },
       async resolveLocalReference(row,id) {
         if (readCloudSession()?.token !== scope.token || !row.filePath) return null;
-        const known = Object.values(adoptedLocalVoices(scope.account,id)).some(value=>value.confirmed.filePath===row.filePath)
+        const sourceProfiles=artReviewStore().load({projectId:id,accountId:scope.account.id})?.voiceProfiles||{};
+        const known = Object.values(sourceProfiles).some(value=>value.confirmed?.filePath===row.filePath||value.candidates?.some(sample=>sample.filePath===row.filePath))
           || jobs().list({includeArchived:true}).some(job=>job.projectId===id&&job.filePath===row.filePath&&(!job.referenceAccountId||job.referenceAccountId===scope.account.id));
         if (!known) return null;
         try { return await verifiedDataFile(row.filePath,scope.directory); } catch { return null; }
@@ -698,6 +723,31 @@ function registerLocalMediaProtocol() {
   });
   protocol.handle('xzmedia',async request=>{
     const url=new URL(request.url);
+    if(url.hostname==='project-voice'){
+      const [projectId,mediaId,...overflow]=url.pathname.slice(1).split('/');
+      const token=readCloudSession()?.token;
+      const account=imageCacheAccount();
+      if(!account||!token||overflow.length||![projectId,mediaId].every(value=>/^[\da-f-]{36}$/i.test(value||''))||!['GET','HEAD'].includes(request.method))return new Response(null,{status:404});
+      try{
+        const signed=await collabService.resolveVoiceAudio({projectId,mediaId});
+        const current=()=>account===imageCacheAccount()&&token===readCloudSession()?.token?account:null;
+        if(!current()||!/^audio\//.test(signed.mime))return new Response(null,{status:403});
+        const supported=cacheIdentity(signed.url,account);
+        if(!supported){
+          const mediaUrl=new URL(signed.url);
+          if(signed.mime!=='audio/mp4'||mediaUrl.origin!=='https://xingzhou-media-test-1469762028.cos.ap-guangzhou.myqcloud.com'||
+           !mediaUrl.pathname.startsWith('/projects/'+projectId+'/audio/')||!mediaUrl.pathname.endsWith('.mp4')||!mediaUrl.searchParams.has('q-signature'))return new Response(null,{status:403});
+          return require('./project-audio-read.cjs').readProjectAudio(request,signed.url,account,{
+            readScope:current,cache:{peek:async()=>null,read:async()=>null},local,fetchFn:(address,options)=>net.fetch(address,options),
+            onDirect:bytes=>recordMediaTraffic('direct',bytes),
+          });
+        }
+        return require('./project-audio-read.cjs').readProjectAudio(request,signed.url,account,{
+          readScope:current,cache:currentMediaCache(),relay:smallMediaRead,local,fetchFn:(address,options)=>net.fetch(address,options),
+          onDirect:bytes=>recordMediaTraffic('direct',bytes),
+        });
+      }catch(error){return new Response(null,{status:[401,403,404].includes(error.status)?error.status:503});}
+    }
     if(url.hostname!=='project-audio') return local(request);
     const id=url.pathname.slice(1), account=imageCacheAccount();
     if(!account || !/^[\w-]{1,100}$/.test(id) || !['GET','HEAD'].includes(request.method)) return new Response(null,{status:404});
@@ -713,9 +763,27 @@ function registerLocalMediaProtocol() {
 }
 const renewImageReferences = async payload => verifiedGenerationFiles(await require('./generation-reference-recovery.cjs').renewImageReferences(payload,collabService),getDataDir());
 ipcMain.handle('collab-export-images',async(_,{folderName='美术图片',images=[],archive=true,filename='图片',layout='flat'})=>{
+ const privateVoices=images.filter(row=>row.kind==='audio'&&row.projectVoiceMedia);
+ const signedVoices=new Map();
+ let guardVoice=async()=>{};
+ const voiceId=row=>JSON.stringify([row.projectId,row.mediaId||row.id]);
+ if(privateVoices.length){
+   const stableAccount=imageCacheAccount(),stableToken=readCloudSession()?.token;
+   guardVoice=async projectId=>{
+     if(!stableAccount||!stableToken||stableAccount!==imageCacheAccount()||stableToken!==readCloudSession()?.token)throw Error('账号已切换，导出已停止');
+     await collabService.getProject({projectId,accessOnly:true});
+     if(stableAccount!==imageCacheAccount()||stableToken!==readCloudSession()?.token)throw Error('账号已切换，导出已停止');
+   };
+   for(const row of privateVoices){
+     const key=voiceId(row);
+     if(signedVoices.has(key))continue;
+     await guardVoice(row.projectId);
+     signedVoices.set(key,await collabService.resolveVoiceAudio({projectId:row.projectId,mediaId:row.mediaId||row.id}));
+   }
+ }
  const safe=s=>String(s||'图片').replace(/[\\/:*?"<>|]/g,'_').slice(0,100);
  const imageExt=image=>{const ext=path.extname(String(image?.filename||'')).toLowerCase();return ['.png','.jpg','.jpeg','.webp','.gif'].includes(ext)?ext:'.png'};
- const fetchImage=async image=>{if(image.kind==='audio'){if(image.filePath){const file=await fs.promises.realpath(image.filePath),root=await fs.promises.realpath(getDataDir()),relative=path.relative(root,file);if(!relative||relative.startsWith('..')||path.isAbsolute(relative)||!/^\.(wav|mp3|m4a|aac|ogg|flac)$/i.test(path.extname(file)))throw Error('音频文件不在资料目录');return fs.promises.readFile(file);}if(image.url)return (await readMediaBytes(image.url,{label:'音频下载'})).bytes;throw Error('音频文件不存在');}const resolved=((image.id&&image.id!=='legacy')||image.assetId) ? await collabService.resolveAssetImage({projectId:image.projectId,assetId:image.assetId,imageId:image.id}) : image;if(resolved?.filePath)return fs.promises.readFile(await verifiedDataFile(resolved.filePath,getDataDir()));if(!resolved?.url)throw new Error('图片地址为空');return (await readMediaBytes(resolved.url,{label:'图片下载'})).bytes};
+ const fetchImage=async image=>{if(image.kind==='audio'){if(image.projectVoiceMedia){await guardVoice(image.projectId);const voice=signedVoices.get(voiceId(image));if(!voice?.url)throw Error('本批样音无法读取');return (await readMediaBytes(voice.url,{label:'音频下载'})).bytes;}if(image.filePath){const file=await fs.promises.realpath(image.filePath),root=await fs.promises.realpath(getDataDir()),relative=path.relative(root,file);if(!relative||relative.startsWith('..')||path.isAbsolute(relative)||!/^\.(wav|mp3|m4a|aac|ogg|flac)$/i.test(path.extname(file)))throw Error('音频文件不在资料目录');return fs.promises.readFile(file);}if(image.url)return (await readMediaBytes(image.url,{label:'音频下载'})).bytes;throw Error('音频文件不存在');}const resolved=((image.id&&image.id!=='legacy')||image.assetId) ? await collabService.resolveAssetImage({projectId:image.projectId,assetId:image.assetId,imageId:image.id}) : image;if(resolved?.filePath)return fs.promises.readFile(await verifiedDataFile(resolved.filePath,getDataDir()));if(!resolved?.url)throw new Error('图片地址为空');return (await readMediaBytes(resolved.url,{label:'图片下载'})).bytes};
  const uniqueFile=target=>{if(!fs.existsSync(target))return target;const ext=path.extname(target);const base=target.slice(0,-ext.length);let index=2;while(fs.existsSync(`${base} (${index})${ext}`))index+=1;return `${base} (${index})${ext}`};
  if(!Array.isArray(images)||!images.length)throw new Error('没有可导出的图片');
  const first=images[0];
@@ -736,6 +804,16 @@ ipcMain.handle('collab-assign-task',(_,payload)=>collabService.assignTask(payloa
 ipcMain.handle('collab-update-task',(_,payload)=>collabService.updateTask(payload));
 ipcMain.handle('collab-delete-task',(_,payload)=>collabService.deleteTask(payload));
 ipcMain.handle('collab-list-media',(_,payload)=>collabService.listMedia(payload));
+ipcMain.handle('collab-list-voice-slots',(_,payload)=>collabService.listVoiceSlots({projectId:payload.projectId}));
+ipcMain.handle('collab-update-voice-slot',(_,payload)=>collabService.updateVoiceSlot(payload));
+ipcMain.handle('collab-voice-upload',(event,payload)=>collabService.uploadVoiceSample(payload,{signal:event.securitySignal}));
+ipcMain.handle('collab-validate-voice-audio',async(event,{projectId,filePath})=>{
+ const project=await collabService.getProject({projectId,accessOnly:true});
+ if(!project||project.locked||project.deleted_at||!['producer','artist','collaborator','artist_collaborator'].includes(project.myRole))throw Error('项目处于只读状态');
+ const source=await verifiedDataFile(filePath,mediaDir());
+ const {validateProjectVoiceAudio}=require('./project-voice-audio.cjs');
+ return validateProjectVoiceAudio(source,{resources:app.isPackaged?process.resourcesPath:undefined,signal:event.securitySignal});
+});
 ipcMain.handle('collab-generate-video',async(event,payload)=>{const filePath=payload.provider==='libtv'?(await libtvDirect({...payload,kind:'video',autoDownload:true},event.securitySignal,event.libtvAlwaysOriginal)).filePath:require('./fnko-client.cjs').isFnkoEndpoint(payload.endpoint)?await completedFnkoFile({...payload,kind:'video'},event.securitySignal):await generateVideo({...await renewImageReferences(payload),destDir:mediaDir(),signal:event.securitySignal,onStatus:s=>{if(!event.sender.isDestroyed())event.sender.send('media-task-status',{nodeId:payload.nodeId,status:s})}});event.securitySignal?.throwIfAborted();return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind:'video',filePath:await verifiedDataFile(filePath,mediaDir()),note:payload.note||''})},captureLibTVUploadPreferences);
 ipcMain.handle('collab-upload-media',async(_,payload)=>{const r=await dialog.showOpenDialog({title:'上传素材（图片/音频/视频）',properties:['openFile'],filters:[{name:'素材文件',extensions:['png','jpg','jpeg','webp','gif','mp3','wav','m4a','aac','ogg','flac','mp4','mov','webm']}]});if(r.canceled||!r.filePaths[0])return null;const ext=path.extname(r.filePaths[0]).toLowerCase();const kind=['.mp4','.mov','.webm'].includes(ext)?'video':(['.mp3','.wav','.m4a','.aac','.ogg','.flac'].includes(ext)?'audio':'image');return collabService.uploadMedia({projectId:payload.projectId,episode:payload.episode,scene:payload.scene,kind,filePath:r.filePaths[0],note:payload.note||''})});
 const {createVideoSharing,shareProjectVideos,projectVideoMutationGuard}=require('./video-sharing.cjs');
@@ -819,7 +897,7 @@ async function authorizeLibTVRestart(job,{signal,manual,directory}) {
   const project=await collabService.getProject({projectId:job.projectId});
   if(!project||project.locked||project.deleted_at||!['producer','collaborator','artist_collaborator'].includes(project.myRole))throw Error('项目已锁定或没有编辑权限');
  }
- let checkBatch;
+ await assertCurrentSubmissionVoices(job,currentStoryboardVoiceView);
  if(job.storyboardBatchRunId)checkBatch=await currentStoryboardBatch().assertRestart(job,{manual});
  guard();
  return ()=>{guard();checkBatch?.();};
@@ -832,7 +910,14 @@ function broadcastLibTVResult(job,dir){
  contents.send('libtv-result-changed',{id,projectId,assetId,shotId,storyboardBatchRunId,storyboardBatchItemId,kind,status,remoteStatus,libtvProgress,libtvIdleVerified,
   warning,error,filePath,libtvCanvasUrl,watermarkNotice,episode,provider:'libtv',referenceAccountId:job.referenceAccountId});
 }
-const generationManagers=createGenerationManagers({onLibTVUpdate:broadcastLibTVResult,libtvSessionSignal:()=>libtvSession.signal,beforeSubmit:()=>licenseClient.requireActive(),beforeLibTVRestart:authorizeLibTVRestart,beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
+const {resolveSubmissionVoiceSlots,assertCurrentSubmissionVoices}=require('./storyboard-voice-submission.cjs');
+async function currentStoryboardVoiceView(projectId){
+ if(!await collabService.isLocal(projectId))return collabService.listVoiceSlots({projectId});
+ const owner=readCloudSession()?.account?.id;
+ const {localVoiceSlotView}=await import('../core/projectVoiceSlots.js');
+ return localVoiceSlotView(artReviewStore().load({projectId,accountId:owner}));
+}
+const generationManagers=createGenerationManagers({onLibTVUpdate:broadcastLibTVResult,libtvSessionSignal:()=>libtvSession.signal,beforeSubmit:()=>licenseClient.requireActive(),beforeLibTVRestart:authorizeLibTVRestart,beforeDispatch:async input=>{input.signal?.throwIfAborted();await storyboardBatchHost?.assertDispatch(input);await assertCurrentSubmissionVoices(input,currentStoryboardVoiceView);},libtvService:getLibTV,likeService:getLike,prepareVideoReferences,referenceLifecycle:prepareVideoReferences.release,onHistoryIsolated:()=>appendStartupLog('已隔离无法读取的生成历史，原文件保留')});
 const jobs=()=>generationManagers(mediaDir());
 async function manageGenerationReferences(action,payload={}){
  const session=readCloudSession();if(!session?.token||!session.account?.id)throw Error('请先登录行舟账号');
@@ -903,6 +988,9 @@ async function submitGeneration(event,p,progress,snapshot=event.libtvAlwaysOrigi
    return durationPolicy;
   },
   validatePromptBinding:prepareLinkedGeneration,
+  resolveStoryboardVoices:value=>resolveSubmissionVoiceSlots(value,{
+    readView:currentStoryboardVoiceView,resolveMedia:payload=>collabService.resolveVoiceAudio(payload),
+  }),
   renewImageReferences,
   ensureLibTVAccount:async()=>{accountId??=await libtvAccountId(p.projectId);},
   verifyImportedImages:refs=>require('./imported-binding-media.cjs').verifiedImportedImages(refs,mediaDir()),
@@ -999,6 +1087,18 @@ ipcMain.handle('generation-import-episode-files',async(_,payload={})=>importEpis
 ipcMain.handle('generation-delete-book-media',async(_,payload={})=>deleteEpisodeMedia({destDir:mediaDir(),paths:payload.paths,retainedPaths:[...generationRetainedPaths(payload.retainedPaths),...generationRetainedPaths(jobs().list({includeArchived:true})),...currentStoryboardBatch().retainedPaths()]}));
 ipcMain.handle('media-export-file',async(event,input)=>{
  const dataDir=getDataDir(),owner=imageCacheAccount();
+ const voiceScope=input.projectVoiceMedia===true?{projectId:input.projectId,mediaId:input.mediaId||input.id}:null;
+ const voiceToken=voiceScope?readCloudSession()?.token:null;
+ const resolveExportVoice=async()=>{
+  if(!owner||owner!==imageCacheAccount()||!voiceToken||voiceToken!==readCloudSession()?.token)throw Error('账号已切换，导出已停止');
+  const voice=await collabService.resolveVoiceAudio(voiceScope);
+  if(owner!==imageCacheAccount()||voiceToken!==readCloudSession()?.token)throw Error('账号已切换，导出已停止');
+  return voice;
+ };
+ if(voiceScope){
+  const voice=await resolveExportVoice();
+  input={...input,filePath:undefined,url:voice.url,kind:'audio',filename:input.filename||voice.filename,formatHint:voice.filename};
+ }
  const libtv=input.libtvJobId?accountGenerationJobs().find(j=>j.id===input.libtvJobId):input.kind==='video'&&!input.filePath?ownedLibTVVideo(input.url):null;
  if(input.libtvJobId&&libtv?.provider!=='libtv')throw Error('原 LibTV 视频任务不属于当前账号');
  let notice;
@@ -1015,7 +1115,7 @@ ipcMain.handle('media-export-file',async(event,input)=>{
   if(isManagedStoryboardVideo(root,file)&&(!ownsManagedStoryboardVideo(root,file,owner)||owner!==imageCacheAccount()||dataDir!==getDataDir()))throw Error('视频不属于当前账号或资料目录');
  };
  await guardManagedExport();
- const exported=await exportMediaFile(input,{showSaveDialog:async options=>{const selected=await dialog.showSaveDialog(options);await guardManagedExport();return selected;},downloadToFile:require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
+ const exported=await exportMediaFile(input,{showSaveDialog:async options=>{const selected=await dialog.showSaveDialog(options);await guardManagedExport();return selected;},downloadToFile:voiceScope?async(_url,...args)=>require('./media-service.cjs').downloadToFile((await resolveExportVoice()).url,...args):require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
  return exported&&notice?{filePath:exported,watermarkNotice:notice}:exported;
 });
 
@@ -1063,7 +1163,7 @@ const projectEditing=require('./project-editing.cjs').createProjectEditing({
  readSkill:id=>fs.promises.readFile(path.join(__dirname,'editing-skills',id+'.md'),'utf8'),
  async saveShared(asset){
   return exportMediaFile({url:asset.url,kind:'video',filename:asset.filename},{showSaveDialog:options=>dialog.showSaveDialog(mainWindow,options),
-   downloadToFile:require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
+   downloadToFile:voiceScope?async(_url,...args)=>require('./media-service.cjs').downloadToFile((await resolveExportVoice()).url,...args):require('./media-service.cjs').downloadToFile,mediaDir,dataDir:getDataDir});
  },
  models:async()=>require('./editing-model-catalog.cjs').editingCatalog(await providerSettings()),
  async text({model,text,images,signal}){

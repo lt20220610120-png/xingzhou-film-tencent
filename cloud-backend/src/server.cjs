@@ -200,6 +200,7 @@ function createServer(env = process.env, deps = {}) {
           if (action === 'media-read-small') {
             return send({status:200,body:smallMediaRelay ? await smallMediaRelay(payload,user,repository) : {route:'disabled'}});
           }
+          if (action.startsWith('voice-slot')) return send(await require('./voice-slots-repository.cjs').handleVoiceAction(action,payload,user,repository,cosSigner,{readOnly:license?.allowed===false}));
           if (action.startsWith('media-')) return send(await handleMediaAction(action, payload, user, repository, cosSigner));
           return send(await handleAction(action, payload, user, repository, cosSigner, imagePreview,{readOnly:license?.allowed===false}));
         } catch (error) {

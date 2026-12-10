@@ -6,6 +6,7 @@ const { validateImageComposition } = require('./image-composition.cjs');
 const { sourceProtection } = require('./cloud-recycle.cjs');
 const { isPendingLocalShare } = require('./project-media-policy.cjs');
 const { assertDurationSnapshotWrite, assertBindingDurationWrite } = require('./storyboard-duration-compatibility.cjs');
+const { preserveStoryboardVoiceSlots } = require('./storyboard-voice-compatibility.cjs');
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const ROLES = new Set(['producer', 'artist', 'collaborator', 'artist_collaborator']);
@@ -429,7 +430,7 @@ function createLocalShareRepository(pool) {
       });
     },
 
-    async shareLocalProject(payload, user) {
+    async shareLocalProject(payload, user,{verifyVoiceObject}={}) {
       const projectId = id(payload.projectId, '项目');
       const requestId = id(payload.requestId, '邀请请求');
       const expected = readRevision(payload.revision);
@@ -449,6 +450,7 @@ function createLocalShareRepository(pool) {
 
         const next = validateSnapshot(payload, projectId);
         assertDurationSnapshotWrite(project.episodes,next.project.episodes,payload);
+        next.project.episodes = preserveStoryboardVoiceSlots(project.episodes,next.project.episodes,payload);
         const binding=project.analysis_progress?._sharedPromptBinding;
         assertBindingDurationWrite(binding,(next.project.analysis_progress??project.analysis_progress)?._sharedPromptBinding,payload);
         let directorId = project.director_project_id || '';
@@ -463,6 +465,10 @@ function createLocalShareRepository(pool) {
           + '\n[LOCAL_SHARE_RECEIPT:' + requestId + ':' + target.id + ':' + invited.role + ']';
 
         await saveSnapshot(client, projectId, current, next, user);
+        if(pending && payload.storyboardVoiceProtocol===1 && next.project.analysis_progress?._sharedVoiceProfiles){
+          await require('./voice-slots-repository.cjs').seedFirstShareVoiceSlots(client,projectId,next.project.analysis_progress._sharedVoiceProfiles,next.media,verifyVoiceObject);
+          delete next.project.analysis_progress._sharedVoiceProfiles;
+        }
         const { rows } = await client.query(
           `update collab_projects set name=$2,style=$3,genre=$4,script=$5,episodes=$6,analysis_output=$7,
             analysis_progress=$8,image_composition=$9,director_project_id=$10,updated_at=now() where id=$1 returning ${receiptFields}`,

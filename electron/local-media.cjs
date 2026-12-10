@@ -54,7 +54,7 @@ function createLocalMediaHandler(getDataDir,allowFile=()=>true){
   }catch(error){return new Response(null,{status:['ENOENT','ENOTDIR'].includes(error.code)?404:500});}
  };
 }
-async function audioExportExtension(file) {
+async function audioExportExtension(file,formatHint) {
  const handle=await fs.promises.open(file,'r');
  try {
   const header=Buffer.alloc(12);
@@ -63,7 +63,7 @@ async function audioExportExtension(file) {
   if((signature==='RIFF'||signature==='RF64')&&header.toString('ascii',8,12)==='WAVE')return '.wav';
   if(signature==='fLaC')return '.flac';
   if(signature==='OggS')return '.ogg';
-  if(header.toString('ascii',4,8)==='ftyp')return '.m4a';
+  if(header.toString('ascii',4,8)==='ftyp')return /\.mp4$/i.test(formatHint||file)?'.mp4':'.m4a';
   if(header.toString('ascii',0,3)==='ID3')return '.mp3';
   if(header[0]===0xff&&(header[1]&0xf6)===0xf0)return '.aac';
   if(header[0]===0xff&&(header[1]&0xe0)===0xe0&&(header[1]&0x06)!==0)return '.mp3';
@@ -85,7 +85,7 @@ async function exportMediaFile({filePath,url,kind,filename,formatHint},{showSave
  }
  if(!filePath||!fs.existsSync(filePath)||!fs.statSync(filePath).isFile())throw new Error('素材文件不存在');
  const sourceExt=path.extname(filePath).toLowerCase();
- const ext=kind==='audio'?await audioExportExtension(filePath):types[sourceExt]?sourceExt:kind==='image'?'.png':'.mp4';
+ const ext=kind==='audio'?await audioExportExtension(filePath,formatHint):types[sourceExt]?sourceExt:kind==='image'?'.png':'.mp4';
  const withExtension=name=>{
   const current=path.extname(name).toLowerCase();
   return current===ext?name:(types[current]?name.slice(0,-current.length):name)+ext;

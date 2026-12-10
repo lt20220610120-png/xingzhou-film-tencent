@@ -1,7 +1,7 @@
 const { pathToFileURL } = require('node:url');
 const identityChanges = new Set(['auth-login', 'auth-register', 'auth-logout', 'auth-recover']);
 const onlineChannels = new Set(['ai-chat', 'test-ai-connection', 'discover-models', 'generation-submit', 'generation-refresh', 'media-generate-image', 'media-generate-video', 'media-retry-image-download', 'collab-generate-asset-image', 'collab-generate-video']);
-onlineChannels.add('audio-generate');
+for(const channel of ['audio-generate','collab-voice-upload','collab-update-voice-slot','collab-validate-voice-audio'])onlineChannels.add(channel);
 for(const c of ['storyboard-batch-start','storyboard-batch-list','storyboard-batch-stop','storyboard-batch-resume','collab-delete-media'])onlineChannels.add(c);
 onlineChannels.add('project-video-delete');
 onlineChannels.add('project-video-share');

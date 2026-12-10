@@ -73,7 +73,7 @@ export async function storyboardGenerationInput({state,value,getLibTVModel,shot,
  const declared=normalizeCapabilities(model.capabilities||model);
  const modelCapabilities=normalizeCapabilities({...caps,...declared,durations:declared.durations,durationByResolution:declared.durationByResolution,durationRange:declared.durationRange});
  const candidateRefs=(input.references||[]).filter(r=>r.kind==='audio'||allowed.includes(r.kind));
- const hasAssetSlots=candidateRefs.some(r=>r.assetImageSlot);
+ const hasAssetSlots=candidateRefs.some(r=>r.assetImageSlot||r.kind==='audio'&&(r.voiceSlotKey||String(r.id||'').startsWith('voice:')));
  const prompt=projectStoryboardImageAliases(input.prompt,input.references||[],candidateRefs).prompt;
  const prepared={...input,prompt:bindReferencePrompt(prompt,candidateRefs),references:candidateRefs};
  // Main-process resolution determines which seats become images. Only then

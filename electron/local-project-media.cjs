@@ -197,7 +197,7 @@ function checkDownloadType(result, expectedType) {
   if (mime && !generic.includes(mime) && family(mime) !== expectedType) throw Error('云端返回的素材格式与项目记录不符');
 }
 function activeReference(field, previous) {
-  return field === 'references' || field === 'confirmed' || (field === 'reference' && previous === 'voiceCards');
+  return field === 'references' || field === 'confirmed' || field === 'candidates' || (field === 'reference' && previous === 'voiceCards');
 }
 async function transformReferences(value, transform, field = '', previous = '') {
   if (Array.isArray(value)) return Promise.all(value.map(item => transformReferences(item,transform,field,previous)));
@@ -313,7 +313,7 @@ function createLocalProjectMedia({root, download, upload, resolveLocalReference}
     const cloudIndex = makeIndex(canonical.assets,canonical.rows,projectId);
     const copiedLocal = new Map();
     const savedProject = await transformReferences(project,async row => {
-      if(row.assetImageSlot===true&&row.assetId&&inProject(row,projectId))return withoutSource(row);
+      if((row.assetImageSlot===true&&row.assetId||row.kind==='audio'&&row.voiceSlotKey)&&inProject(row,projectId))return withoutSource(row);
       const clean = withoutSource(row);
       const source = byId.get(cloudIndex.find(row)?.id);
       if (source?.filePath) return {...clean,...playback(root,source.localPath,projectId),...(source.objectKey?{objectKey:source.objectKey}:{}),mediaId:source.id,localUnavailable:false};
@@ -393,27 +393,37 @@ function createLocalProjectMedia({root, download, upload, resolveLocalReference}
     const voiceSources = new Map();
     const profiles = project.analysis_progress?._sharedVoiceProfiles || {};
     for (const [characterKey,profile] of Object.entries(profiles)) {
-      const audio = profile.confirmed;
-      if (!audio?.id || !inProject(audio,projectId)) continue;
-      const voiceReferenceId = 'voice:'+characterKey+':'+audio.id;
-      const name = characterVoiceName(characterKey,profile);
-      const filename = characterVoiceFilename(name,audio.filename,audio.filePath,originalKey(audio,projectId));
-      const reference = {...audio,kind:'audio',projectId,name,filename,voiceReferenceId};
-      const existing = index.find(reference);
-      const local = !existing && audio.filePath && await resolveLocalReference?.(reference,projectId);
-      const source = existing || (local && await storeFile({projectId,filePath:local,id:stableId(projectId,voiceReferenceId),kind:'audio',filename}));
-      if (!source) continue;
-      const row = {...source,filename,note:storyboardAudioNote(reference)};
-      const entry = await plan(row);
-      if (!entry) continue;
-      planned.set(row.id,entry);
-      voiceSources.set(voiceReferenceId,row);
-      index.add(reference,row);
+      const samples=new Map([...(profile.candidates||[]),profile.confirmed].filter(Boolean).map(sample=>[sample.id,sample]));
+      for(const audio of samples.values()){
+        if (!audio.id || !inProject(audio,projectId)) continue;
+        const voiceReferenceId = 'voice:'+characterKey+':'+audio.id;
+        const name = characterVoiceName(characterKey,profile);
+        const filename = characterVoiceFilename(name,audio.filename,audio.filePath,originalKey(audio,projectId));
+        const reference = {...audio,kind:'audio',projectId,name,filename,voiceReferenceId};
+        const existing = canonical.rows.find(row=>row.kind==='audio'&&row.note===storyboardAudioNote(reference));
+        const local = !existing && audio.filePath && await resolveLocalReference?.(reference,projectId);
+        const source = existing || (local && await storeFile({projectId,filePath:local,id:stableId(projectId,voiceReferenceId),kind:'audio',filename}));
+        if (!source) {
+          if(profile.candidates)throw Error('人物样音缺少可上传的本机文件，请核对后再共享');
+          continue;
+        }
+        const row = {...source,filename,note:storyboardAudioNote(reference)};
+        const entry = await plan(row);
+        if (!entry) {
+          if(profile.candidates)throw Error('人物样音尚未就绪，已保留本机项目');
+          continue;
+        }
+        planned.set(row.id,entry);
+        voiceSources.set(voiceReferenceId,row);
+        index.add(reference,row);
+      }
     }
     const copied = new Map();
     const projectWithIds = await transformReferences(project,async (row, required)=>{
-      if(row.assetImageSlot===true&&row.assetId&&inProject(row,projectId))return withoutSource(row);
-      let source = (inProject(row,projectId) && voiceSources.get(storyboardVoiceIdentity(row))) || index.find(row);
+      if((row.assetImageSlot===true&&row.assetId||row.kind==='audio'&&row.voiceSlotKey)&&inProject(row,projectId))return withoutSource(row);
+      const identity=storyboardVoiceIdentity(row)||(row.kind==='audio'&&row.id&&[...voiceSources.keys()].filter(id=>id.endsWith(':'+row.id)).length===1
+        ?[...voiceSources.keys()].find(id=>id.endsWith(':'+row.id)):null);
+      let source = (inProject(row,projectId) && voiceSources.get(identity)) || index.find(row);
       if (!source && row.kind!=='video' && inProject(row,projectId) && row.localPath && !row.localUnavailable) {
         const id = UUID.test(row.id || '') ? row.id : stableId(projectId,row.localPath);
         source = {...withoutSource(row),id,projectId,localPath:row.localPath};
@@ -450,7 +460,7 @@ function createLocalProjectMedia({root, download, upload, resolveLocalReference}
         const known=uploadProgress?.get(row.localPath);
         if(known?.signature===signature&&known?.kind===row.kind)key=cloudKey(known.objectKey,projectId);
         if(!key){
-          const result = await upload(projectId,filename,row.kind,row.kind==='audio'?{...uploadContext,filename:row.filename}:uploadContext);
+          const result = await upload(projectId,filename,row.kind,row.kind==='audio'?{...uploadContext,filename:row.filename,validateProjectVoice:/^分镜音频 \[voice:/.test(row.note||'')}:uploadContext);
           key = cloudKey(result?.objectKey,projectId);
           if (!key) throw Error('素材上传回执不属于当前项目');
           const after=uploadProgress&&await fsp.stat(filename,{bigint:true});

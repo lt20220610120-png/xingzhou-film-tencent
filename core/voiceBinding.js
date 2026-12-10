@@ -41,7 +41,7 @@ export function applyVoiceBinding(snapshot,entry,decision,speakers,evidenceSourc
   return {voiceUid:s.voiceUid,evidence:s.evidence,kind:'dialogue'};
  });return {...decision,speakers:selected};
 }
-const playableVoice=card=>!card.pendingAudio&&Boolean(card.reference?.url||card.reference?.filePath||card.reference?.objectKey);
+const playableVoice=card=>!card.pendingAudio&&Boolean(card.reference?.url||card.reference?.filePath||card.reference?.objectKey||card.reference?.projectVoiceMedia&&card.reference?.mediaId);
 const waitingAudio=card=>`${card.name}${card.name.endsWith('音色')?'':'音色'}尚未生成并采用`;
 
 export function entryVoiceBindings(snapshot,entry,speakers=[]){

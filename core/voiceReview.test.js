@@ -1,4 +1,4 @@
-import {prepareAutomaticVoice} from './voiceReview.js';
+import {prepareAutomaticVoice,recoverCharacterVoiceResults,addLocalVoiceCandidates,generateCharacterVoice} from './voiceReview.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {projectVoiceRoster,projectVoiceCards,validateEpisodeVoices} from './characterVoices.js';
 import {voiceGenerationSettings,voiceGenerationRequest,runVoiceBatch,completeVoiceCard,removeCharacterVoice} from './voiceReview.js';
@@ -17,12 +17,16 @@ test('late short-sample expansion cannot overwrite a manual edit',async()=>{
  await completeVoiceCard({character,store,api:{aiChat:async()=>{profile.draft.quote='人工刚刚填写的新句子';return JSON.stringify({sampleQuote:'走吧。大家还等着我们，别让他们太着急了。'});}},model:{id:'t'},project:{episodes:[{episodeNumber:1,content}]}});assert.equal(profile.draft.quote,'人工刚刚填写的新句子');
 });
 
-test('deleting a voice sample removes it from the card and clears an adopted reference',async()=>{
- let profile={candidates:[{id:'local-upload',url:'upload.wav'},{id:'generated',sourceResultId:'result-1',filePath:'generated.wav'}],confirmed:{id:'generated',filePath:'generated.wav'}};
+test('deleting the adopted local voice selects the newest remaining sample and blocks old recovery',async()=>{
+ let profile={candidates:[{id:'first',url:'first.wav'},{id:'local-upload',url:'upload.wav'},{id:'generated',sourceResultId:'result-1',filePath:'generated.wav'}],confirmed:{id:'generated',filePath:'generated.wav'}};
  const deleted=[];const store={snapshot:()=>({voiceProfiles:{character:profile}}),setVoiceProfile:async(key,update)=>{profile=update(profile);}};
  await removeCharacterVoice({character:{key:'character'},store,api:{audioResultDelete:async({id})=>deleted.push(id)},id:'generated'});
- assert.deepEqual(deleted,['result-1']);assert.deepEqual(profile.candidates.map(sample=>sample.id),['local-upload']);assert.equal(profile.confirmed,undefined);
+ assert.deepEqual(deleted,[]);assert.deepEqual(profile.candidates.map(sample=>sample.id),['first','local-upload']);assert.equal(profile.confirmed.id,'local-upload');
  await removeCharacterVoice({character:{key:'character'},store,api:{audioResultDelete:async()=>assert.fail('uploaded audio has no generated result')},id:'local-upload'});
+ assert.equal(profile.confirmed.id,'first');
+ await removeCharacterVoice({character:{key:'character'},store,api:{},id:'first'});
+ assert.equal(profile.confirmed,undefined);
+ assert.equal(await recoverCharacterVoiceResults({characters:[{key:'character'}],store,api:{audioResultsList:async()=>[{id:'result-1',filePath:'generated.wav',voiceTarget:{projectId:'p',accountId:'editor',characterKey:'character'}}]},projectId:'p',accountId:'editor'}),0);
  assert.equal(profile.candidates.length,0);
 });
 test('blank optional voice description still sends identity and evidence to TTS without speaking it',()=>{
@@ -86,4 +90,25 @@ test('automatic voices retain a short sample, extend its text and adopt the firs
  const store={snapshot:()=>({episodes:{1:{sourceContent:content,scenes:[{id:'1-1',source:content}]}},voiceProfiles:{a:profile}}),setVoiceProfile:async(k,fn)=>{profile=fn(profile);}};
  let calls=0;await prepareAutomaticVoice({character,store,project:{episodes:[{episodeNumber:1,content}]},selected:{id:'voice'},model:{id:'text'},api:{audioGenerate:async()=>({id:'a'+(++calls),url:'sample.wav',duration:calls===1?2.5:4}),audioResultRetain:async()=>({filePath:'kept.wav'}),aiChat:async()=>JSON.stringify({quote:profile.draft.quote,sampleQuote:profile.draft.quote+'我们现在就一起出发吧。',language:'Chinese'})}});
  assert.equal(calls,2);assert.equal(profile.candidates.length,2);assert.equal(profile.confirmed.id,'a2');
+});
+
+test('local upload, generation and recovery share the audio validation gate',async()=>{
+ let profile={};
+ const character={key:'actor',name:'甲',quote:'回家。'};
+ const store={snapshot:()=>({voiceProfiles:{actor:profile}}),setVoiceProfile:async(key,reduce)=>{profile=reduce(profile);}};
+ const valid={id:'valid',filePath:'D:/fixture/valid.wav'},invalid={id:'invalid',filePath:'D:/fixture/invalid.wav'};
+ const api={
+  async validateProjectVoiceAudio({projectId,filePath}){
+   assert.equal(projectId,'p');
+   if(filePath===invalid.filePath)throw Error('音轨无法播放');
+   return {duration:0.1,mime:'audio/wav'};
+  },
+  audioGenerate:async()=>invalid,
+  audioResultsList:async()=>[{...invalid,voiceTarget:{projectId:'p',accountId:'operator',characterKey:'actor'}}],
+ };
+ await assert.rejects(addLocalVoiceCandidates({character,store,api,projectId:'p',samples:[invalid,valid]}),/音轨无法播放/);
+ assert.deepEqual(profile.candidates.map(sample=>[sample.id,sample.duration]),[['valid',0.1]]);
+ await assert.rejects(generateCharacterVoice({character,store,api,selected:{id:'synthetic'},target:{projectId:'p'}}),/音轨无法播放/);
+ assert.equal(await recoverCharacterVoiceResults({characters:[character],store,api,projectId:'p',accountId:'operator'}),0);
+ assert.deepEqual(profile.candidates.map(sample=>sample.id),['valid']);
 });

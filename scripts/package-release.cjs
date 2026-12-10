@@ -71,6 +71,8 @@ function copyDependency(name, from) {
   const runtime = process.env.XINGZHOU_ELECTRON_DIST || path.join(root,'qa/electron-runtime');
   const config = {...pkg.build, electronVersion:require('electron/package.json').version, directories:{output,buildResources:'build'}, npmRebuild:false};
   if (fs.existsSync(path.join(runtime,'electron.exe'))) config.electronDist = runtime;
+  await require('./package-voice-ffmpeg.cjs').stageVoiceFfmpeg(staging);
+  config.extraResources = [...(config.extraResources || []), {from:'voice-ffmpeg',to:'runtime/ffmpeg'}];
   const stagePkg = {...pkg, xingzhouPrivateTrial:process.env.XINGZHOU_PRIVATE_TRIAL==='1', scripts:{}, dependencies:Object.fromEntries(desktopDependencies.map(name=>[name,installed.get(name)])), devDependencies:{}, build:config};
   fs.writeFileSync(path.join(staging,'package.json'),JSON.stringify(stagePkg,null,2));
   fs.writeFileSync(path.join(staging,'runtime-dependencies.json'),JSON.stringify(Object.fromEntries(installed),null,2));
@@ -78,7 +80,7 @@ function copyDependency(name, from) {
   await require('electron-builder').build({projectDir:staging,targets:require('electron-builder').Platform.WINDOWS.createTarget(['nsis'],require('electron-builder').Arch.x64),config});
   const exe = path.join(output,'win-unpacked',`${pkg.build.productName}.exe`);
   const installer = path.join(output, `Xingzhou-Film-Tencent-Setup-${pkg.version}.exe`);
-  await require('./verify-installer.cjs').verifyInstaller(installer,pkg.version,Object.fromEntries(installed));
+  await require('./verify-installer.cjs').verifyInstaller(installer,pkg.version,Object.fromEntries(installed),{voiceRuntime:true});
   // Retain the installer. The expanded copy belongs to this successful run.
   if (path.dirname(fs.realpathSync(staging)) === fs.realpathSync(releaseRoot)) {
     fs.rmSync(staging, {recursive:true, force:true, maxRetries:3});

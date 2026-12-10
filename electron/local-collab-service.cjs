@@ -63,7 +63,7 @@ function adoptAssetImage(asset, image) {
   asset.updated_at = time();
 }
 
-function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, isStorageLocked = () => false, projectBusy = () => false, adoptedVoices = () => ({}), activeMediaReference=()=>false, retainedMedia=()=>[], onMediaCleanupError=()=>{} }) {
+function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, isStorageLocked = () => false, projectBusy = () => false, adoptedVoices = () => ({}), voiceProfilesForShare, activeMediaReference=()=>false, retainedMedia=()=>[], onMediaCleanupError=()=>{} }) {
   const queues = new Map(), imports = new Map(), importResults = new Map(), transfers = new Set(), indexReads = new Map(), preparingProjects = new Map();
   let presence;
   const freshness=10000;
@@ -390,7 +390,7 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
           record.share.committing = unknown;
           await save(current, record);
           const snapshot = view(current, record);
-          const voices = adoptedVoices(current, id);
+          const voices = voiceProfilesForShare?.(current,id) || adoptedVoices(current, id);
           if (Object.keys(voices).length) snapshot.project.analysis_progress = { ...snapshot.project.analysis_progress, _sharedVoiceProfiles: {...snapshot.project.analysis_progress?._sharedVoiceProfiles,...voices} };
           const uploadContext = prepared.pending === true ? {localShareRequestId:requestId} : undefined;
           const {unavailableCount,...bundle} = await mediaFor(current).prepareShare(snapshot, uploadContext, {
@@ -487,6 +487,10 @@ function createLocalCollabService({ cloud, getSession, getDirectory, mediaFor, i
       for (const row of cloudRows || []) remote.set(row.id, row);
       return [...local, ...[...remote.values()].filter(r => !localIds.has(r.id))].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
     },
+    listVoiceSlots: p => cloud.listVoiceSlots(p),
+    updateVoiceSlot: p => cloud.updateVoiceSlot(p),
+    uploadVoiceSample: (p,options) => cloud.uploadVoiceSample(p,options),
+    resolveVoiceAudio: p => cloud.resolveVoiceAudio(p),
     async getProject(payload) {
       const current = scope(), id = payload.projectId || payload.id;
       let record = await stored(current, id);

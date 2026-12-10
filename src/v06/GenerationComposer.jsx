@@ -8,6 +8,7 @@ import {libtvScope} from '../../core/libtvSlotSelection.js';
 import {withoutStoryboardBilling} from '../../core/storyboardBillingPrivacy.js';
 import LibTVProjectControl from './LibTVProjectControl.jsx';
 import {selectAudioReferences} from '../../core/audioReferenceSelection.js';
+import {assertReadyVoiceSlots} from '../../core/projectVoiceSlots.js';
 import {TemporaryReferenceManager} from '../components/TemporaryReferenceManager.jsx';
 import '../temporary-references.css';
 import {referencePolicy} from '../../core/promptBook.js';
@@ -269,6 +270,7 @@ export function GenerationComposer({state,api,accountId='',kind='video',value,on
       if(!libtv&&profile?.provider!=='likeai'&&profile?.provider!=='codexLocalImage'&&!profile?.apiKey&&!(kind==='video'&&profile?.videoProtocol==='custom'&&profile?.videoAdapter?.authMode==='none'))throw new Error('请先在 API 接口设置中填写 API Key');
       const input=normalizeGenerationReferences(kind==='video'&&!preserveReferenceTags?matchBasicReferences(value,candidates,autoOptions):value);
       validateCompiledBinding(input,[...new Set([...allowedKinds,'audio'])]);
+      if(referenceViewport)assertReadyVoiceSlots(input.references);
       const selectedInput=kind==='video'?selectAudioReferences(input,caps):input;
       const submitRefs=(selectedInput.references||[]).filter(r=>allowedKinds.includes(r.kind));
       const hasAssetSlots=referenceViewport&&input.references?.some(ref=>ref.assetImageSlot);

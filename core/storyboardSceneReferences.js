@@ -12,7 +12,7 @@ const canAdd=ref=>!ref.pendingAudio&&ref.adoptedImageReady!==false;
 
 // Scene inventory deliberately ignores per-prompt decisions and exclusions.
 // Use adopted images/voices only; an episode-wide upload is not a scene link.
-export function storyboardSceneReferences({assets=[],media=[],binding,projectId,episode,scene,includeUnavailable=false}){
+export function storyboardSceneReferences({assets=[],media=[],binding,projectId,episode,scene,includeUnavailable=false,voiceView}){
  if(!/^\d+-\d+$/.test(String(scene))||Number(String(scene).split('-')[0])!==Number(episode))return [];
  const snapshot=binding?.currentSnapshot||binding?.snapshot;
  const cards=(snapshot?.cards||[]).filter(c=>c.sceneIds?.includes(scene));
@@ -21,9 +21,9 @@ export function storyboardSceneReferences({assets=[],media=[],binding,projectId,
  const sceneMedia=media.filter(m=>m.scene&&(String(m.scene)===scene||String(m.scene)===scene.split('-')[1]));
  const candidates=projectReferenceCandidates(linkedAssets,sceneMedia,projectId,episode,scene,{assetImageSlots:true,includeEmptyAssetSlots:includeUnavailable});
  const voiceCards=(snapshot?.voiceCards||[]).filter(c=>c.sceneIds?.includes(scene));
- const adoptedVoices=projectAudioReferences(media,voiceCards.map(c=>({...c,reference:c.reference&&{...c.reference,kind:'audio',name:c.reference.name||c.name}})),projectId);
+ const adoptedVoices=projectAudioReferences(media,voiceCards.map(c=>({...c,reference:c.reference&&{...c.reference,kind:'audio',name:c.reference.name||c.name}})),projectId,[],voiceView);
  const voices=voiceCards.flatMap(card=>{
-  const ref=card.reference&&adoptedVoices.find(r=>r.id===card.reference.id&&r.adoptedVoice);
+  const ref=card.reference&&adoptedVoices.find(r=>r.id===card.reference.id&&(r.adoptedVoice||r.historicalVoice));
   if(!includeUnavailable&&!ref)return [];
   return [{...card.reference,...ref,id:card.reference?.id||card.uid,kind:'audio',name:ref?.name||card.reference?.name||card.name,
    characterName:card.characterName||card.name,ageStage:card.ageStage,description:card.description,...(!ref?{pendingAudio:true}:{})}];
@@ -32,7 +32,7 @@ export function storyboardSceneReferences({assets=[],media=[],binding,projectId,
   const asset=ref.assetImageSlot&&linkedAssets.find(row=>row.id===ref.assetId);
   return asset&&!assetHasAdoptedImage(asset)?{...ref,adoptedImageReady:false}:ref;
  });
- return [...new Map([...inventory,...voices].filter(r=>isProjectGenerationReference(r,projectId)&&(r.assetImageSlot||r.url||r.filePath||r.objectKey||r.pendingAudio)).map(r=>[generationReferenceKey(r),r])).values()];
+ return [...new Map([...inventory,...voices].filter(r=>isProjectGenerationReference(r,projectId)&&(r.assetImageSlot||r.url||r.filePath||r.objectKey||r.voiceSlotKey||r.pendingAudio)).map(r=>[generationReferenceKey(r),r])).values()];
 }
 
 function foundationMatches(value,references){
@@ -49,7 +49,7 @@ function foundationMatches(value,references){
 function exclusionCheck(value){
  const excluded=new Set(value.autoReferenceExclusions||[]);
  const removed=value.storyboardRemovedReferences||[];
- const voiceRole=ref=>storyboardVoiceIdentity(ref).split(':').slice(0,-1).join(':');
+ const voiceRole=ref=>ref.voiceSlotKey?'voice:'+ref.voiceSlotKey:storyboardVoiceIdentity(ref).split(':').slice(0,-1).join(':');
  const removedVoiceRoles=new Set([
   ...removed.map(voiceRole),
   ...[...excluded].filter(key=>key.startsWith('audio:voice:')).map(key=>voiceRole({id:key.slice('audio:'.length)})),

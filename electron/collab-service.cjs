@@ -10,23 +10,26 @@ const gateway = (action, payload = {}, token = '') => sharedGateway(action, payl
 // 通过服务端签名直传腾讯云 COS：大文件不再经过 JSON base64，避免内存暴涨与请求体超限。
 async function uploadToBucket(projectId, filePath, kindHint, token, onUploaded, {
   requestSignature=gateway, putObject=require('./win-ai-api-fetch.cjs').winAIFetch, localShareRequestId,purpose,signal,
-  filename:displayFilename,clock,wait,timeoutSignal,uploadSafety=protectCosUpload,
+  filename:displayFilename,clock,wait,timeoutSignal,uploadSafety=protectCosUpload,validatedAudio,voiceUpload,
 }={}) {
   signal?.throwIfAborted();
   const stat=filePath&&path.isAbsolute(filePath)?await fs.promises.stat(filePath,{bigint:true}).catch(()=>null):null;
   if(!stat?.isFile())throw new Error('素材文件不存在');
   const ext = (path.extname(filePath) || '.bin').toLowerCase();
-  const mime = projectMediaMime(ext, kindHint);
+  const mime = validatedAudio?.mime || projectMediaMime(ext, kindHint);
   const filename = displayFilename ? path.basename(displayFilename) : path.basename(filePath);
   const kind = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'doc';
-  const body = kind==='image'||kind==='audio'?await fs.promises.readFile(filePath):await fs.openAsBlob(filePath,{type:mime});
+  if(validatedAudio && (Number(stat.size)!==validatedAudio.size || stat.size>64n*1024n*1024n))throw Error('样音文件已更改，请重新选择');
+  const body = validatedAudio || (kind!=='image'&&kind!=='audio')
+    ? await fs.openAsBlob(filePath,{type:mime})
+    : await fs.promises.readFile(filePath);
   const request = {projectId,filename,kind,mime,
     ...(kindHint==='asset'?{purpose:'asset-image'}:purpose?{purpose}:{}),...(localShareRequestId?{localShareRequestId}:{})};
   const send=guard=>sendCosUpload({
-    getSignature:()=>requestSignature('media-upload-url',request,token),
+    getSignature:()=>voiceUpload?requestSignature('voice-slot-upload-url',{...request,...voiceUpload},token):requestSignature('media-upload-url',request,token),
     putObject,body,mime,signal,clock,wait,timeoutSignal,...guard,
   });
-  const identity=[request,path.normalize(filePath),String(stat.size),String(stat.mtimeNs),String(stat.ctimeNs)];
+  const identity=[request,voiceUpload,path.normalize(filePath),String(stat.size),String(stat.mtimeNs),String(stat.ctimeNs)];
   const signed=await (uploadSafety?uploadSafety({token,identity,signal},send):send());
   if (onUploaded && Buffer.isBuffer(body)) {
     try { await onUploaded(signed.url,{bytes:body,mime}); } catch {}
@@ -37,11 +40,11 @@ const timingWriteActions = new Set([
   'storyboard-patch','project-update','project-local-share','director-project-update',
   'director-live-sync','director-version-publish','director-version-restore','prompt-binding-save',
 ]);
-function createCollabService(getSession, {callGateway=gateway, upload=uploadToBucket, verifyStoryboardAudio, fetchFn=require('./win-ai-api-fetch.cjs').winAIFetch} = {}) {
+function createCollabService(getSession, {callGateway=gateway, upload=uploadToBucket, verifyStoryboardAudio, validateVoiceAudio, fetchFn=require('./win-ai-api-fetch.cjs').winAIFetch} = {}) {
   const session = () => getSession() || {};
   const account = () => { const a = session().account || session(); if (!a?.id) throw new Error('请先登录账号'); return a; };
   const send = (action, payload, token, options) => {
-    const input=timingWriteActions.has(action)?{...payload,storyboardDurationProtocol:1}:payload;
+    const input=timingWriteActions.has(action)?{...payload,storyboardDurationProtocol:1,storyboardVoiceProtocol:1}:payload;
     return options?callGateway(action,input,token,options):callGateway(action,input,token);
   };
   const call = (action, payload = {}) => send(action,payload,session().token || '');
@@ -187,6 +190,33 @@ function createCollabService(getSession, {callGateway=gateway, upload=uploadToBu
     deleteAssetImage: (p) => call('asset-image-delete', p), clearAssetImages: (p) => call('asset-images-clear', p),
     listMembers: (p) => call('members-list', p), addMember: (p) => call('member-add', p), updateMemberRole: (p) => call('member-role', p), removeMember: (p) => call('member-remove', p),
     listTasks: (p) => call('tasks-list', p), assignTask: (p) => call('task-assign', p), updateTask: (p) => call('task-update', p), deleteTask: (p) => call('task-delete', p),
+    listVoiceSlots: p => call('voice-slots-list',p),
+    updateVoiceSlot: p => reviewCall('voice-slot-update',p),
+    resolveVoiceAudio: p => call('voice-slot-audio',p),
+    async uploadVoiceSample(p,{signal}={}) {
+      const owner=account().id, token=session().token;
+      const check=()=>{signal?.throwIfAborted();if(!token||session().token!==token||owner!==account().id||p.accountId&&p.accountId!==owner)throw Error('账号已变化，样音上传已停止');};
+      check();
+      const {projectId,key,candidateId,sourceId,identity,legacyAdopted}=p;
+      if(!validateVoiceAudio || !candidateId || !sourceId)throw Error('样音来源无效');
+      const metadata={projectId,key,candidateId,sourceId,identity,legacyAdopted:legacyAdopted===true};
+      try {
+        const prior=await send('voice-slot-register',metadata,token);
+        check();
+        return prior;
+      } catch(error) {
+        check();
+        if(error.status!==404)throw error;
+      }
+      const verified=await validateVoiceAudio(p.source?.filePath,{signal,projectId});
+      check();
+      const filename=(String(identity?.name||'人物').replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,130)||'人物')+'音色'+verified.extension;
+      const uploaded=await upload(projectId,verified.filePath,'audio',token,undefined,{filename,validatedAudio:verified,voiceUpload:{key,candidateId},signal,requestSignature:callGateway});
+      check();
+      const result=await send('voice-slot-register',{...metadata,objectKey:uploaded.objectKey},token);
+      check();
+      return result;
+    },
     listMedia: (p) => call('media-list', p),
     uploadMedia: async (p) => { const uploaded = await upload(p.projectId, p.filePath, p.kind, session().token || ''); return call('media-record', { ...p, ...uploaded }); },
     recordGeneratedMedia: async (p) => { const uploaded = await upload(p.projectId, p.filePath, p.kind || 'media', session().token || ''); return call('media-record', { ...p, ...uploaded }); },

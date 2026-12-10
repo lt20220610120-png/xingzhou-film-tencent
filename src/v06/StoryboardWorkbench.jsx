@@ -25,7 +25,7 @@ import {queueDraft,readQueuedDraft} from '../editing.js';
 import ResourcePicker from './ProjectResourcePicker.jsx';
 import CloudAssetImage from './CloudAssetImage.jsx';
 import {notifyBindingSaved} from './useScenePromptLinks.js';
-import React,{useState,useEffect,useRef,useMemo,useLayoutEffect} from 'react';
+import React,{useState,useEffect,useRef,useMemo,useLayoutEffect,useSyncExternalStore} from 'react';
 import {Plus,RefreshCw,Link2,Save,ArrowLeft,Clapperboard,RotateCcw,Trash2,SlidersHorizontal,ChevronDown} from 'lucide-react';
 import {DeleteConfirm} from './DeleteConfirm.jsx';
 import {GenerationComposer,GenerationResults} from './GenerationComposer.jsx';
@@ -40,8 +40,14 @@ import {numberedReferences} from '../../core/generationReferences.js';
 import {projectReferenceCandidates, removeGenerationReference, generationReferenceKey,remapGenerationAliases} from '../../core/automaticReferences.js';
 import {useStoryboardVideoImport} from './useStoryboardVideoImport.js';
 import {JianyingDraftExport} from './JianyingDraftExport.jsx';
+import {getCloudVoiceStore} from '../../core/cloudVoiceProfiles.js';
+import {getArtReviewStore} from '../../core/artReviewPersistence.js';
+import {localVoiceSlotView,portableVoiceSlots,portableVoiceSlotValue,projectCurrentVoiceSlots} from '../../core/projectVoiceSlots.js';
 
 const storyboardBillingChanged='xz-storyboard-billing-changed';
+const noVoiceSubscription=()=>()=>{};
+const noVoiceSnapshot=()=>null;
+
 
 function readStoryboardDraft(key){
  try{const stored=readQueuedDraft(key);return stored.found?stored.value:JSON.parse(localStorage.getItem(key)||'null');}catch{return null;}
@@ -56,7 +62,7 @@ function GenerationWorkbenchTools({scopeKey,settings,progress,children}){
  return <section className="storyboard-generation-tools" aria-label="生成设置"><button type="button" className="storyboard-tools-toggle" aria-expanded={open} aria-controls="storyboard-generation-tools-content" onClick={toggle}><span className="storyboard-tools-title"><i><SlidersHorizontal size={16}/></i>生成设置</span>{!open&&<span className="storyboard-tools-summary">{settings?.model?`${settings.model} · ${settings.duration} 秒默认`:'展开配置默认参数'}</span>}{progress&&<span className="storyboard-tools-progress">{progress.running?'批量处理中':'批量进度'} {progress.percent}%</span>}<ChevronDown size={16} className={open?'expanded':''}/></button><div id="storyboard-generation-tools-content" className="storyboard-tools-content" hidden={!open}>{children}</div></section>;
 }
 
-export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state,canEdit:editPermission,settingsBusy=false,libtvAccount,refresh,loadMedia,results=[],onDelete,onProjectChange,promptBinding,accountId,defaults,bindingLoading=false,bindingReadError='',onOpenReview,captureReferenceScroll}) {
+export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state,canEdit:editPermission,settingsBusy=false,libtvAccount,refresh,loadMedia,results=[],onDelete,onProjectChange,promptBinding,accountId,defaults,bindingLoading=false,bindingReadError='',onOpenReview,captureReferenceScroll,voiceView,reloadVoices}) {
  const canEdit=editPermission&&!settingsBusy;
  const materialEntry=promptBinding?.snapshot?.entries?.find(e=>e.id===(shot.sourcePromptId||shot.id)||e.label===shot.label&&e.prompt===(shot.sourceContent||shot.content));
  const material=materialEntry&&promptMaterialRow(promptBinding,materialEntry);
@@ -103,7 +109,8 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   if(!canEdit)return;
   setSceneImportNotice('');
   value=editable(cleanStoryboardReferenceValue(value,project.id));
-  const previous=current.current.value;
+  if(voiceView)value=portableVoiceSlotValue(value,project.id,voiceView);
+  const previous=voiceView?portableVoiceSlotValue(current.current.value,project.id,voiceView):current.current.value;
   for(const ref of previous.references||[])if(!(value.references||[]).some(r=>generationReferenceKey(r)===generationReferenceKey(ref))&&!(ref.autoAssetImage&&value.references?.some(n=>n.autoAssetImage&&n.assetId===ref.assetId))) {
    const removed=removeGenerationReference(previous,generationReferenceKey(ref));
    value={...value,autoReferenceExclusions:[...new Set([...(value.autoReferenceExclusions||[]),...removed.autoReferenceExclusions])]};
@@ -127,20 +134,21 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   change({...value,references,prompt:remapGenerationAliases(value.prompt,order(value.references||[]),after),autoReferenceOrder:after});
  };
  const {sceneImportRefs,sceneImportError}=useMemo(()=>{
-  try{return {sceneImportRefs:storyboardSceneReferences({assets,media,binding:promptBinding,projectId:project.id,episode:epNumber,scene,includeUnavailable:true}),sceneImportError:''};}
+  try{return {sceneImportRefs:storyboardSceneReferences({assets,media,binding:promptBinding,projectId:project.id,episode:epNumber,scene,includeUnavailable:true,voiceView}),sceneImportError:''};}
   catch(e){return {sceneImportRefs:[],sceneImportError:e.message};}
- },[assets,media,promptBinding,project.id,epNumber,scene]);
+ },[assets,media,promptBinding,project.id,epNumber,scene,voiceView]);
  const referenceActionsDisabled=!canEdit||saving||bindingLoading||!!bindingReadError||!!sceneImportError;
  const updateFoundation=importScene=>{
   if(referenceActionsDisabled)return;
-  const previous=current.current.value;
+  const previous=voiceView?portableVoiceSlotValue(current.current.value,project.id,voiceView):current.current.value;
   const next=importScene?importStoryboardSceneReferences(previous,sceneImportRefs,scene):fillStoryboardFoundationReferences(previous,sceneImportRefs);
   const added=(next.references?.length||0)-(previous.references?.length||0);
   if(next!==previous)change(next);
   setFoundationInspected(true);
   setSceneImportNotice(added?`已补入 ${added} 项参考素材`:next!==previous?'已补齐引用标签':'暂无可补齐的关联');
  };
- const referencePreviews=storyboardReferencePreviews(draft.value.references||[],assets,media,project.id);
+ const displayReferences=storyboardReferencePreviews(draft.value.references||[],assets,media,project.id);
+ const referencePreviews=voiceView?projectCurrentVoiceSlots(displayReferences,project.id,voiceView):displayReferences;
  const readyReferenceCount=referencePreviews.filter(visibleStoryboardReference).length;
  const specificIssues=foundationInspected?storyboardFoundationIssues({...draft.value,references:referencePreviews},sceneImportRefs):draft.linkedMaterialIssues||[];
  const checklistHint=material&&!material.ready?material:null;
@@ -151,7 +159,8 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
   if(!canEdit)return;setSaving(true);setError('');
   const savingDraft=current.current;
   try{
-   const value=cleanStoryboardReferenceValue(savingDraft.value,project.id);
+   const clean=cleanStoryboardReferenceValue(savingDraft.value,project.id);
+   const value=voiceView?portableVoiceSlotValue(clean,project.id,voiceView):clean;
    const erasedAllTags=shot.storyboardPublicationId&&!savingDraft.presentationOnly&&value.prompt===value.bindingSourcePrompt&&value.prompt!==value.bindingCompiledPrompt;
    const savedValue=erasedAllTags?{...value,bindingExpectedReferences:null}:value;
    const {content,generationConfig}=storyboardSaveUpdates(savedValue);
@@ -234,7 +243,7 @@ export function Shot({shot,episode,epNumber,scene,project,assets,media,api,state
     feedback={<>{imported.error&&<p className="collab-error" role="alert">{imported.error}</p>}{imported.notice&&<p className="generation-cleanup-notice" role="status">{imported.notice}</p>}</>}
     onDeleteMany={canEdit?removeResults:undefined} deleteScope={`当前镜头 ${shot.label}`}
     onShare={canEdit&&project.storageMode!=='local'&&api.projectVideoShare?shareResult:undefined}
-    onReuse={canEdit?({storyboardSourceReferences,...t})=>change({...draft.value,...t,prompt:t.originalPrompt||t.prompt,references:storyboardSourceReferences||t.references||[]}):undefined}/></article>{picker&&<ResourcePicker api={api} projectId={project.id} initialTab={picker} onAssetSlotEmpty={refreshAssets} accountId={accountId} canEdit={canEdit} onDelete={async row=>{const result=await api.collabDeleteMedia({projectId:project.id,mediaId:row.id,purpose:'reference-upload',accountId});const key=generationReferenceKey(row),removed=removeGenerationReference(current.current.value,key);change(removed);await loadMedia();return result;}} voiceCards={(promptBinding?.currentSnapshot||promptBinding?.snapshot)?.voiceCards||[]} assets={assets} media={media} selected={draft.value.references||[]} onClose={()=>setPicker(null)} onSelect={selectReferences} onUpload={chooseUpload} onRefresh={async()=>{notifyBindingSaved(project.id,accountId,null);await refresh();await loadMedia();}}/>}</>;
+    onReuse={canEdit?({storyboardSourceReferences,...t})=>change({...draft.value,...t,prompt:t.originalPrompt||t.prompt,references:storyboardSourceReferences||t.references||[]}):undefined}/></article>{picker&&<ResourcePicker api={api} projectId={project.id} initialTab={picker} onAssetSlotEmpty={refreshAssets} accountId={accountId} canEdit={canEdit} onDelete={async row=>{const result=await api.collabDeleteMedia({projectId:project.id,mediaId:row.id,purpose:'reference-upload',accountId});const key=generationReferenceKey(row),removed=removeGenerationReference(current.current.value,key);change(removed);await loadMedia();return result;}} voiceCards={(promptBinding?.currentSnapshot||promptBinding?.snapshot)?.voiceCards||[]} voiceView={voiceView} assets={assets} media={media} selected={portableVoiceSlots(draft.value.references,project.id,voiceView)} onClose={()=>setPicker(null)} onSelect={selectReferences} onUpload={chooseUpload} onRefresh={async()=>{notifyBindingSaved(project.id,accountId,null);await refresh();await Promise.all([loadMedia(),reloadVoices?.()]);}}/>}</>;
 }
 
 function storyboardSceneLabels(parsed,shots,epNumber){
@@ -244,6 +253,21 @@ function storyboardSceneLabels(parsed,shots,epNumber){
 }
 
 export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,onProjectChange,accountId,onOpenReview,stageRef,navigationTarget,onNavigationHandled,positionVersion='',versionLoading=false}) {
+ const voiceStore=useMemo(()=>project.storageMode==='cloud'&&api.collabListVoiceSlots
+  ?getCloudVoiceStore({api,projectId:project.id,accountId}):null,[api,project.id,project.storageMode,accountId]);
+ const localVoiceStore=useMemo(()=>project.storageMode==='local'&&api.artReviewLoadLocal
+  ?getArtReviewStore({api,projectId:project.id,accountId}):null,[api,project.id,project.storageMode,accountId]);
+ const localVoices=useSyncExternalStore(localVoiceStore?.subscribe||noVoiceSubscription,localVoiceStore?.snapshot||noVoiceSnapshot);
+ useEffect(()=>{if(localVoiceStore)void localVoiceStore.load(project,assets).catch(()=>{});},[localVoiceStore,project,assets]);
+ const cloudVoiceView=useSyncExternalStore(voiceStore?.subscribe||noVoiceSubscription,voiceStore?.snapshot||noVoiceSnapshot);
+ const voiceView=useMemo(()=>localVoices?localVoiceSlotView(localVoices):cloudVoiceView,[localVoices,cloudVoiceView]);
+ useEffect(()=>{
+  if(!voiceStore)return;
+  const reload=()=>void voiceStore.load().catch(()=>{});
+  reload();
+  const interval=setInterval(reload,8000);
+  return()=>clearInterval(interval);
+ },[voiceStore,project.updated_at]);
  const {data:promptBinding,loading:bindingLoading,error:bindingReadError}=useProjectPromptBinding({api,project,assets,accountId,localSources:state.directorProjects});
  const editionId=project.storyboardVersionId&&project.storyboardVersionId!=='legacy'?project.storyboardVersionId:project.episodes?.some(e=>e.storyboardPrompts)?'published':project.episodes?.find(e=>e.promptEditionId)?.promptEditionId||'legacy',defaultsScope=JSON.stringify([accountId,project.id,editionId]);
  const scope={accountId,projectId:project.id,editionId};
@@ -483,7 +507,7 @@ export function StoryboardWorkbench({project,assets,api,state,refresh,canEdit,on
   <section ref={shotStack} className="collab-sb-mid collab-sb-prompt-stack">
 
    {error&&<p role="alert" className="collab-error">{error}</p>}{bindingReadError&&<p role="alert" className="collab-error">关联刷新未完成：{bindingReadError}</p>}
-   {bindingLoading&&!promptBinding&&!episode.storyboardPrompts?<p role="status">正在读取提示词关联素材…</p>:prompts.map(p=><Shot key={`${project.id}:${p.storyboardPublicationId||'legacy'}:${p.id}`} shot={p} episode={episode} epNumber={epNumber} scene={currentScene} project={project} assets={assets} media={media} api={api} state={state} canEdit={canEdit} settingsBusy={applying} libtvAccount={{
+   {bindingLoading&&!promptBinding&&!episode.storyboardPrompts?<p role="status">正在读取提示词关联素材…</p>:prompts.map(p=><Shot key={`${project.id}:${p.storyboardPublicationId||'legacy'}:${p.id}`} shot={p} voiceView={voiceView} reloadVoices={voiceStore?.load} episode={episode} epNumber={epNumber} scene={currentScene} project={project} assets={assets} media={media} api={api} state={state} canEdit={canEdit} settingsBusy={applying} libtvAccount={{
      selected:storyboardLibTVShot(currentBilling,{episodeId:episode.id,sceneId:currentScene,shotId:p.id}),
      choose:id=>updateBilling(value=>setStoryboardLibTVShot(value,{episodeId:episode.id,sceneId:currentScene,shotId:p.id},id)),
     }} refresh={refresh} loadMedia={loadMedia} results={videosByShot.get(p.id)} onOpenReview={onOpenReview} promptBinding={promptBinding} bindingLoading={bindingLoading} bindingReadError={bindingReadError} accountId={accountId} defaults={defaults} onDelete={setDeleteTarget} onProjectChange={onProjectChange} captureReferenceScroll={captureReferenceScroll}/>)}

@@ -120,6 +120,7 @@ async function handleMediaAction(action, payload, user, repo, signer) {
       }
     }
     if (!removed) return { status: 404, body: { error: '媒体不存在或无权删除' } };
+    if (removed.retainObject) return {status:200,body:{ok:true}};
     const signed = signer.signDelete({ objectKey: removed.object_path });
     return { status: 200, body: { ok: true, remove: { method: signed.method, url: signed.url, authorization: signed.authorization } } };
   }

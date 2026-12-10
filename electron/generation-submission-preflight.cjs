@@ -2,7 +2,7 @@
 // before a job or a paid provider request is created.
 async function prepareGenerationSubmission(value, {
   getProject, getAccountId, resolveDurationPolicy, validatePromptBinding,
-  renewImageReferences, ensureLibTVAccount, verifyImportedImages, signal,
+  renewImageReferences, ensureLibTVAccount, verifyImportedImages, resolveStoryboardVoices, signal,
 }) {
   try {
     let request = value;
@@ -10,6 +10,7 @@ async function prepareGenerationSubmission(value, {
       const {validateStoryboardSubmission} = await import('../core/storyboardPublication.js');
       const saved = await validateStoryboardSubmission({getProject, value: request, accountId: getAccountId(), resolveDurationPolicy});
       request = {...request, references: saved.references, storyboardVersionId: saved.storyboardVersionId};
+      if(resolveStoryboardVoices)request=await resolveStoryboardVoices(request);
     } else if (request.referenceBindingMode) {
       request = await validatePromptBinding(request);
     }

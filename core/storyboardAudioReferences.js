@@ -42,6 +42,7 @@ const audioIds = row => new Set([row.id, row.mediaId, row.voiceReferenceId].filt
 
 export function sameStoryboardAudio(ref, row) {
  if (ref.kind !== 'audio' || row.kind !== 'audio') return false;
+ if(ref.voiceSlotKey||row.voiceSlotKey)return Boolean(ref.voiceSlotKey&&ref.voiceSlotKey===row.voiceSlotKey&&ref.projectId===row.projectId);
  const identity = storyboardVoiceIdentity(ref), otherIdentity = storyboardVoiceIdentity(row);
  if (identity && otherIdentity) return identity === otherIdentity;
  const ids = audioIds(ref);

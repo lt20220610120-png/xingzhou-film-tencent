@@ -4,7 +4,7 @@ const READ_ONLY=new Set([
  'director-version-list','director-version-get','director-members-list','members-list',
  'project-local-state','project-local-share-receipt','assets-list','tasks-list','media-list',
  'messages-list','stats-get','asset-image-url','media-download-url','media-read-small',
- 'generation-reference-list','protected-skill-status','producer-status','is-producer',
+ 'generation-reference-list','voice-slots-list','voice-slot-audio','protected-skill-status','producer-status','is-producer',
 ]);
 const fail=(message,status=403)=>{throw Object.assign(Error(message),{status});};
 const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);

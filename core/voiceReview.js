@@ -2,6 +2,7 @@ import {characterVoiceFilename} from './storyboardAudioReferences.js';
 import {inspectCollabEpisodes} from './collabEpisodes.js';
 import {setVoiceCandidate,confirmVoiceCandidate,projectVoiceRoster,nonDialogueVoiceLabel} from './characterVoices.js';
 import {requestArtModel} from './artModelQueue.js';
+import {voiceCandidateSourceId} from './cloudVoiceProfiles.js';
 export const requiresVoiceDescription=profile=>profile?.requiresVoiceDescription===true||/voice.?design/i.test(profile?.model||'');
 export function voiceGenerationSettings(character,profile={},selected={}){
  const draft=profile.draft||{};
@@ -14,13 +15,34 @@ export function voiceGenerationRequest(character,profile,selected){
  if(instructions.length>2000)throw Error(`${character.name}：人物介绍与音色描述合计过长，请精简至2000字符以内`);
  return {...selected,input:settings.quote,instructions,language:settings.language};
 }
-export async function generateCharacterVoice({character,store,api,selected,job={},keepResult=()=>false,target}){
+async function validateLocalVoiceSample(api,projectId,sample){
+ if(!projectId||!sample.filePath||!api.validateProjectVoiceAudio)return sample;
+ const result=await api.validateProjectVoiceAudio({projectId,filePath:sample.filePath});
+ return {...sample,...(result?.mime?{mime:result.mime}:{}),
+  ...(Number.isFinite(result?.duration)?{duration:result.duration}:{})};
+}
+export async function addLocalVoiceCandidates({character,store,api,projectId,samples,settings,shouldKeep=()=>true}){
+ const valid=[],errors=[];
+ for(const sample of samples){
+  try{valid.push(await validateLocalVoiceSample(api,projectId,sample));}
+  catch(error){errors.push((sample.filename||'样音')+'：'+error.message);}
+ }
+ if(valid.length&&shouldKeep())await store.setVoiceProfile(character.key,profile=>
+  shouldKeep()?valid.reduce((next,sample)=>setVoiceCandidate(next,sample,settings),profile):profile);
+ if(errors.length)throw Error('本机文件已保留。'+errors.join('；'));
+}
+export async function generateCharacterVoice({character,store,api,selected,job={},keepResult=()=>false,target,projectId=target?.projectId}){
  if(!selected)throw Error('请选择语音模型');if(job.cancelled)return;
  const profile=store.snapshot().voiceProfiles?.[character.key]||{},request=voiceGenerationRequest(character,profile,selected);
  const result=await api.audioGenerate({...request,...(target?{voiceTarget:{...target,characterKey:character.key,requestId:crypto.randomUUID()}}:{})});if(job.cancelled&&!keepResult())return;
- await store.setVoiceProfile(character.key,p=>job.cancelled&&!keepResult()?p:setVoiceCandidate(p,{...result,name:character.name+'音色',sourceResultId:result.id},voiceGenerationSettings(character,profile,selected)));
+ const sample={...result,name:character.name+'音色',sourceResultId:result.id};
+ const settings=voiceGenerationSettings(character,profile,selected);
+ if(store.addVoiceCandidate)return store.addVoiceCandidate(character,sample,settings);
+ return addLocalVoiceCandidates({character,store,api,projectId,samples:[sample],settings,shouldKeep:()=>!job.cancelled||keepResult()});
 }
-export async function adoptCharacterVoice({character,store,api,id,job={}}){
+export async function adoptCharacterVoice({character,store,api,id,expectedRevision,job={}}){
+ if(job.cancelled)return;
+ if(store.adoptVoiceCandidate)return store.adoptVoiceCandidate(character.key,id,expectedRevision);
  const profile=store.snapshot().voiceProfiles?.[character.key],candidate=profile?.candidates?.find(c=>c.id===id);if(!candidate)throw Error('请选择已有样音');
  const retained=candidate.sourceResultId&&!candidate.retained?await api.audioResultRetain({id:candidate.sourceResultId}):null;if(job.cancelled)return;
  await store.setVoiceProfile(character.key,p=>job.cancelled?p:confirmVoiceCandidate({...p,candidates:p.candidates.map(c=>{
@@ -40,7 +62,7 @@ export async function prepareAutomaticVoice({character,store,api,selected,model,
   const minimumEstimatedSeconds=seconds>0?Math.min(7,Math.max(4,estimatedSpeechSeconds(previous.quote)*3.5/seconds)):3;
   await completeVoiceCard({character,store,api,model,project,job,minimumEstimatedSeconds,allowSampleOnly:true});
   if(job.cancelled)return;
-  await generateCharacterVoice({character,store,api,selected,job,keepResult});
+  await generateCharacterVoice({character,store,api,selected,job,keepResult,projectId:project.id});
  }
  if(job.cancelled)return;
  const candidate=read().candidates?.find(usable);
@@ -51,8 +73,8 @@ export async function runVoiceBatch({characters,getProfile,mode,generate,adopt,c
  if(!Number.isSafeInteger(Number(concurrency))||Number(concurrency)<1)throw Error('音色并发数必须是正整数');
  let done=0,skipped=0,cursor=0;const errors=[];
  const worker=async()=>{while(!job.cancelled&&cursor<characters.length){const c=characters[cursor++],p=getProfile(c.key)||{};
-  if(mode==='generate'&&(p.confirmed||p.candidates?.length)||mode==='prepare'&&p.confirmed||mode==='adopt'&&(p.confirmed||!p.candidates?.length)){skipped++;continue;}
-  onProgress(c);try{await(mode==='adopt'?adopt(c,p.candidates[0].id):generate(c));if(!job.cancelled)done++;}catch(e){if(!job.cancelled)errors.push(`${c.name}：${e.message}`);}
+  if(mode==='generate'&&(p.confirmed||p.candidates?.length)||mode==='prepare'&&p.confirmed||mode==='adopt'&&(p.confirmed||!p.candidates?.length||p.voiceState==='conflict')){skipped++;continue;}
+  onProgress(c);try{await(mode==='adopt'?adopt(c,p.candidates[0].id,p.revision):generate(c));if(!job.cancelled)done++;}catch(e){if(!job.cancelled)errors.push(`${c.name}：${e.message}`);}
  }};
  await Promise.all(Array.from({length:Math.min(Number(concurrency),characters.length)},worker));
  return {done,skipped,errors};
@@ -103,11 +125,28 @@ export async function completeVoiceCard({character,store,api,model,project,job={
  if(!quote)throw Error('请选择信息补全模型');
  await store.setVoiceProfile(character.key,p=>job.cancelled||JSON.stringify(p)!==JSON.stringify(before)?p:{...p,draft:{...p.draft,quote,language:settings.language||'Chinese'},preparationEvidence:evidence});
 }
-export async function removeCharacterVoice({character,store,api,id}){
- const profile=store.snapshot().voiceProfiles?.[character.key],candidate=profile?.candidates?.find(sample=>sample.id===id);
- if(!candidate)throw Error('样音已不存在');
- if(candidate.sourceResultId)await api.audioResultDelete?.({id:candidate.sourceResultId});
- await store.setVoiceProfile(character.key,current=>({...current,candidates:(current.candidates||[]).filter(sample=>sample.id!==id),...(current.confirmed?.id===id?{confirmed:undefined}:{})}));
+export function voiceDeletionPreview(profile,id){
+ const candidates=profile?.candidates||[],index=candidates.findIndex(sample=>sample.id===id);
+ if(index<0)throw Error('样音已不存在');
+ const adopted=profile.confirmed?.id===id;
+ const replacement=adopted?candidates.filter(sample=>sample.id!==id&&(!profile.cloudVoiceDecided||!sample.historical)).at(-1):profile.confirmed;
+ return {candidate:candidates[index],number:index+1,adopted,replacement,
+  replacementNumber:replacement?candidates.findIndex(sample=>sample.id===replacement.id)+1:0,revision:profile.revision};
+}
+export async function removeCharacterVoice({character,store,id,expectedRevision}){
+ if(store.deleteVoiceCandidate)return store.deleteVoiceCandidate(character.key,id,expectedRevision);
+ return store.setVoiceProfile(character.key,current=>{
+  const {candidate,adopted,replacement}=voiceDeletionPreview(current,id);
+  const candidates=current.candidates.filter(sample=>sample.id!==id);
+  const next={...current,candidates,deletedVoiceSources:[...new Set([...(current.deletedVoiceSources||[]),
+   voiceCandidateSourceId(candidate),'candidate:'+candidate.id])],...(!candidates.length?{voiceEmptiedAt:Date.now()}:{})};
+  if(!adopted)return next;
+  if(!replacement)return {...next,confirmed:undefined};
+  const name=character.name?character.name+'音色':replacement.name;
+  return confirmVoiceCandidate({...next,candidates:candidates.map(sample=>sample.id===replacement.id?{
+   ...sample,...(name?{name,filename:characterVoiceFilename(name,sample.filename,sample.filePath,sample.url?.split('?')[0])}:{})
+  }:sample)},replacement.id);
+ });
 }
 
 // Recover acknowledged audio without generating it again. Legacy receipts need
@@ -125,11 +164,24 @@ export async function recoverCharacterVoiceResults({characters,store,api,project
    return result.text===settings.quote&&lines.includes('人物：'+(c.characterName||c.name))&&lines.includes('年龄阶段：'+(c.ageStage||'default'));
   });
   if(matches.length!==1||!(result.filePath||result.url))continue;
-  const c=matches[0];if(store.snapshot().voiceProfiles?.[c.key]?.candidates?.some(r=>r.sourceResultId===result.id||r.id===result.id))continue;let added=false;
+  const c=matches[0],sample={...result,name:c.name+'音色',sourceResultId:result.id};
+  const settings={profileId:result.profileId,model:result.model,quote:result.text,instructions:result.instructions,language:result.language};
+  const allowed=p=>!(p.deletedVoiceSources||[]).some(id=>id===voiceCandidateSourceId(sample)||id==='candidate:'+sample.id)
+   &&(!p.voiceEmptiedAt||Boolean(target)&&Number(result.createdAt)>p.voiceEmptiedAt)
+   &&!p.candidates?.some(r=>r.sourceResultId===result.id||r.id===result.id);
+  if(store.recordVoiceCandidate){
+   if(await store.recordVoiceCandidate(c,sample,settings,allowed))recovered++;
+   continue;
+  }
+  if(!allowed(store.snapshot().voiceProfiles?.[c.key]||{}))continue;
+  let validated;
+  try{validated=await validateLocalVoiceSample(api,projectId,sample);}catch{continue;}
+  let added=false;
   await store.setVoiceProfile(c.key,p=>{
-   if(p.candidates?.some(r=>r.sourceResultId===result.id||r.id===result.id))return p;
-   added=true;return setVoiceCandidate(p,{...result,name:c.name+'音色',sourceResultId:result.id},{profileId:result.profileId,model:result.model,quote:result.text,instructions:result.instructions,language:result.language});
-  });if(added)recovered++;
+   if(!allowed(p))return p;
+   added=true;return setVoiceCandidate(p,validated,settings);
+  });
+  if(added)recovered++;
  }
  return recovered;
 }

@@ -64,7 +64,7 @@ test('storyboard sharing removes local LibTV billing fields from settings, saves
   callGateway:async(action,body)=>{calls.push({action,body});return {};},
  });
  const settings={model:'video',libtvMode:'mixed2video',libtvSubmissionMode:'canvas'};
- const shared={projectId:'p',storyboardDurationProtocol:1};
+ const shared={projectId:'p',storyboardDurationProtocol:1,storyboardVoiceProtocol:1};
  const shot={id:'s',content,generationConfig};
  await service.patchStoryboard({projectId:'p',operation:'settings',settings:{...settings,...routing},...routing});
  await service.patchStoryboard({projectId:'p',base:{...shot,...routing,generationConfig:{...generationConfig,...routing}},

@@ -12,11 +12,20 @@ function extractInstaller(installer, destination, files = []) {
   extract(['x', '-y', '-o' + destination, path.join(destination, 'app-64.7z'), ...files]);
 }
 
-async function verifyInstaller(installer, version, dependencies) {
+async function verifyInstaller(installer, version, dependencies, {voiceRuntime = false} = {}) {
   const temp = fs.realpathSync(os.tmpdir());
   const directory = fs.mkdtempSync(path.join(temp, 'xz-verify-installer-'));
   try {
     extractInstaller(path.resolve(installer), directory);
+    if (voiceRuntime) {
+      const resources = path.join(directory, 'resources');
+      const runtime = path.join(resources, 'runtime', 'ffmpeg');
+      await require('./package-voice-ffmpeg.cjs').verifyVoiceFfmpeg(runtime);
+      const sample = path.join(directory, 'voice-sample.wav');
+      execFileSync(path.join(runtime,'ffmpeg.exe'), ['-hide_banner','-loglevel','error','-nostdin',
+        '-f','lavfi','-i','sine=duration=0.25',sample], {windowsHide:true,timeout:10000});
+      await require('../electron/project-voice-audio.cjs').validateProjectVoiceAudio(sample,{resources});
+    }
     const exe = path.join(directory, 'Xingzhou Film Tencent Edition.exe');
     await verify(exe, version, dependencies);
   } finally {

@@ -126,9 +126,30 @@ export function projectVoiceRoster(project,ledger={}){
    }
   }
  }
- for(const [key,p] of Object.entries(ledger.voiceProfiles||{}))if(p.manual){const m=p.manual,sceneIds=(m.sceneIds||[]).filter(id=>episodes.some(e=>String(id).startsWith(e.episodeNumber+'-')));characters.set(key,{key,name:m.name||m.characterName,characterName:m.characterName||m.name,description:m.description||'',ageStage:m.ageStage||'default',episodes:[...new Set(sceneIds.map(id=>Number(id.split('-')[0])))],sceneIds,speakingSceneIds:sceneIds,quote:m.quote||'',instructions:m.instructions||'',language:m.language||'Chinese',evidence:m.evidence||'',manual:true});}
- const totals=new Map();for(const c of characters.values()){if(!totals.has(c.characterName))totals.set(c.characterName,new Set());for(const n of c.episodes)totals.get(c.characterName).add(n);}
- const values=[...characters.values()].map(c=>{const p=ledger.voiceProfiles?.[c.key]||{},override=p.association;const scoped=override?.sceneIds?.filter(id=>validScenes.has(id));return {...c,...(override?{name:override.name||c.name,characterName:override.characterName||c.characterName,description:override.description??c.description}:{}),...(scoped?{speakingSceneIds:scoped}:{}),name:(override?.name||c.name)+(c.ageStage!=='default'?' · '+voiceStageLabels[c.ageStage]:''),major:c.manual||totals.get(c.characterName).size>=3};});
+ for(const [key,p] of Object.entries(ledger.voiceProfiles||{})){
+  const identity=p.manual||(!characters.has(key)&&p.cloudVoiceSlot?p.association:null);
+  if(!identity)continue;
+  const sceneIds=(identity.sceneIds||[]).filter(id=>episodes.some(ep=>String(id).startsWith(ep.episodeNumber+'-')));
+  characters.set(key,{key,name:identity.name||identity.characterName,characterName:identity.characterName||identity.name,
+   description:identity.description||'',ageStage:identity.ageStage||'default',
+   episodes:[...new Set(sceneIds.map(id=>Number(id.split('-')[0])))],sceneIds,speakingSceneIds:sceneIds,
+   quote:identity.quote||'',instructions:identity.instructions||'',language:identity.language||'Chinese',evidence:identity.evidence||'',manual:Boolean(p.manual)});
+ }
+ const totals=new Map();
+ for(const c of characters.values()){
+  if(!totals.has(c.characterName))totals.set(c.characterName,new Set());
+  for(const n of c.episodes)totals.get(c.characterName).add(n);
+ }
+ const values=[...characters.values()].map(c=>{
+  const p=ledger.voiceProfiles?.[c.key]||{},override=p.association;
+  const scoped=override?.sceneIds?.filter(id=>validScenes.has(id)||p.cloudVoiceSlot&&episodes.some(ep=>String(id).startsWith(ep.episodeNumber+'-')));
+  const ageStage=override?.ageStage||c.ageStage;
+  const stageLabel=voiceStageLabels[ageStage],baseName=override?.name||c.name;
+  const name=stageLabel&&!baseName.endsWith(' · '+stageLabel)?baseName+' · '+stageLabel:baseName;
+  return {...c,ageStage,...(override?{characterName:override.characterName||c.characterName,description:override.description??c.description}:{}),
+   ...(scoped?{speakingSceneIds:scoped}:{}),name,
+   major:c.manual||totals.get(c.characterName).size>=3};
+ });
  return {read,total:episodes.length,identityError:inspection.error,complete:!inspection.error&&episodes.length>0&&read===episodes.length,characters:values.sort((a,b)=>b.episodes.length-a.episodes.length||a.name.localeCompare(b.name))};
 }
 export function setVoiceCandidate(profile={},audio,settings={}){
@@ -151,12 +172,16 @@ export function confirmVoiceCandidate(profile,id){
  return {...profile,confirmed:{...candidate,confirmedAt:Date.now()}};
 }
 export function projectVoiceCards(project,ledger,{includePending=false}={}){
- ledger={...ledger,voiceProfiles:{...project.analysis_progress?._sharedVoiceProfiles,...ledger?.voiceProfiles}};
+ const cloud=ledger?.cloudVoiceProfiles===true;
+ if(!cloud)ledger={...ledger,voiceProfiles:{...project.analysis_progress?._sharedVoiceProfiles,...ledger?.voiceProfiles}};
  return projectVoiceRoster(project,ledger).characters.flatMap(c=>{
-  const audio=ledger.voiceProfiles?.[c.key]?.confirmed;
-  if(!audio&&(!includePending||!c.speakingSceneIds.length))return [];
+  const profile=ledger.voiceProfiles?.[c.key],audio=profile?.confirmed;
+  if(!audio&&(!includePending||!c.speakingSceneIds.length&&!profile?.cloudVoiceSlot))return [];
   const name=c.name+'音色';
   const filename=characterVoiceFilename(name,audio?.filename,audio?.filePath,audio?.objectKey,audio?.url?.split('?')[0]);
-  return [{...c,uid:'voice:'+c.key,pendingAudio:!audio,reference:{...audio,id:'voice:'+c.key+':'+(audio?.id||'pending'),name,filename,characterName:c.characterName||c.name,ageStage:c.ageStage,kind:'audio',projectId:project.id},sceneIds:c.speakingSceneIds}];
+  const reference={...audio,id:cloud?'voice-slot:'+c.key:'voice:'+c.key+':'+(audio?.id||'pending'),
+   ...(cloud?{voiceSlotKey:c.key,projectVoiceMedia:true,voiceState:profile?.voiceState||'empty',pendingAudio:!audio}:{}),
+   name,filename,characterName:c.characterName||c.name,ageStage:c.ageStage,kind:'audio',projectId:project.id};
+  return [{...c,uid:'voice:'+c.key,pendingAudio:!audio,reference,sceneIds:c.speakingSceneIds}];
  });
 }

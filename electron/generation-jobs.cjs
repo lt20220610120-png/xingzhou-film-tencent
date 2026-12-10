@@ -294,7 +294,7 @@ function createGenerationJobs(dir,options={}) {
     const attempt=save({...original,...prepared,libtvLaunchAttemptId:crypto.randomUUID(),status:'submitting',remoteStatus:'waiting-send',
       submissionAttempted:false,libtvKnownUnsent:true,libtvIdleVerified:false,warning:'',error:'',libtvLaunchError:''},original);
     try{
-      const result=await libtv().run(accountId,attempt,{signal,beforeRun(){
+      const result=await libtv().run(accountId,attempt,{signal,beforeRunCheck:attempt.storyboardVoiceSelection?.length?()=>options.beforeDispatch?.({...attempt,signal}):undefined,beforeRun(){
         signal?.throwIfAborted();
         guard?.();
         const live=latestLibTV(id);
@@ -323,7 +323,7 @@ function createGenerationJobs(dir,options={}) {
       }
       const message=libtvSafeMessage(error.message);
       if(confirmed(live))return live;
-      if(error.code==='LIBTV_QUOTA')return save({...live,status:'failed',remoteStatus:'failed',warning:'',error:message},live);
+      if(error.code==='VOICE_SLOT_CHANGED')return awaiting({...live,libtvAutomaticStopped:true},message);({...live,status:'failed',remoteStatus:'failed',warning:'',error:message},live);
       save({...live,libtvKnownUnsent:!launched||error.launchNotSent===true,libtvLaunchError:message},live);
       return checkLibTV(accountId,id,{signal,automatic:automatic&&((!launched&&error.retryable===true)||error.launchNotSent===true),insideLaunch:true});
     }
@@ -441,6 +441,11 @@ function createGenerationJobs(dir,options={}) {
       const {normalizeGenerationReferences}=await import('../core/generationReferences.js');input={...input,references:normalizeGenerationReferences(input.references)};
       await options.beforeSubmit?.();const dispatchGuard=async()=>{try{await options.beforeDispatch?.(input);}catch(e){e.beforeSubmission=true;throw e;}};
       const { apiKey, endpoint, signal, accountId,onLibTVProgress,onLibTVCommitted, ...snapshot } = input;
+      if(snapshot.storyboardVoiceSelection?.length)snapshot.references=snapshot.references.map(ref=>{
+        if(!ref.voiceSlotKey)return ref;
+        const {url,...identity}=ref;
+        return identity;
+      });
       // Reuse carries generation settings, never a previous paid task's identity.
       for(const field of ['jobId','filePath','files','url','urls','mediaId','downloadReceiptId','costYuan','warning','error','checkedAt','nextPollAt','archived','archivedAt','clearedWhileActive','projectVideoDeleted','likeJobId','likeCanvasUrl','nodeId','taskId','libtvNodeId','libtvNodeLabel','libtvProjectId','libtvCanvasUrl','libtvInitialUrls','libtvRunStarted','libtvIdentity','libtvKnownUnsent','libtvLaunchError','libtvLaunchAttemptId','libtvDispatchAt','libtvAutoRestarts','libtvAutomaticStopped','libtvConfirmedStarted','libtvIdleVerified','libtvProgress','libtvLastQueryAt','libtvLastChangeAt','libtvWakeAt','remoteStatus'])delete snapshot[field];
       let persistedEndpoint=endpoint;if(input.kind==='video'){const address=new URL(endpoint);address.search='';address.hash='';persistedEndpoint=address.href.replace(/\/$/,'');}
@@ -498,7 +503,7 @@ function createGenerationJobs(dir,options={}) {
         }catch(error){
           if(!signal?.aborted){
             const original=latestLibTV(job.id);
-            if(original?.libtvNodeId&&!finished(original))return awaiting(original,'已保留原节点，启动前复核未完成。'+libtvSafeMessage(error.message));
+            if(original?.libtvNodeId&&!finished(original))return awaiting({...original,...(error.code==='VOICE_SLOT_CHANGED'?{libtvAutomaticStopped:true}:{})},'已保留原节点，启动前复核未完成。'+libtvSafeMessage(error.message));
           }
           if(error.libtvCreatePending){
             const current=latestLibTV(job.id)||{...job,...error.libtvCreatePending,submissionAttempted:false};

@@ -10,7 +10,7 @@ import {referenceForAssetCard,sameAssetImageSlot} from '../../core/assetImageSlo
 import {storyboardReferencePreviews,storyboardAssetSlots,visibleStoryboardReference} from '../../core/storyboardReferences.js';
 import './ProjectResourcePicker.css';
 
-export default function ProjectResourcePicker({api,projectId,accountId,canEdit=false,assets,media,voiceCards=[],selected,onClose,onSelect,onUpload,onRefresh,onAssetSlotEmpty,onDelete,initialTab}) {
+export default function ProjectResourcePicker({api,projectId,accountId,canEdit=false,assets,media,voiceCards=[],voiceView,selected,onClose,onSelect,onUpload,onRefresh,onAssetSlotEmpty,onDelete,initialTab}) {
  const [tab,setTab]=useState(['audio','video'].includes(initialTab)?initialTab:'character'),[query,setQuery]=useState(''),[picked,setPicked]=useState(()=>storyboardAssetSlots(selected,projectId)),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [deleting,setDeleting]=useState(null),[removed,setRemoved]=useState([]);
  const categories=[['character','角色'],['prop','物品'],['scene','场景'],['image','参考图'],['audio','音频'],['video','视频']];
@@ -19,7 +19,7 @@ export default function ProjectResourcePicker({api,projectId,accountId,canEdit=f
  const selectedCount=picked.filter(r=>!r.assetImageSlot||readyAssets.has(r.assetId)).length;
  const protectedReferences=[...assets.flatMap(a=>a.images?.length?a.images:[{url:a.image_url}]),...voiceCards.filter(card=>!card.pendingAudio).map(card=>card.reference)];
  const canRemove=ref=>canDeleteUploadedReference(ref,{projectId,accountId,canEdit,protectedReferences});
- const rows=['character','prop','scene'].includes(tab)?assetRows.filter(a=>a.category===tab):tab==='audio'?projectAudioReferences(media,voiceCards,projectId,selected):media.filter(m=>m.kind===tab&&isProjectGenerationReference(m,projectId)).map(m=>({...m,name:m.filename||m.note||'参考素材'}));
+ const rows=['character','prop','scene'].includes(tab)?assetRows.filter(a=>a.category===tab):tab==='audio'?projectAudioReferences(media,voiceCards,projectId,selected,voiceView):media.filter(m=>m.kind===tab&&isProjectGenerationReference(m,projectId)).map(m=>({...m,name:m.filename||m.note||'参考素材'}));
  const shown=rows.filter(r=>!removed.includes(generationReferenceKey(r))&&[r.name,r.displayName,r.characterName].filter(Boolean).some(name=>name.toLowerCase().includes(query.trim().toLowerCase())));
  const matches=(p,r)=>sameAssetImageSlot(p,r)||generationReferenceKey(p)===generationReferenceKey(r)||matchesProjectAudioSelection(p,r);
  const has=r=>picked.some(p=>matches(p,r));
@@ -43,10 +43,10 @@ export default function ProjectResourcePicker({api,projectId,accountId,canEdit=f
    {shown.map(r=><div key={generationReferenceKey(r)} className={`resource-picker-item${has(r)?' selected':''}`}>
     <button type="button" className="resource-picker-select" aria-pressed={has(r)} aria-label={`选择${r.displayName||r.name}`} onClick={()=>toggle(r)}>
      {r.kind==='image'?<CloudAssetImage api={api} projectId={projectId} assetId={r.assetId} image={{...r,id:r.imageId||r.id}} onAssetSlotEmpty={onAssetSlotEmpty} alt=""/>:r.kind==='video'?<video src={mediaSource(r)} preload="none"/>:<span className="resource-picker-audio-icon"><AudioLines size={22}/></span>}
-     <span className="resource-picker-name" title={r.displayName||r.name}>{r.displayName||r.name}{r.adoptedVoice&&<small>已采用音色</small>}</span><span className="resource-picker-check" aria-hidden="true">{has(r)&&<Check size={14}/>}</span>
+     <span className="resource-picker-name" title={r.displayName||r.name}>{r.displayName||r.name}{r.adoptedVoice&&<small>已采用音色</small>}{r.historicalVoice&&<small>历史可用，待确认</small>}</span><span className="resource-picker-check" aria-hidden="true">{has(r)&&<Check size={14}/>}</span>
     </button>
     {onDelete&&canRemove(r)&&<button type="button" className="resource-picker-delete" aria-label={`删除${r.displayName||r.name}`} title="删除上传素材" disabled={busy} onClick={()=>{setError('');setDeleting(r);}}><Trash2 size={16}/></button>}
-    {r.kind==='audio'&&<audio controls preload="none" aria-label={`试听${r.name}`} src={mediaSource(r)}/>}
+    {r.kind==='audio'&&<audio key={mediaSource(r)} controls preload="none" aria-label={`试听${r.name}`} src={mediaSource(r)}/>}
    </div>)}
    {!shown.length&&<p className="resource-picker-empty">{query?'没有匹配的素材':'暂无素材'}</p>}
   </div>

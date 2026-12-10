@@ -1,6 +1,7 @@
 import {isStoryboardVideoMedia} from './storyboardWorkspaces.js';
 import {characterVoiceFilename,sameStoryboardAudio,storyboardAudioFilename,storyboardVoiceIdentity} from './storyboardAudioReferences.js';
 import {adoptedAssetImage} from './adoptedAssetImage.js';
+import {voiceSlotDisplayName} from './projectVoiceSlots.js';
 export const referenceName = name => String(name || '').replace(/\.(?:png|jpe?g|webp|mp4|mov|webm|mp3|wav|m4a|aac|ogg|flac)$/i,'').replace(/^[【\[]|[】\]]$/g, '');
 const referenceNames = item => [...new Set([item.name,item.displayName,...(item.nameAliases||[])].map(referenceName).filter(Boolean))];
 // Older art drafts persisted collab_media storage kinds. Providers accept only
@@ -54,6 +55,9 @@ export function autoReferences(prompt, assets) {
 export const mediaSource = item => {
   if (item.filePath) return `xzmedia://local/${encodeURIComponent(item.filePath)}`;
   const id = item.mediaId || item.id;
+  if(item.kind==='audio'&&item.projectVoiceMedia&&/^[\w-]{1,100}$/.test(item.projectId||'')&&/^[\w-]{1,100}$/.test(id||'')){
+    return 'xzmedia://project-voice/'+item.projectId+'/'+id;
+  }
   if (item.kind === 'audio' && /^[\w-]{1,100}$/.test(id || '') && globalThis.window?.xingzhou
     && /^https:\/\/xingzhou-media-test-1469762028\.cos\.ap-guangzhou\.myqcloud\.com\/projects\/[\w-]+\/audio\//i.test(item.url || '')) {
     return `xzmedia://project-audio/${id}`;
@@ -63,9 +67,22 @@ export const mediaSource = item => {
 
 // The voice ledger stores adopted samples separately from uploaded project media.
 // Reuse binding identities so selecting an adopted voice never creates a second alias.
-export function projectAudioReferences(media,voiceCards,projectId,selected=[]) {
+export function projectAudioReferences(media,voiceCards,projectId,selected=[],voiceView) {
+ if(voiceView){
+  const voices=(voiceView.slots||[]).flatMap(slot=>{
+   const candidate=slot.candidates.find(item=>item.id===slot.adoptedId);
+   if(!candidate)return [];
+   const name=voiceSlotDisplayName(slot);
+   return [{...candidate,id:'voice-slot:'+slot.key,mediaId:candidate.mediaId||candidate.id,voiceSlotKey:slot.key,
+    projectVoiceMedia:!voiceView.local,kind:'audio',projectId,name,filename:characterVoiceFilename(name,candidate.filename),
+    adoptedVoice:slot.state!=='historical',historicalVoice:slot.state==='historical'}];
+  });
+  const independent=(media||[]).filter(item=>item.kind==='audio'&&isProjectGenerationReference(item,projectId)
+   && (voiceView.local?!storyboardVoiceIdentity(item):/^参考素材\s/.test(item.note||''))&&(item.url||item.filePath));
+  return [...voices,...independent.map(item=>({...item,name:item.filename||item.note||'参考音频'}))];
+ }
  const valid=ref=>ref?.kind==='audio'&&isProjectGenerationReference(ref,projectId);
- const playable=ref=>ref.url||ref.filePath;
+ const playable=ref=>ref.url||ref.filePath||ref.projectVoiceMedia&&ref.mediaId;
  const adopted=[...new Map((voiceCards||[]).filter(card=>!card.pendingAudio&&valid(card.reference)).map(card=>[card.reference.id,card.reference])).values()];
  const related=new Map(adopted.map(ref=>[ref,[]])),standalone=[];
  for(const row of (media||[]).filter(ref=>valid(ref)&&playable(ref))){
@@ -108,6 +125,7 @@ export function projectAudioReferences(media,voiceCards,projectId,selected=[]) {
 
 export function matchesProjectAudioSelection(selected, row) {
  if(selected.kind!=='audio'||row.kind!=='audio')return false;
+ if(selected.voiceSlotKey||row.voiceSlotKey)return Boolean(selected.voiceSlotKey&&selected.voiceSlotKey===row.voiceSlotKey&&selected.projectId===row.projectId);
  const identity=storyboardVoiceIdentity(selected),current=storyboardVoiceIdentity(row);
  if(identity&&current&&identity!==current)return false;
  return sameStoryboardAudio(selected,row)||[selected.id,selected.mediaId].some(id=>id&&row.alternateAudioIds?.includes(id));

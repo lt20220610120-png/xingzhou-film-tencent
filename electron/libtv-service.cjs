@@ -400,6 +400,8 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
     s.leases++;leased=true;
    }
     if(signal.aborted)throw stopped();
+   await options.beforeRunCheck?.();
+   if(signal.aborted)throw stopped();
    if(runCLI)options.beforeRun?.();
    const result=await (runCLI?untilAbort(runCLI(args,{...options,configDir,cwd,authToken,cacheDir}),signal):spawnCLI(exe,args,{...options,configDir,cwd,authToken,cacheDir,children,networkEnv:route?.env}));
    if(signal.aborted)throw stopped();
@@ -1000,14 +1002,14 @@ function createLibTVService({root,safeStorage,runCLI,commandSpacing=runCLI?0:140
     preparations.delete(finished.promise);finished.resolve();
    }
   },
-  async run(id,task,{signal:external,beforeRun}={}){
+  async run(id,task,{signal:external,beforeRun,beforeRunCheck}={}){
    const signal=operationSignal(lifetime.signal,external),s=session(id);
    let launched=false;
    s.runs++;
    try{
     if(changingNetwork||s.pendingLogin||s.switching)throw Error('LibTV 账号或网络模式正在切换，请稍后重试');
     await authorizeTask(id,task,signal);
-    return await command(id,['node',task.libtvNodeId,'-p',task.libtvProjectId,'--run'],{signal,launchKey:launchKey(id,task),beforeRun(){
+    return await command(id,['node',task.libtvNodeId,'-p',task.libtvProjectId,'--run'],{signal,launchKey:launchKey(id,task),beforeRunCheck,beforeRun(){
      beforeRun?.();
      launched=true;
     }});

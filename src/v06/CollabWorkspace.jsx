@@ -5,6 +5,7 @@ import {storyboardWorkspaceProject} from '../../core/storyboardWorkspaces.js';
 import {confirmAction} from '../components/workspace-dialog.js';
 import {mergeStoryboardSaveReceipt} from '../../core/storyboardSaveReceipt.js';
 import {adoptedAssetImage} from '../../core/adoptedAssetImage.js';
+import {getCloudVoiceStore,applyCloudVoiceProfiles} from '../../core/cloudVoiceProfiles.js';
 import {projectVoiceCards} from '../../core/characterVoices.js';
 import ProjectVoices from './ProjectVoices.jsx';
 import PromptPublicationProgress from './PromptPublicationProgress.jsx';
@@ -1036,7 +1037,12 @@ export function ArtSection({ project, assets, api, state, refresh, canEdit, draf
   const [exporting, setExporting] = useState(false);
   const [exportAudioChoice,setExportAudioChoice]=useState(null);
   const askExport=run=>{setExportChoiceOpen(false);setExportAudioChoice({run});};
-  const exportWithVoices=async(images,folder,layout)=>askExport(async includeAudio=>{try{let rows=images;if(includeAudio){const store=getArtReviewStore({api,projectId:project.id,accountId});await store.load(project,assets);rows=[...images,...sceneVoiceExports({voiceCards:projectVoiceCards(project,store.snapshot())})];}await exportImages(rows,folder,layout);}catch(error){setExportError(error.message);}});
+  const exportWithVoices=async(images,folder,layout)=>askExport(async includeAudio=>{try{let rows=images;if(includeAudio){const store=getArtReviewStore({api,projectId:project.id,accountId});await store.load(project,assets);let ledger=store.snapshot();
+   if(project.storageMode==='cloud'&&api.collabListVoiceSlots){
+    const view=await getCloudVoiceStore({api,projectId:project.id,accountId}).load();
+    ledger=applyCloudVoiceProfiles(ledger,view,project.id);
+   }
+   rows=[...images,...sceneVoiceExports({voiceCards:projectVoiceCards(project,ledger)})];}await exportImages(rows,folder,layout);}catch(error){setExportError(error.message);}});
   const [exportBinding,setExportBinding]=useState(null),[exportVersion,setExportVersion]=useState(''),[exportBindingError,setExportBindingError]=useState('');
   const availableExportBinding=exportBinding||(!promptBinding?.error?promptBinding:null);
   const exportVersions=availableExportBinding?.currentSnapshot?bindingVersionOptions(availableExportBinding.currentSnapshot,availableExportBinding.saved):[];
